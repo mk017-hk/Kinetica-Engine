@@ -3,6 +3,9 @@
 #  HyperMotion Studio — Linux / macOS Build Script
 #  Run from anywhere; the script locates the hypermotion/ root.
 #  Produces: hypermotion/build/HyperMotion Studio  (or hm_studio)
+#
+#  Dependencies are fetched automatically via CMake FetchContent
+#  when not found on the system.
 # ================================================================
 
 set -e
@@ -18,8 +21,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # --- Check dependencies ---
-command -v cmake >/dev/null 2>&1 || { echo "[ERROR] CMake not found."; exit 1; }
+command -v cmake >/dev/null 2>&1 || { echo "[ERROR] CMake not found. Install cmake (3.20+)."; exit 1; }
 command -v make  >/dev/null 2>&1 || command -v ninja >/dev/null 2>&1 || { echo "[ERROR] make or ninja not found."; exit 1; }
+command -v git   >/dev/null 2>&1 || { echo "[ERROR] git not found (needed for FetchContent)."; exit 1; }
+
+# Check CMake version
+CMAKE_VERSION=$(cmake --version | head -1 | grep -oP '\d+\.\d+')
+CMAKE_MAJOR=$(echo "$CMAKE_VERSION" | cut -d. -f1)
+CMAKE_MINOR=$(echo "$CMAKE_VERSION" | cut -d. -f2)
+if [ "$CMAKE_MAJOR" -lt 3 ] || { [ "$CMAKE_MAJOR" -eq 3 ] && [ "$CMAKE_MINOR" -lt 20 ]; }; then
+    echo "[ERROR] CMake 3.20+ required, found $(cmake --version | head -1)"
+    echo "        Install via: pip3 install cmake --upgrade"
+    exit 1
+fi
 
 BUILD_DIR="${PROJECT_ROOT}/build"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
@@ -42,9 +56,13 @@ CMAKE_ARGS="${CMAKE_ARGS} -DHM_USE_CUDA=${HM_USE_CUDA:-OFF} -DHM_USE_TENSORRT=${
 [ -n "$ONNXRUNTIME_ROOT" ] && CMAKE_ARGS="${CMAKE_ARGS} -DONNXRUNTIME_ROOT=${ONNXRUNTIME_ROOT}"
 [ -n "$OpenCV_DIR" ]       && CMAKE_ARGS="${CMAKE_ARGS} -DOpenCV_DIR=${OpenCV_DIR}"
 
+# FetchContent downloads go here (persisted across rebuilds)
+export FETCHCONTENT_BASE_DIR="${PROJECT_ROOT}/build/_deps"
+
 echo "[1/3] Configuring CMake (${GENERATOR})..."
 echo "  Source:  ${PROJECT_ROOT}"
 echo "  Build:   ${BUILD_DIR}"
+echo "  Missing dependencies will be fetched automatically."
 echo ""
 
 cmake -G "${GENERATOR}" -S "${PROJECT_ROOT}" -B "${BUILD_DIR}" ${CMAKE_ARGS}

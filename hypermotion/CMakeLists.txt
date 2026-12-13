@@ -404,6 +404,10 @@ if(HM_BUILD_TOOLS)
 
     add_executable(kinetica_analyse_match tools/kinetica_analyse_match.cpp)
     target_link_libraries(kinetica_analyse_match PRIVATE hypermotion)
+
+    # Detection + 2D pose overlay on real video (Milestone 2 evidence tool)
+    add_executable(kinetica_overlay tools/kinetica_overlay.cpp)
+    target_link_libraries(kinetica_overlay PRIVATE hypermotion)
 endif()
 
 # -------------------------------------------------------------------
@@ -437,7 +441,8 @@ install(TARGETS hypermotion
 install(DIRECTORY ${HM_INCLUDE_DIR}/HyperMotion DESTINATION include)
 
 if(HM_BUILD_TOOLS)
-    install(TARGETS hm_extract hm_train hm_style hm_batch hm_config kinetica_analyse_match
+    install(TARGETS hm_extract hm_train hm_style hm_batch hm_config
+                    kinetica_analyse_match kinetica_overlay
         RUNTIME DESTINATION bin)
 endif()
 

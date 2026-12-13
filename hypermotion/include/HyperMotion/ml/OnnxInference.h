@@ -41,6 +41,10 @@ public:
     Ort::MemoryInfo& memoryInfo();
 #endif
 
+    /// Static shape of input `index` as declared by the model.
+    /// Dynamic dimensions come back as -1. Empty if nothing is loaded.
+    std::vector<int64_t> inputShape(size_t index = 0) const;
+
     size_t numInputs()  const;
     size_t numOutputs() const;
     const std::vector<std::string>& inputNames()  const;

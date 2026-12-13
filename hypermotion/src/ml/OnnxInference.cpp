@@ -25,6 +25,7 @@ struct OnnxInference::Impl {
     std::vector<std::string> outputNames;
     std::vector<const char*> inputNamePtrs;
     std::vector<const char*> outputNamePtrs;
+    std::vector<std::vector<int64_t>> inputShapes;
 
     bool loaded = false;
     int requestedThreads = -1;     // -1 = use default
@@ -83,6 +84,11 @@ bool OnnxInference::load(const std::string& modelPath, bool useGPU) {
             auto name = impl_->session->GetInputNameAllocated(i, alloc);
             impl_->inputNames.emplace_back(name.get());
         }
+        for (size_t i = 0; i < impl_->session->GetInputCount(); ++i) {
+            impl_->inputShapes.push_back(
+                impl_->session->GetInputTypeInfo(i)
+                      .GetTensorTypeAndShapeInfo().GetShape());
+        }
         for (size_t i = 0; i < impl_->session->GetOutputCount(); ++i) {
             auto name = impl_->session->GetOutputNameAllocated(i, alloc);
             impl_->outputNames.emplace_back(name.get());
@@ -118,6 +124,11 @@ std::vector<Ort::Value> OnnxInference::run(std::vector<Ort::Value>& inputs) {
         Ort::RunOptions{nullptr},
         impl_->inputNamePtrs.data(), inputs.data(), inputs.size(),
         impl_->outputNamePtrs.data(), impl_->outputNamePtrs.size());
+}
+
+std::vector<int64_t> OnnxInference::inputShape(size_t index) const {
+    if (index >= impl_->inputShapes.size()) return {};
+    return impl_->inputShapes[index];
 }
 
 size_t OnnxInference::numInputs()  const { return impl_->inputNames.size(); }
@@ -166,6 +177,7 @@ bool OnnxInference::load(const std::string& modelPath, bool /*useGPU*/) {
 bool OnnxInference::isLoaded() const { return false; }
 const std::string& OnnxInference::activeProvider() const { return impl_->emptyStr; }
 const std::string& OnnxInference::modelPath() const { return impl_->emptyStr; }
+std::vector<int64_t> OnnxInference::inputShape(size_t) const { return {}; }
 size_t OnnxInference::numInputs()  const { return 0; }
 size_t OnnxInference::numOutputs() const { return 0; }
 const std::vector<std::string>& OnnxInference::inputNames()  const { return impl_->emptyNames; }

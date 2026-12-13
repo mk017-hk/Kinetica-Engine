@@ -1,6 +1,10 @@
 #include "HyperMotion/pose/SinglePoseEstimator.h"
 #include "HyperMotion/core/Logger.h"
 
+#ifdef HM_HAS_ONNXRUNTIME
+#include "HyperMotion/ml/OnnxInference.h"
+#endif
+
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
@@ -17,6 +21,20 @@ struct SinglePoseEstimator::Impl {
     SinglePoseEstimatorConfig config;
     cv::dnn::Net net;
     bool initialized = false;
+
+    /// Output encoding, resolved on the first inference and then cached.
+    PoseOutputFormat resolvedFormat = PoseOutputFormat::Auto;
+
+    /// Cached so the names are not looked up on every single crop.
+    std::vector<std::string> outputNames;
+
+#ifdef HM_HAS_ONNXRUNTIME
+    /// ONNX Runtime is preferred over OpenCV's DNN importer: it supports the
+    /// full ONNX operator set (OpenCV 4.6 cannot parse RTMPose's 3-input Clip)
+    /// and offers CoreML/CUDA execution providers.
+    ml::OnnxInference onnx;
+    bool useOrt = false;
+#endif
 
     cv::Mat cropAndResize(const cv::Mat& frame, const BBox& bbox,
                           float& scaleX, float& scaleY,
@@ -153,6 +171,132 @@ struct SinglePoseEstimator::Impl {
         return keypoints;
     }
 
+    /// Decode RTMPose's SimCC output. Instead of a 2D heatmap per joint, SimCC
+    /// predicts two independent 1D distributions — one along x, one along y —
+    /// each sampled at `splitRatio` times the input resolution. The joint
+    /// position is the argmax of each, divided by that ratio to get back to
+    /// input-image pixels.
+    std::array<Keypoint2D, COCO_KEYPOINTS> extractKeypointsSimCC(
+        const float* px_, int numJointsIn, int binsX,
+        const float* py_, int binsY,
+        float scaleX, float scaleY, float offsetX, float offsetY,
+        int frameWidth, int frameHeight) {
+
+        std::array<Keypoint2D, COCO_KEYPOINTS> keypoints{};
+
+        const int numJoints = std::min(numJointsIn, static_cast<int>(COCO_KEYPOINTS));
+
+        // Derive the ratio from the tensors themselves so a mismatched config
+        // value cannot silently scale every joint.
+        const float ratioX = static_cast<float>(binsX) / config.inputWidth;
+        const float ratioY = static_cast<float>(binsY) / config.inputHeight;
+
+        for (int k = 0; k < numJoints; ++k) {
+            const float* rowX = px_ + static_cast<size_t>(k) * binsX;
+            const float* rowY = py_ + static_cast<size_t>(k) * binsY;
+
+            int   bestX = 0;   float maxX = rowX[0];
+            for (int i = 1; i < binsX; ++i) if (rowX[i] > maxX) { maxX = rowX[i]; bestX = i; }
+
+            int   bestY = 0;   float maxY = rowY[0];
+            for (int i = 1; i < binsY; ++i) if (rowY[i] > maxY) { maxY = rowY[i]; bestY = i; }
+
+            // Input-space pixel coordinates.
+            const float xInput = static_cast<float>(bestX) / ratioX;
+            const float yInput = static_cast<float>(bestY) / ratioY;
+
+            // Back to the original frame via the crop transform.
+            const float fx = xInput * scaleX + offsetX;
+            const float fy = yInput * scaleY + offsetY;
+
+            keypoints[k].position.x = fx / frameWidth;
+            keypoints[k].position.y = fy / frameHeight;
+            // MMPose takes the weaker of the two axis responses as the score.
+            keypoints[k].confidence = std::min(maxX, maxY);
+        }
+
+        return keypoints;
+    }
+
+#ifdef HM_HAS_ONNXRUNTIME
+    /// Run the model through ONNX Runtime and decode whichever output
+    /// encoding it uses.
+    std::array<Keypoint2D, COCO_KEYPOINTS> runOrt(
+        const cv::Mat& blob, float scaleX, float scaleY,
+        float offsetX, float offsetY, int frameWidth, int frameHeight) {
+
+        std::array<int64_t, 4> shape = {1, 3, config.inputHeight, config.inputWidth};
+
+        std::vector<Ort::Value> inputs;
+        inputs.push_back(Ort::Value::CreateTensor<float>(
+            onnx.memoryInfo(),
+            const_cast<float*>(blob.ptr<float>()),
+            static_cast<size_t>(blob.total()),
+            shape.data(), shape.size()));
+
+        std::vector<Ort::Value> outputs;
+        try {
+            outputs = onnx.run(inputs);
+        } catch (const Ort::Exception& e) {
+            HM_LOG_ERROR(TAG, std::string("ONNX Runtime inference failed: ") + e.what());
+            return {};
+        }
+        if (outputs.empty()) return {};
+
+        // Resolve the output encoding once.
+        if (resolvedFormat == PoseOutputFormat::Auto) {
+            resolvedFormat = (config.outputFormat == PoseOutputFormat::Auto)
+                ? (outputs.size() >= 2 ? PoseOutputFormat::SimCC : PoseOutputFormat::Heatmap)
+                : config.outputFormat;
+            HM_LOG_INFO(TAG, std::string("Output format: ") +
+                        (resolvedFormat == PoseOutputFormat::SimCC ? "SimCC (RTMPose-style)"
+                                                                   : "heatmap (HRNet-style)"));
+        }
+
+        if (resolvedFormat == PoseOutputFormat::SimCC) {
+            if (outputs.size() < 2) {
+                HM_LOG_ERROR(TAG, "SimCC selected but model produced one output");
+                return {};
+            }
+            auto d0 = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
+            auto d1 = outputs[1].GetTensorTypeAndShapeInfo().GetShape();
+            if (d0.size() < 3 || d1.size() < 3) return {};
+
+            const float* p0 = outputs[0].GetTensorData<float>();
+            const float* p1 = outputs[1].GetTensorData<float>();
+
+            // Identify which tensor is x and which is y by bin count:
+            // x has inputWidth*ratio bins, y has inputHeight*ratio.
+            // inputHeight > inputWidth for a 256x192 crop, so y has more bins.
+            const bool firstIsX = d0[2] <= d1[2];
+            const float* sx = firstIsX ? p0 : p1;
+            const float* sy = firstIsX ? p1 : p0;
+            const int binsX  = static_cast<int>(firstIsX ? d0[2] : d1[2]);
+            const int binsY  = static_cast<int>(firstIsX ? d1[2] : d0[2]);
+            const int joints = static_cast<int>(firstIsX ? d0[1] : d1[1]);
+
+            return extractKeypointsSimCC(sx, joints, binsX, sy, binsY,
+                                         scaleX, scaleY, offsetX, offsetY,
+                                         frameWidth, frameHeight);
+        }
+
+        // Heatmap: [1, K, H, W]. Wrap the contiguous output in a cv::Mat
+        // header so the existing sub-pixel decoder can be reused unchanged.
+        auto hs = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
+        if (hs.size() != 4) {
+            HM_LOG_ERROR(TAG, "Unexpected heatmap rank from ONNX Runtime");
+            return {};
+        }
+        int dims[4] = {static_cast<int>(hs[0]), static_cast<int>(hs[1]),
+                       static_cast<int>(hs[2]), static_cast<int>(hs[3])};
+        cv::Mat heatmaps(4, dims, CV_32F,
+                         const_cast<float*>(outputs[0].GetTensorData<float>()));
+
+        return extractKeypoints(heatmaps, scaleX, scaleY, offsetX, offsetY,
+                                frameWidth, frameHeight);
+    }
+#endif
+
     std::array<Keypoint2D, COCO_KEYPOINTS> flipKeypoints(
         const std::array<Keypoint2D, COCO_KEYPOINTS>& kps) {
         auto flipped = kps;
@@ -195,6 +339,22 @@ bool SinglePoseEstimator::initialize() {
             return false;
         }
 
+#ifdef HM_HAS_ONNXRUNTIME
+        // Try ONNX Runtime first. It handles operators OpenCV's importer
+        // rejects, so a model that fails here may still load there.
+        impl_->onnx.setIntraOpThreads(impl_->config.intraOpThreads);
+        if (impl_->onnx.load(impl_->config.modelPath, /*useGPU=*/true)) {
+            impl_->useOrt = true;
+            impl_->initialized = true;
+            HM_LOG_INFO(TAG, "Initialized pose estimator via ONNX Runtime (" +
+                             impl_->onnx.activeProvider() + "): " +
+                             impl_->config.modelPath);
+            return true;
+        }
+        HM_LOG_WARN(TAG, "ONNX Runtime could not load the pose model; "
+                         "falling back to OpenCV DNN");
+#endif
+
         impl_->net = cv::dnn::readNetFromONNX(impl_->config.modelPath);
         if (impl_->net.empty()) {
             HM_LOG_ERROR(TAG, "Failed to load model: " + impl_->config.modelPath);
@@ -216,8 +376,11 @@ bool SinglePoseEstimator::initialize() {
         }
 #endif
 
+        impl_->outputNames = impl_->net.getUnconnectedOutLayersNames();
         impl_->initialized = true;
-        HM_LOG_INFO(TAG, "Initialized HRNet pose estimator");
+        HM_LOG_INFO(TAG, "Initialized pose estimator (" +
+                         std::to_string(impl_->outputNames.size()) +
+                         " output tensor(s)): " + impl_->config.modelPath);
         return true;
 
     } catch (const cv::Exception& e) {
@@ -245,14 +408,57 @@ std::array<Keypoint2D, COCO_KEYPOINTS> SinglePoseEstimator::estimate(
     cv::Mat normalized = impl_->normalizeImage(cropped);
     cv::Mat blob = cv::dnn::blobFromImage(normalized, 1.0, cv::Size(), cv::Scalar(), false, false);
 
+#ifdef HM_HAS_ONNXRUNTIME
+    if (impl_->useOrt) {
+        return impl_->runOrt(blob, scaleX, scaleY, offsetX, offsetY,
+                             frame.cols, frame.rows);
+    }
+#endif
+
     impl_->net.setInput(blob);
-    cv::Mat heatmaps = impl_->net.forward();
+
+    std::vector<cv::Mat> outputs;
+    impl_->net.forward(outputs, impl_->outputNames);
+    if (outputs.empty()) return {};
+
+    // Resolve the output encoding once, and say which one was chosen.
+    if (impl_->resolvedFormat == PoseOutputFormat::Auto) {
+        impl_->resolvedFormat =
+            (impl_->config.outputFormat == PoseOutputFormat::Auto)
+                ? (outputs.size() >= 2 ? PoseOutputFormat::SimCC : PoseOutputFormat::Heatmap)
+                : impl_->config.outputFormat;
+        HM_LOG_INFO(TAG, std::string("Output format: ") +
+                    (impl_->resolvedFormat == PoseOutputFormat::SimCC ? "SimCC (RTMPose-style)"
+                                                                      : "heatmap (HRNet-style)"));
+    }
+
+    if (impl_->resolvedFormat == PoseOutputFormat::SimCC) {
+        if (outputs.size() < 2) {
+            HM_LOG_ERROR(TAG, "SimCC selected but model produced one output");
+            return {};
+        }
+        // Order the two tensors by bin count rather than trusting the
+        // exporter's output order: x has inputWidth*ratio bins, y has
+        // inputHeight*ratio, and inputHeight > inputWidth for a 256x192 crop.
+        const bool firstIsX = outputs[0].size[2] <= outputs[1].size[2];
+        const cv::Mat& sx = firstIsX ? outputs[0] : outputs[1];
+        const cv::Mat& sy = firstIsX ? outputs[1] : outputs[0];
+
+        return impl_->extractKeypointsSimCC(
+            sx.ptr<float>(0), sx.size[1], sx.size[2],
+            sy.ptr<float>(0), sy.size[2],
+            scaleX, scaleY, offsetX, offsetY,
+            frame.cols, frame.rows);
+    }
+
+    cv::Mat heatmaps = outputs[0];
 
     auto keypoints = impl_->extractKeypoints(heatmaps, scaleX, scaleY,
                                               offsetX, offsetY,
                                               frame.cols, frame.rows);
 
-    // Flip test augmentation
+    // Flip test augmentation (heatmap models only — SimCC needs a different
+    // flip correction, so it is skipped rather than applied incorrectly).
     if (impl_->config.useFlipTest) {
         cv::Mat flippedCrop;
         cv::flip(cropped, flippedCrop, 1); // horizontal flip

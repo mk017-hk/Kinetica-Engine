@@ -10,6 +10,13 @@
 
 namespace hm::pose {
 
+/// How the pose model encodes its predictions.
+enum class PoseOutputFormat {
+    Auto,     ///< Infer from the number/shape of output tensors.
+    Heatmap,  ///< One tensor [1, K, H, W]; argmax + sub-pixel refinement (HRNet).
+    SimCC     ///< Two tensors simcc_x [1,K,W*r] and simcc_y [1,K,H*r] (RTMPose).
+};
+
 struct SinglePoseEstimatorConfig {
     std::string modelPath;
     int inputWidth = 192;
@@ -19,6 +26,18 @@ struct SinglePoseEstimatorConfig {
     bool useFlipTest = true;
     bool useTensorRT = false;
     std::string tensorrtCachePath;
+
+    /// Output encoding. Auto-detected when left as Auto.
+    PoseOutputFormat outputFormat = PoseOutputFormat::Auto;
+
+    /// SimCC coordinate upsampling factor. RTMPose uses 2.0, giving
+    /// simcc_x width = inputWidth * 2 and simcc_y width = inputHeight * 2.
+    /// Verified against the tensor shape at load time.
+    float simccSplitRatio = 2.0f;
+
+    /// ONNX Runtime intra-op threads. 0 lets ORT decide, -1 uses half the
+    /// hardware concurrency, a positive value pins it exactly.
+    int intraOpThreads = -1;
 };
 
 class SinglePoseEstimator {

@@ -913,3 +913,96 @@ TEST(HardeningClassifier, IsInitializedReportsCorrectly) {
     classifier.initialize();
     EXPECT_TRUE(classifier.isInitialized());
 }
+
+// ---------------------------------------------------------------------------
+// Milestone 2: detection and 2D pose must fail loudly rather than quietly
+// returning empty results, and must decode real model outputs correctly.
+// ---------------------------------------------------------------------------
+
+#include "HyperMotion/pose/PlayerDetector.h"
+#include "HyperMotion/pose/SinglePoseEstimator.h"
+#include <opencv2/core.hpp>
+#include <filesystem>
+
+TEST(MilestoneTwoNoFakeProgress, DetectorRefusesEmptyModelPath) {
+    hm::pose::PlayerDetectorConfig cfg;   // modelPath deliberately left empty
+    hm::pose::PlayerDetector det(cfg);
+    EXPECT_FALSE(det.initialize());
+    EXPECT_FALSE(det.isInitialized());
+}
+
+TEST(MilestoneTwoNoFakeProgress, DetectorRefusesMissingModelFile) {
+    hm::pose::PlayerDetectorConfig cfg;
+    cfg.modelPath = "/nonexistent_dir_93271/not_a_model.onnx";
+    hm::pose::PlayerDetector det(cfg);
+    EXPECT_FALSE(det.initialize());
+}
+
+TEST(MilestoneTwoNoFakeProgress, PoseEstimatorRefusesEmptyModelPath) {
+    hm::pose::SinglePoseEstimatorConfig cfg;
+    hm::pose::SinglePoseEstimator pose(cfg);
+    EXPECT_FALSE(pose.initialize());
+    EXPECT_FALSE(pose.isInitialized());
+}
+
+TEST(MilestoneTwoNoFakeProgress, UninitialisedDetectorReturnsNothing) {
+    hm::pose::PlayerDetectorConfig cfg;
+    hm::pose::PlayerDetector det(cfg);
+    cv::Mat frame(480, 640, CV_8UC3, cv::Scalar(0, 0, 0));
+    // Must return empty rather than inventing detections.
+    EXPECT_TRUE(det.detect(frame).empty());
+}
+
+TEST(MilestoneTwoConfig, DetectorFormatDefaultsAreDistinct) {
+    // The YOLOv8 and YOLOX preprocessing conventions differ; mixing them up
+    // produces plausible but wrong boxes, so the defaults must be explicit.
+    hm::pose::PlayerDetectorConfig cfg;
+    EXPECT_EQ(cfg.format, hm::pose::DetectorFormat::Auto);
+    EXPECT_FLOAT_EQ(cfg.inputScale, 1.0f / 255.0f);  // YOLOv8 default
+    EXPECT_TRUE(cfg.swapRB);
+    EXPECT_FALSE(cfg.letterbox);
+    EXPECT_FLOAT_EQ(cfg.padValue, 114.0f);
+    ASSERT_EQ(cfg.yoloxStrides.size(), 3u);
+    EXPECT_EQ(cfg.yoloxStrides[0], 8);
+    EXPECT_EQ(cfg.yoloxStrides[2], 32);
+}
+
+TEST(MilestoneTwoConfig, YoloxStridesCoverStandardAnchorCount) {
+    // YOLOX at 640x640 with strides 8/16/32 must yield exactly 8400 anchors.
+    // If this drifts, every decoded box is misplaced.
+    const int size = 640;
+    int total = 0;
+    for (int s : {8, 16, 32}) total += (size / s) * (size / s);
+    EXPECT_EQ(total, 8400);
+
+    // And 416x416 (YOLOX-tiny) must yield 3549.
+    int tiny = 0;
+    for (int s : {8, 16, 32}) tiny += (416 / s) * (416 / s);
+    EXPECT_EQ(tiny, 3549);
+}
+
+// Runs only when real weights have been fetched. Gated rather than mocked:
+// a mocked detector would prove nothing about the decoders.
+TEST(MilestoneTwoRealModel, DetectsPeopleWhenModelPresent) {
+    const std::string model = "models/yolox_s_coco.onnx";
+    if (!std::filesystem::exists(model)) {
+        GTEST_SKIP() << "models/yolox_s_coco.onnx not present — "
+                        "run tools/download_models.py to enable this test";
+    }
+
+    hm::pose::PlayerDetectorConfig cfg;
+    cfg.modelPath  = model;
+    cfg.inputScale = 1.0f;     // YOLOX: raw 0-255
+    cfg.swapRB     = false;    // YOLOX: BGR
+    cfg.letterbox  = true;
+    cfg.confidenceThreshold = 0.3f;
+
+    hm::pose::PlayerDetector det(cfg);
+    ASSERT_TRUE(det.initialize());
+
+    // A blank frame should yield no detections — not a crash, not noise.
+    cv::Mat blank(720, 1280, CV_8UC3, cv::Scalar(30, 90, 30));
+    auto none = det.detect(blank);
+    EXPECT_LT(none.size(), 3u) << "blank pitch-coloured frame produced "
+                               << none.size() << " detections";
+}

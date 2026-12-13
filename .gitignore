@@ -52,3 +52,6 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+
+# Milestone 2 evidence (local only, not committed)
+milestone2_evidence/

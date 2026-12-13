@@ -2,6 +2,47 @@
 hypermotion/build/
 build/
 
+# Model weights — NEVER commit these. Use the download/export script instead
+# and record provenance in MODELS.md.
+models/
+*.onnx
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.engine
+*.plan
+*.mlmodel
+*.mlpackage
+*.tflite
+*.caffemodel
+*.weights
+
+# Video and footage — NEVER commit these (size + licensing)
+footage/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.m4v
+*.mpg
+*.mpeg
+*.wmv
+*.flv
+
+# Pipeline output
+output/
+*.bvh
+!hypermotion/tests/**/*.bvh
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
 # IDE
 .vscode/
 .idea/

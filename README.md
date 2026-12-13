@@ -2,12 +2,17 @@
 
 **AI-powered video-to-animation pipeline for sports motion capture**
 
-HyperMotion converts broadcast football (soccer) footage into production-ready skeletal animation data. It detects players, estimates 2D/3D poses, maps them to a 22-joint game skeleton, applies signal processing, classifies motion types, and exports industry-standard BVH and JSON animation files.
+HyperMotion is being built to convert broadcast football (soccer) footage into game-ready skeletal animation. The pipeline detects players, estimates 2D/3D poses, maps them to a 22-joint game skeleton, applies signal processing, classifies motion types, and exports BVH and JSON animation files.
+
+> **Status: the post-pose pipeline is complete and tested (222 tests); the video
+> front end is not yet runnable.** No detection or pose weights are shipped, so
+> analysing real video is currently blocked. See [STATUS.md](STATUS.md) for a
+> module-by-module audit of what is real, what is stubbed and what is untested.
 
 ## Architecture
 
 ```
-Video Input ──► Player Detection (YOLOv8) ──► Pose Estimation (HRNet)
+Video Input ──► Player Detection (RTMDet) ──► Pose Estimation (RTMPose)
                                                       │
                                                Pose Tracking (Hungarian)
                                                       │
@@ -115,8 +120,8 @@ The `kinetica_analyse_match` CLI tool processes a full match video and produces 
 ### What Happens
 
 1. **Decode** — Video frames are read (or streamed in async mode)
-2. **Detect** — YOLOv8 finds player bounding boxes in each frame
-3. **Pose** — HRNet estimates 17 COCO keypoints per person, lifted to 3D
+2. **Detect** — An ONNX detector (RTMDet/YOLOX) finds player bounding boxes in each frame
+3. **Pose** — RTMPose estimates 17 COCO keypoints per person, lifted to 3D
 4. **Track** — Hungarian algorithm + ReID features assign persistent player IDs (up to 22 players)
 5. **Map** — COCO keypoints are mapped to the 22-joint HyperMotion skeleton
 6. **Filter** — 5-stage signal processing: outlier removal, Savitzky-Golay smoothing, Butterworth low-pass, quaternion smoothing, foot contact filtering
@@ -148,8 +153,8 @@ kinetica_analyse_match <input_video> <output_dir> [options]
 
 Options:
   --config <path>         Pipeline config JSON file
-  --detector <path>       YOLOv8 detection model (.onnx)
-  --pose <path>           HRNet pose estimation model (.onnx)
+  --detector <path>       Detection model, RTMDet/YOLOX (.onnx)
+  --pose <path>           Pose estimation model, RTMPose (.onnx)
   --depth <path>          Depth lifting model (.onnx)
   --segmenter <path>      Motion segmenter TCN model (.onnx)
   --classifier <path>     Motion classifier model (.onnx)
@@ -325,15 +330,16 @@ The `CanonicalMotionBuilder` sits at the centre of the pipeline: tracked pose se
 | Multi-Player Tracking | **Complete** | Hungarian assignment + ReID, persistent player IDs |
 | Motion Clustering | **Complete** | K-means++ with feature normalisation |
 | Streaming Pipeline | **Complete** | Async 3-stage pipeline (decode→inference→analysis) |
-| Pose Estimation | **Requires models** | ONNX inference stubs clean; needs YOLOv8 + HRNet weights |
+| Pose Estimation | **Requires models** | ONNX inference stubs clean; needs permissively licensed detector + pose weights (see MODELS.md) |
 | ML Motion Generation | **Requires models** | Diffusion model infrastructure present; needs trained weights |
 | Style Fingerprinting | **Requires models** | Style encoder + contrastive loss implemented; needs training |
 | Studio GUI | **Scaffolded** | Dear ImGui integration exists but incomplete |
 
 ## Current Limitations
 
-- **No trained models shipped**: The repository includes ML infrastructure (ONNX Runtime inference, TCN classifiers, diffusion model) but does not bundle pre-trained weights. Without models, the pipeline uses heuristic fallbacks for detection, pose estimation, motion classification, and style encoding
-- **Heuristic pose estimation**: Without YOLO/HRNet ONNX models, the pose pipeline cannot process real video. Demo mode and integration tests generate synthetic data to exercise the full pipeline path
+- **No trained models shipped**: The repository includes ML infrastructure (ONNX Runtime inference, TCN classifiers, diffusion model) but does not bundle pre-trained weights, and none are downloaded automatically
+- **Video analysis requires models and stops without them**: `kinetica_analyse_match` exits with a clear error if no detector/pose model is supplied. It does *not* substitute synthetic or empty output for real detection. Demo mode (`hm_demo`) generates synthetic skeletons deliberately, to exercise the post-pose stages of the pipeline; it is a pipeline test, not a video analysis
+- **Pitch calibration, FBX export and quality reporting do not exist yet**: positions are in pixel/arbitrary units rather than metres, export is BVH + JSON only (no FBX, no UE5 Mannequin mapping), and there is no jitter/foot-slide/coverage report
 - **Single-camera assumption**: The 2D→3D lifting uses monocular depth estimation. Multi-camera triangulation is not yet supported
 - **No real-time GUI**: The Studio GUI (`HM_BUILD_GUI`) is scaffolded but incomplete
 - **CPU-only default**: GPU acceleration requires CUDA 12.0+ and TensorRT, which are off by default
@@ -342,16 +348,18 @@ The `CanonicalMotionBuilder` sits at the centre of the pipeline: tracked pose se
 ## Roadmap
 
 - **Phase 1** (complete): Core pipeline with all foundational algorithms, multi-player tracking, canonical motion, segmentation, fingerprinting, animation database, streaming pipeline, 7 CLI tools, demo mode, BVH/JSON export, 222+ unit/integration tests, CI pipeline, hardening pass
-- **Phase 2** (next): Train and integrate ML models (YOLOv8 + HRNet pose, TCN motion classifier, diffusion generator), ONNX export from Python training scripts
+- **Phase 2** (next): Train and integrate ML models (RTMDet/YOLOX detector + RTMPose, TCN motion classifier, diffusion generator), ONNX export from Python training scripts
 - **Phase 3**: Studio GUI with timeline and 3D viewport, real-time streaming, style transfer, TensorRT optimisation
 
 ### Immediate Next Steps
 
-1. Train YOLOv8 player detector on football broadcast data and export to ONNX
-2. Train HRNet pose estimator fine-tuned on sports poses and export to ONNX
-3. Train TCN motion classifier on labelled football motion segments
-4. Validate end-to-end pipeline on real match footage with trained models
-5. Complete Studio GUI with 3D viewport and timeline editing
+1. Obtain a **permissively licensed** player detector (RTMDet or YOLOX, Apache-2.0)
+   and 2D pose model (RTMPose, Apache-2.0) as ONNX — **not** Ultralytics YOLO,
+   which is AGPL-3.0 and cannot ship in a commercial game. See [MODELS.md](MODELS.md)
+2. Run detection + 2D pose on real video and report achieved FPS
+3. Validate multi-player tracking against a hand-labelled clip (<5% ID switches)
+4. Add pitch-line camera calibration so positions and speeds are in metres
+5. Add UE5 Mannequin bone mapping and FBX export
 
 ## Licence
 

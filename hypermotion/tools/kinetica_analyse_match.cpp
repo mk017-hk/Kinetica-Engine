@@ -359,7 +359,12 @@ int main(int argc, char* argv[]) {
             hasModels = true;
         }
         if (!hasModels) {
-            std::cout << "  Models:     none (heuristic fallbacks will be used)\n";
+            // Be honest: detection and 2D pose have no heuristic substitute.
+            // Without a detector model the run will stop, not degrade.
+            std::cout << "  Models:     NONE SUPPLIED\n";
+            std::cout << "              Player detection and 2D pose estimation require\n";
+            std::cout << "              ONNX models. Video analysis cannot run without\n";
+            std::cout << "              at least --detector-model and --pose-model.\n";
         }
 
         reportBackendStatus(false);

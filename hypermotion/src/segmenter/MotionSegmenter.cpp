@@ -25,8 +25,12 @@ MotionSegmenter::MotionSegmenter(MotionSegmenter&&) noexcept = default;
 MotionSegmenter& MotionSegmenter::operator=(MotionSegmenter&&) noexcept = default;
 
 bool MotionSegmenter::initialize() {
+    bool modelLoaded = false;
+
     if (!impl_->config.modelPath.empty()) {
-        if (!impl_->tcn.load(impl_->config.modelPath, impl_->config.useGPU)) {
+        if (impl_->tcn.load(impl_->config.modelPath, impl_->config.useGPU)) {
+            modelLoaded = true;
+        } else {
             HM_LOG_WARN(TAG, "Could not load TCN model; classification will default to Unknown");
         }
     } else {
@@ -34,7 +38,15 @@ bool MotionSegmenter::initialize() {
     }
 
     impl_->initialized = true;
-    HM_LOG_INFO(TAG, "Motion segmenter initialized (ONNX inference)");
+
+    // Report what is actually in use, not what the module is capable of.
+    if (modelLoaded) {
+        HM_LOG_INFO(TAG, "Motion segmenter initialized (TCN model: " +
+                         impl_->config.modelPath + ")");
+    } else {
+        HM_LOG_INFO(TAG, "Motion segmenter initialized (NO model loaded — "
+                         "neural classification unavailable)");
+    }
     return true;
 }
 

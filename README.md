@@ -4,10 +4,42 @@
 
 HyperMotion is being built to convert broadcast football (soccer) footage into game-ready skeletal animation. The pipeline detects players, estimates 2D/3D poses, maps them to a 22-joint game skeleton, applies signal processing, classifies motion types, and exports BVH and JSON animation files.
 
-> **Status: the post-pose pipeline is complete and tested (222 tests); the video
-> front end is not yet runnable.** No detection or pose weights are shipped, so
-> analysing real video is currently blocked. See [STATUS.md](STATUS.md) for a
-> module-by-module audit of what is real, what is stubbed and what is untested.
+> **Status: detection and 2D pose now run on real football video** (Milestone 2),
+> through ONNX Runtime, with permissively licensed weights fetched by
+> `tools/download_models.py`. The post-pose pipeline is complete and tested
+> (229 tests). Still missing: pitch/camera calibration, 3D lifting with locked
+> feet, FBX/UE5 export, and the quality report.
+> See [STATUS.md](STATUS.md) for a module-by-module audit and
+> [MODELS.md](MODELS.md) for model provenance and licensing.
+
+## Quick start: skeletons on real video
+
+```bash
+# 1. Build
+cmake -B build -S hypermotion -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TOOLS=ON
+cmake --build build -j
+
+# 2. Fetch models (Apache-2.0, no account needed; lands in ./models, gitignored)
+python3 tools/download_models.py
+
+# 3. Overlay skeletons and player IDs onto a clip
+./build/bin/kinetica_overlay your_clip.mp4 overlay.mp4 \
+    --detector models/yolox_s_coco.onnx \
+    --pose     models/rtmpose_s_body7_256x192.onnx
+```
+
+Throughput measured on a 4-core x86_64 CPU with a 1080p clip: **5.7 FPS** with
+the `fast` profile, **3.0 FPS** with `default`, **1.8 FPS** with `accurate`.
+Apple Silicon should be faster. No GPU was used.
+
+### Test footage
+
+Development used 40 s of Belmont HS vs Cambridge boys varsity soccer
+(1920×1080, 30 fps), released under **CC0 1.0** on the Internet Archive:
+<https://archive.org/details/snafuinfinitysoccer-boys_091125-vs-cambridge>
+
+Video is never committed to this repository. Use your own recordings or
+openly licensed clips.
 
 ## Architecture
 
@@ -338,7 +370,9 @@ The `CanonicalMotionBuilder` sits at the centre of the pipeline: tracked pose se
 ## Current Limitations
 
 - **No trained models shipped**: The repository includes ML infrastructure (ONNX Runtime inference, TCN classifiers, diffusion model) but does not bundle pre-trained weights, and none are downloaded automatically
-- **Video analysis requires models and stops without them**: `kinetica_analyse_match` exits with a clear error if no detector/pose model is supplied. It does *not* substitute synthetic or empty output for real detection. Demo mode (`hm_demo`) generates synthetic skeletons deliberately, to exercise the post-pose stages of the pipeline; it is a pipeline test, not a video analysis
+- **Video analysis requires models and stops without them**: `kinetica_analyse_match` and `kinetica_overlay` exit with a clear error if no detector/pose model is supplied. They do *not* substitute synthetic or empty output for real detection. Demo mode (`hm_demo`) generates synthetic skeletons deliberately, to exercise the post-pose stages of the pipeline; it is a pipeline test, not a video analysis
+- **Pose weights are not yet cleared for commercial release**: the RTMPose `body7` checkpoints are Apache-2.0 but were trained on a mix including research-only datasets. Fine for development; must be swapped before shipping. See [MODELS.md](MODELS.md)
+- **Everyone is detected, not just players**: spectators and people on adjacent pitches are picked up too. Pitch-region filtering needs the camera calibration from Milestone 4
 - **Pitch calibration, FBX export and quality reporting do not exist yet**: positions are in pixel/arbitrary units rather than metres, export is BVH + JSON only (no FBX, no UE5 Mannequin mapping), and there is no jitter/foot-slide/coverage report
 - **Single-camera assumption**: The 2D→3D lifting uses monocular depth estimation. Multi-camera triangulation is not yet supported
 - **No real-time GUI**: The Studio GUI (`HM_BUILD_GUI`) is scaffolded but incomplete
@@ -347,19 +381,18 @@ The `CanonicalMotionBuilder` sits at the centre of the pipeline: tracked pose se
 
 ## Roadmap
 
-- **Phase 1** (complete): Core pipeline with all foundational algorithms, multi-player tracking, canonical motion, segmentation, fingerprinting, animation database, streaming pipeline, 7 CLI tools, demo mode, BVH/JSON export, 222+ unit/integration tests, CI pipeline, hardening pass
+- **Phase 1** (complete): Core pipeline with all foundational algorithms, multi-player tracking, canonical motion, segmentation, fingerprinting, animation database, streaming pipeline, 7 CLI tools, demo mode, BVH/JSON export, 229 unit/integration tests, CI pipeline, hardening pass
 - **Phase 2** (next): Train and integrate ML models (RTMDet/YOLOX detector + RTMPose, TCN motion classifier, diffusion generator), ONNX export from Python training scripts
 - **Phase 3**: Studio GUI with timeline and 3D viewport, real-time streaming, style transfer, TensorRT optimisation
 
 ### Immediate Next Steps
 
-1. Obtain a **permissively licensed** player detector (RTMDet or YOLOX, Apache-2.0)
-   and 2D pose model (RTMPose, Apache-2.0) as ONNX — **not** Ultralytics YOLO,
-   which is AGPL-3.0 and cannot ship in a commercial game. See [MODELS.md](MODELS.md)
-2. Run detection + 2D pose on real video and report achieved FPS
+1. ~~Permissively licensed detector + 2D pose as ONNX~~ — done, see [MODELS.md](MODELS.md)
+2. ~~Run detection + 2D pose on real video and report achieved FPS~~ — done, see [STATUS.md](STATUS.md)
 3. Validate multi-player tracking against a hand-labelled clip (<5% ID switches)
 4. Add pitch-line camera calibration so positions and speeds are in metres
 5. Add UE5 Mannequin bone mapping and FBX export
+6. Produce the sorted clip library plus a jitter/foot-slide/coverage report
 
 ## Licence
 

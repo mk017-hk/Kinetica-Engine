@@ -45,23 +45,77 @@ confirm before shipping.
 
 ## Models in use
 
-*None yet.* No weights are bundled with this repository and none are downloaded
-automatically. The pipeline stops with a clear error when a required model is
-absent — it does not substitute synthetic output.
+No weights are bundled with this repository. `tools/download_models.py` fetches
+them into `models/`, which is gitignored. The pipeline stops with a clear error
+when a required model is absent — it never substitutes synthetic output.
 
-| Model | Role | Source URL | Licence | Training data | SHA-256 | Added |
-|-------|------|-----------|---------|---------------|---------|-------|
-| — | — | — | — | — | — | — |
+### Detection — cleared for commercial use
+
+Megvii's YOLOX, Apache-2.0, trained on COCO 2017. We use the `person` class and
+map it to our internal `player` class. COCO annotations are CC-BY-4.0; the
+images carry their own Flickr terms, which is the normal arrangement for
+detection weights.
+
+| Model | File | Input | Licence | Training data | SHA-256 |
+|-------|------|-------|---------|---------------|---------|
+| YOLOX-tiny | `yolox_tiny_coco.onnx` | 416×416 | Apache-2.0 | COCO 2017 | `427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7` |
+| YOLOX-s | `yolox_s_coco.onnx` | 640×640 | Apache-2.0 | COCO 2017 | `c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063` |
+| YOLOX-m | `yolox_m_coco.onnx` | 640×640 | Apache-2.0 | COCO 2017 | `21ff6cfdeb53b013bac2249599e55f00bff3cfdfdab37ed7a4620818c1d15b3f` |
+
+Source: [Megvii-BaseDetection/YOLOX](https://github.com/Megvii-BaseDetection/YOLOX),
+mirrored as ONNX at [hr16/yolox-onnx](https://huggingface.co/hr16/yolox-onnx).
+
+### 2D pose — usable for development, **not yet cleared for shipping**
+
+| Model | File | Input | Licence | Training data | SHA-256 |
+|-------|------|-------|---------|---------------|---------|
+| RTMPose-t | `rtmpose_t_body7_256x192.onnx` | 256×192 | Apache-2.0 (weights) | body7 | `a6c2f6a3896a4d51131d14d7a80a3d08b50f559af5a58a45d5b098aef510a70f` |
+| RTMPose-s | `rtmpose_s_body7_256x192.onnx` | 256×192 | Apache-2.0 (weights) | body7 | `9aeb635b83f86aea45cf45d85798f7eba1a162de8e0d721c44e54fe5eebaf47d` |
+| RTMPose-m | `rtmpose_m_body7_256x192.onnx` | 256×192 | Apache-2.0 (weights) | body7 | `5c0a4bf67953e6d2ac43ce15e77dc9d5d354ae18430a47d2c5963a7bc5683e3c` |
+
+Source: [OpenMMLab MMPose](https://github.com/open-mmlab/mmpose), mirrored at
+[Tau-J/RTMPose](https://huggingface.co/Tau-J/RTMPose).
+
+> **Open licensing question.** The weights are Apache-2.0, but `body7` is a
+> combined training set: COCO, AI Challenger, CrowdPose, MPII, sub-JHMDB, Halpe
+> and PoseTrack18. Several of those carry research-only or non-commercial terms.
+> Under rule 3 above, the checkpoint inherits the most restrictive of them.
+>
+> These models are therefore fine for development and evaluation, and are what
+> the Milestone 2 measurements used, but **a different checkpoint is needed
+> before commercial release**. Options, in rough order of preference:
+> 1. Export an RTMPose checkpoint trained on COCO only (requires MMPose +
+>    MMDeploy locally; no cost, no account).
+> 2. Use an HRNet COCO checkpoint (MIT licence). The C++ already supports
+>    heatmap output, so this is a config change, not a code change.
+> 3. Train our own pose model on data we have cleared.
+>
+> Nothing is locked in: `SinglePoseEstimator` auto-detects SimCC and heatmap
+> outputs, so swapping the checkpoint needs no code change.
+
+### Rejected
+
+| Model | Why rejected |
+|-------|--------------|
+| Ultralytics YOLOv8/v11 | AGPL-3.0 — incompatible with shipping a commercial game |
+| YOLOX trained on HumanArt | Weights are Apache-2.0 but **HumanArt is CC BY-NC-ND 4.0**, i.e. non-commercial. Training data fails rule 3 |
 
 ## Obtaining models
 
-Weights are **never committed** to this repository (see `.gitignore`). They are
-fetched or exported by a setup script into `models/`, which is ignored.
+```bash
+python3 tools/download_models.py              # balanced set (yolox-s + rtmpose-s)
+python3 tools/download_models.py --profile fast      # yolox-tiny + rtmpose-t
+python3 tools/download_models.py --profile accurate  # yolox-m  + rtmpose-m
+python3 tools/download_models.py --list       # provenance for every model
+python3 tools/download_models.py --verify     # checksums of what is installed
+```
 
-> The current `hypermotion/training/scripts/setup_models.py` downloads
-> **Ultralytics YOLOv8** and therefore **violates the licensing policy above**.
-> It must be replaced with an RTMDet/YOLOX + RTMPose fetcher before use.
-> See STATUS.md.
+No account, API key or payment is needed. Weights land in `models/`, which is
+gitignored.
+
+> The older `hypermotion/training/scripts/setup_models.py` downloads
+> **Ultralytics YOLOv8** and **violates the licensing policy above**. Do not
+> use it; it is superseded by `tools/download_models.py` and should be deleted.
 
 ## Internal models (trained by us)
 

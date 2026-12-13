@@ -1,6 +1,52 @@
 # Kinetica Module Status
 
-Last updated: 2026-12-13 (Milestone 1 audit)
+Last updated: 2026-12-13 (Milestone 2: detection + 2D pose on real video)
+
+## Milestone 2 — done
+
+Player detection and 2D pose now run on real football footage through ONNX
+Runtime, with an annotated overlay and measured throughput.
+
+**Test clip**: 40 s of Belmont HS vs Cambridge boys varsity soccer, 1920×1080
+@ 30 fps, **CC0 1.0 (public domain)**, from the Internet Archive. Not committed
+(see `.gitignore`); `tools/download_models.py` fetches models, the clip is
+documented in README.
+
+**Measured on this x86_64 Linux container, 4 cores, CPU only** — an Apple
+Silicon Mac mini should be considerably faster, and CoreML is not used here:
+
+| Profile | Detector | Pose | Detections/frame | Detect ms | Pose ms | **FPS** |
+|---------|----------|------|-----------------|-----------|---------|---------|
+| fast | YOLOX-tiny 416 | RTMPose-t | 12.6 | 40.6 | 114.3 | **5.66** |
+| default | YOLOX-s 640 | RTMPose-s | 16.5 | 118.9 | 194.8 | **2.97** |
+| accurate | YOLOX-m 640 | RTMPose-m | 14.8 | 229.4 | 307.3 | **1.79** |
+
+Reproduce:
+```bash
+python3 tools/download_models.py
+./build/bin/kinetica_overlay clip.mp4 overlay.mp4 \
+    --detector models/yolox_s_coco.onnx \
+    --pose     models/rtmpose_s_body7_256x192.onnx
+```
+
+**What was built**
+- `PlayerDetector` now decodes three output layouts (YOLOv8, YOLOX grid/stride,
+  MMDeploy dets+labels) with configurable preprocessing (letterbox, scale,
+  channel order), and adopts the model's own input resolution.
+- `SinglePoseEstimator` now decodes SimCC (RTMPose) as well as heatmaps (HRNet).
+- Both prefer **ONNX Runtime** over OpenCV DNN. This was necessary, not
+  cosmetic: OpenCV 4.6 cannot parse RTMPose's 3-input `Clip` node.
+- New `kinetica_overlay` tool: detection → pose → tracking → annotated video.
+
+**Cross-check**: the OpenCV-DNN and ONNX Runtime paths produced byte-identical
+detection counts (885 over 60 frames) before OpenCV was dropped for pose.
+
+**Known issues carried into Milestone 3**
+- The detector finds *every* person, including spectators and players on the
+  adjacent pitch. Needs pitch-region filtering (Milestone 4 gives the geometry).
+- `PlayerIDManager` saturates its 22-ID cap and logs "Max players reached"
+  repeatedly — ID churn, which is exactly what Milestone 3 must fix.
+- Occluded legs behind the broadcast score bug produce stretched leg segments.
 
 Project is still named **HyperMotion** throughout the source tree. The rename to
 **Kinetica** is pending — see "Outstanding mandate items" below.
@@ -15,7 +61,7 @@ Silicon macOS or Windows.
 |-------|--------|
 | CMake configure | Pass (3.7 s, system deps) |
 | Build (Release, tools + tests + demo) | Pass, 0 errors |
-| `hm_tests` | **222 / 222 pass** (74 ms) |
+| `hm_tests` | **229 / 229 pass** |
 | `hm_demo -v` | Pass — 195 frames → 5 segments → 3 clips → 3 exported (40 ms) |
 | `kinetica_analyse_match <video>` with no models | **Exits 1 with a clear error** (correct) |
 | ONNX Runtime (C++) | Not found — neural inference modules are stubs |
@@ -44,19 +90,21 @@ Silicon macOS or Windows.
 
 | Module | Backend | Behaviour without a model |
 |--------|---------|---------------------------|
-| M1: Player detection | `cv::dnn` | **Hard error** — correct, no fake output |
-| M1: 2D pose estimation | `cv::dnn` | **Hard error** — correct, no fake output |
+| M1: Player detection | ONNX Runtime | **Hard error** — correct, no fake output |
+| M1: 2D pose estimation | ONNX Runtime | **Hard error** — correct, no fake output |
 | M1: 2D→3D depth lifting | LibTorch | Silently uses a **geometric fallback** |
 | M4: TCN neural classifier | ONNX Runtime | Returns Unknown; heuristic used instead |
 | Motion embedding | ONNX Runtime | Silently returns a **hand-rolled embedding** |
 
-`cv::dnn` reads ONNX directly, so **detection and 2D pose can run in this build
-as soon as permissively licensed weights exist** — ONNX Runtime is not required
-for them. Only the classifier/embedding/style/diffusion modules need it.
+As of Milestone 2 detection and 2D pose **do run**, through ONNX Runtime, on
+real footage. The classifier/embedding/style/diffusion modules still need
+trained weights that do not exist yet.
 
 ### Untested
 
-- **M1: Pose estimation** — 8 source files, **zero unit tests**
+- **M1: Pose estimation** — now covered by 7 Milestone 2 tests (contract +
+  one gated real-model test); the SimCC and YOLOX decoders are verified by the
+  real run rather than by unit tests
 - **M6: Style fingerprinting** — zero tests (Phase 3, out of scope)
 - **M5: ML generation** — only the noise scheduler is tested (13 tests)
 - **Streaming pipeline** — zero tests despite being marked "Complete"
@@ -89,11 +137,12 @@ for them. Only the classifier/embedding/style/diffusion modules need it.
 
 | Item | Status |
 |------|--------|
-| Rename HyperMotion → Kinetica | **Not started** — 304 files reference it |
-| Remove Ultralytics YOLO (AGPL-3.0) | **Not done** — in `ml/requirements.txt` and `setup_models.py` |
-| `MODELS.md` provenance registry | **Created** (empty table — no models yet) |
+| Rename HyperMotion → Kinetica | **Not started** — 154 tracked files, 540 occurrences |
+| Remove Ultralytics YOLO (AGPL-3.0) | **Dropped from requirements**; `setup_models.py` still uses it and should be deleted |
+| `MODELS.md` provenance registry | **Done** — real entries with licences and SHA-256 |
 | gitignore video + weights | **Done** |
-| Permissive model download script | **Not started** (RTMDet/YOLOX + RTMPose) |
+| Permissive model download script | **Done** — `tools/download_models.py` (YOLOX + RTMPose) |
+| Pose checkpoint cleared for shipping | **Open** — RTMPose body7 training mix is research-only; see MODELS.md |
 | Apple Silicon / CoreML verification | **Not possible here** — this is x86_64 Linux |
 | Windows verification | **Not possible here**; CI is Linux-only |
 

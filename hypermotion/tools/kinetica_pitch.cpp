@@ -4,6 +4,7 @@
 // Milestone 4 evidence tool. It does not invent a camera: when a frame has no
 // usable view of a pitch it says so and moves on.
 
+#include "HyperMotion/pitch/PitchCalibrator.h"
 #include "HyperMotion/pitch/PitchLineDetector.h"
 #include "HyperMotion/pitch/PitchModel.h"
 #include "HyperMotion/core/Logger.h"
@@ -31,6 +32,7 @@ struct Args {
     double startSeconds = 0.0;
     int workingHeight = 720;
     bool quiet = false;
+    bool calibrate = false;
 };
 
 void usage() {
@@ -44,6 +46,7 @@ void usage() {
         "  --stride <n>        Process every nth frame (video input)\n"
         "  --start <seconds>   Seek before reading (video input)\n"
         "  --height <px>       Detector working height, 0 for native (default 720)\n"
+        "  --calibrate         Also fit the broadcast camera and draw the pitch model\n"
         "  --quiet             Only print the summary\n";
 }
 
@@ -78,6 +81,7 @@ int main(int argc, char** argv) {
         else if (s == "--stride")     { args.stride = std::max(1, std::stoi(next("--stride"))); }
         else if (s == "--start")      { args.startSeconds = std::stod(next("--start")); }
         else if (s == "--height")     { args.workingHeight = std::stoi(next("--height")); }
+        else if (s == "--calibrate")  { args.calibrate = true; }
         else if (s == "--quiet")      { args.quiet = true; }
         else if (!s.empty() && s[0] == '-') {
             std::cerr << "Error: unknown option " << s << "\n";
@@ -109,9 +113,11 @@ int main(int argc, char** argv) {
     hm::pitch::LineDetectorConfig cfg;
     cfg.workingHeight = args.workingHeight;
     const hm::pitch::PitchLineDetector detector(cfg);
+    const hm::pitch::PitchCalibrator calibrator;
 
-    int processed = 0, accepted = 0;
-    double totalMs = 0.0;
+    int processed = 0, accepted = 0, calibrated = 0;
+    double totalMs = 0.0, calibMs = 0.0;
+    double errorSum = 0.0;
 
     auto handle = [&](const cv::Mat& frame, const std::string& label) {
         const auto t = Clock::now();
@@ -121,8 +127,23 @@ int main(int argc, char** argv) {
         ++processed;
         if (result.pitchVisible) ++accepted;
 
+        hm::pitch::CalibrationResult calib;
+        if (args.calibrate) {
+            const auto ct = Clock::now();
+            calib = calibrator.calibrate(result, frame.size());
+            calibMs += msSince(ct);
+            if (calib.ok) {
+                ++calibrated;
+                errorSum += calib.meanErrorPx;
+            }
+        }
+
         const std::string path = args.outDir + "/" + label + ".jpg";
-        cv::imwrite(path, hm::pitch::PitchLineDetector::visualise(frame, result));
+        if (args.calibrate) {
+            cv::imwrite(path, calibrator.visualise(frame, calib));
+        } else {
+            cv::imwrite(path, hm::pitch::PitchLineDetector::visualise(frame, result));
+        }
 
         if (!args.quiet) {
             std::cout << std::left << std::setw(22) << label << "  "
@@ -134,6 +155,16 @@ int main(int argc, char** argv) {
                       << "  segments " << std::setw(3) << result.segments.size()
                       << "  " << std::setprecision(1) << std::setw(6) << ms << " ms";
             if (!result.pitchVisible) std::cout << "   (" << result.rejectReason << ")";
+            if (args.calibrate) {
+                if (calib.ok) {
+                    std::cout << "\n      calibrated: err " << std::setprecision(2)
+                              << calib.meanErrorPx << " px, coverage "
+                              << static_cast<int>(calib.coverage * 100.0f) << "%, "
+                              << calib.pose.describe();
+                } else if (result.pitchVisible) {
+                    std::cout << "\n      not calibrated: " << calib.failureReason;
+                }
+            }
             std::cout << "\n";
         }
     };
@@ -195,5 +226,15 @@ int main(int argc, char** argv) {
               << "  Detection time   : " << std::setprecision(1) << (totalMs / processed)
               << " ms/frame\n"
               << "  Images written to: " << args.outDir << "\n";
+
+    if (args.calibrate) {
+        std::cout << "  Calibrated       : " << calibrated << "  ("
+                  << (100.0 * calibrated / processed) << "% of frames)\n"
+                  << "  Calibration time : " << (calibMs / processed) << " ms/frame\n";
+        if (calibrated > 0) {
+            std::cout << "  Mean fit error   : " << std::setprecision(2)
+                      << (errorSum / calibrated) << " px\n";
+        }
+    }
     return 0;
 }

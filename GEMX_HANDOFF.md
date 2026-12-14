@@ -77,7 +77,7 @@ py-soma-x 0.3.3, onnxruntime), downloads about 7.2 GB of weights at pinned
 revisions, cuts the crop, runs
 
 ```text
-gem-infer motion-video --postprocess --camera-mode background (default)
+gem-infer motion-video --postprocess --camera-mode static
 ```
 
 and then runs `compare.py`. Use `cuda` instead of `cpu` on a machine with an
@@ -93,25 +93,38 @@ NVIDIA GPU.
 - `review.mp4`: the crop with the 3D joints re-projected onto it, beside a
   fixed side view and a top view.
 
-## State when I stopped
+## Result of the first run (the owner has the review video)
 
-- Install, downloads and the crop are done.
-- `gem-infer` was running on CPU (4 cores, 15 GB RAM, no GPU). The
-  normalisation (to 30 fps, about 161 frames) and tracking stages had passed.
-  It was more than 8 minutes into "Extracting native77 2D observations", the
-  3.4 GB ViTPose-DINOv3-huge model.
-- The Body Pose features (3.5 GB model) and the motion model run after that.
-  Expect tens of minutes on CPU.
-- `compare.py` has **not been run yet**, so it may need small fixes,
-  especially:
-  - the name of the 2D-observations field in `conditions`
-    (`kp2d_native77`, or else normalised `obs`);
-  - whether `K_fullimg` is `[1,3,3]` or `[1,T,3,3]`.
-
-  Check those against the real `.pt` before trusting any number.
-- No result exists yet. Do not tell the owner GEM-X "works" until
-  `review.mp4` shows the joints lying on the player in the crop, and the
-  report numbers are reasonable.
+- `--camera-mode background` (the default) **failed**: "Background camera
+  tracking was lost at the end of the segment". The background is mostly
+  plain grass. `setup_and_run.sh` now uses `--camera-mode static`.
+- The static run succeeded: 8 min 37 s on 4 CPU cores for 5.4 s of video
+  (161 frames at 30 fps).
+- **2D fit:** the re-projected joints sit on number 42 in every frame I
+  checked. Median 5.3 px, p95 11.0 px against GEM-X's own ViTPose
+  observations, in the 720 px crop (about 2.6 px in the original 1080p).
+- **Real 3D articulation:** bent knees, torso lean, arms out for balance,
+  depth visible from above. The old GroundLifter could not show this.
+- Bone lengths are fixed by the SOMA rig: 0.0003 mm change.
+- Standing height (head end to lowest toe, median over the clip) reads
+  1.67 m, which is probably short. Check whether this is posture or scale.
+- **Feet:** GEM-X's own Contact/IK diagnostics give a planted-foot speed of
+  0.47 m/s raw and 0.10 m/s after postprocessing (median; p95 0.35 m/s).
+  My cruder `compare.py` measure gives left 0.26 and right 0.87 m/s.
+  - My measure uses a 3 cm height threshold and world translation, which
+    the static-camera assumption corrupts. Trust GEM-X's numbers more.
+  - Sliding is **not** solved yet: re-measure after placing the feet with
+    our pitch calibration.
+- **World path is not trustworthy:** with a static camera, the panning
+  broadcast and the moving crop turn into fake player travel (a loop in
+  the top view). So `compare.py` now draws both 3D views centred on the
+  hips. The fix is to take position from our calibrated GroundLifter, or
+  to pass the broadcast camera's rotations with `--camera-mode provided`
+  (rotations `[T,3,3]` on the 30 Hz timeline). PitchCalibrator has pan,
+  tilt and roll per frame for calibrated frames; the crop offset must also
+  be folded into the intrinsics.
+- Outputs (scratch only, not in Git): `run/no42_motion.pt`,
+  `run/review/{joints_world.npy, joints_cam.npy, report.json, review.mp4}`.
 
 ## What to judge
 

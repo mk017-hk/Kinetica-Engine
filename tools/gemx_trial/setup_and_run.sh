@@ -49,7 +49,7 @@ venv/bin/python -I "$REPO/tools/gemx_trial/follow_crop.py" "$MATCH" "$YOLOX" \
   91513 91646 91563 474 541 360 720 run/no42.mp4 run/no42_crop.json
 
 (cd src && ../venv/bin/gem-infer motion-video --task body --input ../run/no42.mp4 \
-  --config ../run/no42.yaml --device "$DEVICE" --postprocess --soma-assets assets/soma \
+  --config ../run/no42.yaml --camera-mode static --device "$DEVICE" --postprocess --soma-assets assets/soma \
   --output ../run/no42_motion.pt)
 
 # GEM-X normalises to 30 fps; rebuild that timeline for the review overlay.

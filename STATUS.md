@@ -80,8 +80,10 @@ cannot establish match-wide continuity or cut detection reliability.
   boots point straight down because COCO-17 has no toe point. A limb appears
   only where the skeleton view also draws it.
 - A trial of NVIDIA GEM-X (single-camera 3D body motion) on shirt number 42
-  is in progress; see GEMX_HANDOFF.md. It is not part of the pipeline and has
-  no accepted result yet.
+  ran on CPU: its joints match the player in the footage (median 5.3 px in
+  the 720 px crop) and show real 3D articulation, but foot sliding and world
+  position are not solved. See GEMX_HANDOFF.md. It is not part of the
+  pipeline; the owner has not yet reviewed it.
 - The preview uses YOLOX-s and MoveNet SinglePose Thunder. See
   [MODELS.md](MODELS.md) for Apache-2.0 sources, training data, limits and
   pinned hashes. No research-only body7 weights or Ultralytics are used.

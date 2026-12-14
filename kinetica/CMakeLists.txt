@@ -424,6 +424,9 @@ if(HM_BUILD_TOOLS)
 
     add_executable(kinetica_pitch tools/kinetica_pitch.cpp)
     target_link_libraries(kinetica_pitch PRIVATE kinetica)
+
+    add_executable(kinetica_preview tools/kinetica_preview.cpp tools/PreviewRenderer.cpp)
+    target_link_libraries(kinetica_preview PRIVATE kinetica)
 endif()
 
 # -------------------------------------------------------------------
@@ -458,7 +461,7 @@ install(DIRECTORY ${HM_INCLUDE_DIR}/Kinetica DESTINATION include)
 
 if(HM_BUILD_TOOLS)
     install(TARGETS hm_extract hm_train hm_style hm_batch hm_config
-                    kinetica_analyse_match kinetica_overlay kinetica_pitch
+                    kinetica_analyse_match kinetica_overlay kinetica_pitch kinetica_preview
         RUNTIME DESTINATION bin)
 endif()
 

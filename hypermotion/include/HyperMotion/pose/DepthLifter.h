@@ -10,7 +10,22 @@ namespace hm::pose {
 
 struct DepthLifterConfig {
     std::string modelPath;
-    bool useGeometricFallback = true;
+
+    /// Kept so older config files still load, but it no longer does anything.
+    ///
+    /// It used to switch on a "geometric fallback" that ran when no model was
+    /// present. That fallback did not lift anything: it returned a flat copy
+    /// of the 2D pose, scaled by the torso length, with a depth that was a
+    /// constant plus a straight multiple of the joint's height in the image.
+    /// It could not have recovered depth, because nothing in it looked at
+    /// anything that carries depth. Downstream there was no way to tell its
+    /// output from a measurement, which is the one property fabricated data
+    /// must never have, so it is gone. Without a model this class now refuses.
+    ///
+    /// For single-camera football, hm::pitch::GroundLifter is the real answer:
+    /// it lifts against the calibrated ground plane, which is a measurement.
+    bool useGeometricFallback = false;
+
     float defaultSubjectHeight = 175.0f; // cm
 };
 

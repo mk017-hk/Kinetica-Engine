@@ -158,4 +158,58 @@ std::optional<float> horizonY(const CameraPose& pose, float imageX) {
     return static_cast<float>(y);
 }
 
+std::optional<CameraRay> rayThroughPixel(const CameraPose& pose, const Vec2& imagePoint) {
+    if (!pose.isFinite()) return std::nullopt;
+    if (!(pose.focalPx > 0.0f)) return std::nullopt;
+    if (!std::isfinite(imagePoint.x) || !std::isfinite(imagePoint.y)) return std::nullopt;
+
+    const Eigen::Matrix3d R = rotation(pose);
+    if (R.isZero(0.0)) return std::nullopt;
+
+    // Undo the intrinsics: a pixel becomes a direction in camera axes, where
+    // x is right, y is down and z is forward along the lens.
+    const Eigen::Vector3d dirCamera((static_cast<double>(imagePoint.x) - pose.principalX) /
+                                        pose.focalPx,
+                                    (static_cast<double>(imagePoint.y) - pose.principalY) /
+                                        pose.focalPx,
+                                    1.0);
+
+    // R takes world axes to camera axes, so its transpose brings the direction
+    // back out into the world.
+    Eigen::Vector3d dirWorld = R.transpose() * dirCamera;
+    const double norm = dirWorld.norm();
+    if (!(norm > 1e-12) || !dirWorld.allFinite()) return std::nullopt;
+    dirWorld /= norm;
+
+    CameraRay ray;
+    ray.origin = Vec3{pose.x, pose.y, pose.z};
+    ray.direction = Vec3{static_cast<float>(dirWorld(0)), static_cast<float>(dirWorld(1)),
+                         static_cast<float>(dirWorld(2))};
+    return ray;
+}
+
+std::optional<Vec2> projectPoint(const CameraPose& pose, const Vec3& world) {
+    if (!pose.isFinite()) return std::nullopt;
+    if (!(pose.focalPx > 0.0f)) return std::nullopt;
+    if (!std::isfinite(world.x) || !std::isfinite(world.y) || !std::isfinite(world.z)) {
+        return std::nullopt;
+    }
+
+    const Eigen::Matrix3d R = rotation(pose);
+    if (R.isZero(0.0)) return std::nullopt;
+
+    const Eigen::Vector3d c(pose.x, pose.y, pose.z);
+    const Eigen::Vector3d p(world.x, world.y, world.z);
+    const Eigen::Vector3d inCamera = R * (p - c);
+
+    // Behind the lens, or exactly in its plane, has no image.
+    if (!(inCamera(2) > 1e-6)) return std::nullopt;
+
+    const double u = pose.principalX + pose.focalPx * inCamera(0) / inCamera(2);
+    const double v = pose.principalY + pose.focalPx * inCamera(1) / inCamera(2);
+    if (!std::isfinite(u) || !std::isfinite(v)) return std::nullopt;
+
+    return Vec2{static_cast<float>(u), static_cast<float>(v)};
+}
+
 } // namespace hm::pitch

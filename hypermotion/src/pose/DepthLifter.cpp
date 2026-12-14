@@ -75,56 +75,6 @@ struct DepthLifter::Impl {
     bool initialized = false;
     bool hasModel = false;
 
-    std::array<Keypoint3D, COCO_KEYPOINTS> geometricFallback(
-        const std::array<Keypoint2D, COCO_KEYPOINTS>& keypoints2D,
-        const BBox& bbox) {
-
-        std::array<Keypoint3D, COCO_KEYPOINTS> result{};
-
-        // Estimate depth from torso length ratio
-        // Using left/right shoulder (5,6) and hip (11,12) in COCO format
-
-        float leftShoulderY = keypoints2D[5].position.y;
-        float rightShoulderY = keypoints2D[6].position.y;
-        float leftHipY = keypoints2D[11].position.y;
-        float rightHipY = keypoints2D[12].position.y;
-
-        float shoulderMidY = (leftShoulderY + rightShoulderY) * 0.5f;
-        float hipMidY = (leftHipY + rightHipY) * 0.5f;
-
-        float torsoLengthNorm = std::abs(shoulderMidY - hipMidY);
-        if (torsoLengthNorm < 1e-4f) torsoLengthNorm = 0.3f;
-
-        // Approximate real torso length: ~50cm for adults
-        float scaleFactor = 50.0f / torsoLengthNorm;
-
-        // Estimate depth as proportional to bbox height
-        float bboxHeightNorm = bbox.height / std::max(1.0f, static_cast<float>(bbox.height));
-        (void)bboxHeightNorm;
-        float baseDepth = config.defaultSubjectHeight * 2.0f;
-
-        for (int k = 0; k < COCO_KEYPOINTS; ++k) {
-            result[k].position.x = (keypoints2D[k].position.x - 0.5f) * scaleFactor;
-            result[k].position.y = -(keypoints2D[k].position.y - 0.5f) * scaleFactor;
-            result[k].position.z = baseDepth + (keypoints2D[k].position.y - hipMidY) * scaleFactor * 0.1f;
-            result[k].confidence = keypoints2D[k].confidence;
-        }
-
-        // Recenter around hip midpoint
-        Vec3 hipMid{
-            (result[11].position.x + result[12].position.x) * 0.5f,
-            (result[11].position.y + result[12].position.y) * 0.5f,
-            (result[11].position.z + result[12].position.z) * 0.5f
-        };
-
-        for (int k = 0; k < COCO_KEYPOINTS; ++k) {
-            result[k].position.x -= hipMid.x;
-            result[k].position.y -= hipMid.y;
-            result[k].position.z -= hipMid.z;
-        }
-
-        return result;
-    }
 };
 
 DepthLifter::DepthLifter(const DepthLifterConfig& config)
@@ -190,7 +140,10 @@ std::array<Keypoint3D, COCO_KEYPOINTS> DepthLifter::lift(
     }
 
     if (!impl_->hasModel) {
-        return impl_->geometricFallback(keypoints2D, bbox);
+        HM_LOG_ERROR(TAG, "No depth-lifting model is loaded, so there is nothing to lift with. "
+                          "For single-camera football use hm::pitch::GroundLifter, which lifts "
+                          "against the calibrated ground plane instead of a learned model.");
+        return {};
     }
 
 #ifdef HM_HAS_TORCH
@@ -223,7 +176,8 @@ std::array<Keypoint3D, COCO_KEYPOINTS> DepthLifter::lift(
 
     return result;
 #else
-    return impl_->geometricFallback(keypoints2D, bbox);
+    HM_LOG_ERROR(TAG, "Built without LibTorch, so a loaded model cannot be run.");
+    return {};
 #endif
 }
 
@@ -234,13 +188,8 @@ std::vector<std::array<Keypoint3D, COCO_KEYPOINTS>> DepthLifter::liftBatch(
     if (!impl_->initialized) return {};
 
     if (!impl_->hasModel) {
-        std::vector<std::array<Keypoint3D, COCO_KEYPOINTS>> results;
-        results.reserve(keypoints2DList.size());
-        for (size_t i = 0; i < keypoints2DList.size(); ++i) {
-            results.push_back(impl_->geometricFallback(keypoints2DList[i],
-                              i < bboxes.size() ? bboxes[i] : BBox{}));
-        }
-        return results;
+        HM_LOG_ERROR(TAG, "No depth-lifting model is loaded, so there is nothing to lift with.");
+        return {};
     }
 
 #ifdef HM_HAS_TORCH
@@ -279,13 +228,9 @@ std::vector<std::array<Keypoint3D, COCO_KEYPOINTS>> DepthLifter::liftBatch(
 
     return results;
 #else
-    std::vector<std::array<Keypoint3D, COCO_KEYPOINTS>> results;
-    results.reserve(keypoints2DList.size());
-    for (size_t i = 0; i < keypoints2DList.size(); ++i) {
-        results.push_back(impl_->geometricFallback(keypoints2DList[i],
-                          i < bboxes.size() ? bboxes[i] : BBox{}));
-    }
-    return results;
+    HM_LOG_ERROR(TAG, "Built without LibTorch, so a loaded model cannot be run.");
+    (void)bboxes;
+    return {};
 #endif
 }
 

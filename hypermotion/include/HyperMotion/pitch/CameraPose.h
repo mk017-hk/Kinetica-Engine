@@ -97,4 +97,24 @@ std::optional<Homography> imageToPitch(const CameraPose& pose);
 /// or the camera is degenerate. Anything above the horizon is not on the grass.
 std::optional<float> horizonY(const CameraPose& pose, float imageX);
 
+/// A line of sight out of the camera, in pitch metres.
+struct CameraRay {
+    Vec3 origin;      ///< the camera centre
+    Vec3 direction;   ///< unit vector away from the camera
+};
+
+/// The ray of world points that project to a given pixel.
+///
+/// The homographies above only answer questions about the grass, where the
+/// third dimension is pinned to zero. Anything off the ground — a knee, a
+/// head, a ball in flight — needs the full camera, and a single pixel does not
+/// determine such a point: it determines this ray. Something else has to
+/// supply the missing constraint. Returns nothing for a degenerate pose.
+std::optional<CameraRay> rayThroughPixel(const CameraPose& pose, const Vec2& imagePoint);
+
+/// Project a world point in pitch metres (Z up from the grass) to pixels.
+/// Returns nothing when the point is behind the camera or the pose is
+/// degenerate.
+std::optional<Vec2> projectPoint(const CameraPose& pose, const Vec3& world);
+
 } // namespace hm::pitch

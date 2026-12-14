@@ -47,7 +47,12 @@ than downloaded whole.
 | Derived-data use | Yes, per the project owner |
 | Document | **Not in this repository.** Held privately by the project owner |
 | Format | 1920×1080, **25 fps**, h264, 145,462 frames, 97 min, 2.7 GB |
-| Used for | Full-match survey; segment extraction for Milestones 3–6 |
+| Used for | Full-match survey, Milestone 4 calibration and GroundLifter preview |
+
+Milestone 4 used 150 uniformly spaced frames and two contiguous ranges,
+96,004–96,103 and 3,902–3,931 (inclusive, zero-based). Original file MD5
+`bc72017fa89675c7b044c147456ff580` identifies the source copy. Keep review
+frames and clips private.
 
 > This is broadcast footage, not a fixed-camera recording. Anyone picking this
 > up should confirm the scope of the permission with the project owner before
@@ -70,24 +75,22 @@ of the two for the geometry work:
 | Tracking | Continuous | Cuts break tracks by design |
 | Pitch calibration | One homography | Must be re-estimated per frame |
 
-Develop tracking and pitch calibration against the fixed-camera clip, where
-the geometry is stable, then prove it on the broadcast. Shot-boundary
-detection is a prerequisite for using broadcast footage at all: a track must
-not be carried across a camera cut, and replays and crowd shots should be
-skipped rather than analysed.
+The school field has overlapping American football lines. The Milestone 4
+camera comparison uses the cleaner broadcast markings. The shot detector
+can miss similar views or fades. Replays with visible paint can pass the
+geometry checks, so review the source before interpreting a play.
 
 ## Working with a full match
 
-A 90-minute match is ~162,000 frames. Measured throughput on a 4-core x86_64
-CPU is 1.8–5.7 FPS, so a full pass takes **8–25 hours**. Full-length runs
-belong on faster hardware; development uses representative segments.
+Survey and select short intervals before inference. The historical
+Milestone 2 timings used different weights.
 
 ```bash
-# 1. Survey the whole match cheaply (one sample every 5 s @30fps).
+# 1. Survey the whole match cheaply (one sample every 5 s @25fps).
 #    ~1080 samples for 90 minutes, a few minutes of wall time.
-./build/bin/kinetica_overlay match.mp4 --no-video --stride 150 \
+./build/bin/kinetica_overlay match.mp4 --no-video --stride 125 \
     --csv survey.csv \
-    --detector models/yolox_tiny_coco.onnx \
+    --detector models/yolox_s_coco.onnx \
     --pose     models/movenet_thunder.onnx
 
 # 2. Inspect the profile and choose segments.

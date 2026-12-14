@@ -10,7 +10,7 @@ Usage:
     python3 tools/download_models.py --profile fast  # smallest/fastest models
     python3 tools/download_models.py --profile all   # every variant
     python3 tools/download_models.py --list          # show what is available
-    python3 tools/download_models.py --verify        # re-check existing files
+    python3 tools/download_models.py --verify        # verify the selected profile
 
 No account, API key or payment is required for any of these.
 """
@@ -181,7 +181,7 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="re-download existing files")
     ap.add_argument("--list", action="store_true", help="list models and exit")
     ap.add_argument("--verify", action="store_true",
-                    help="print sha256 of each present model and exit")
+                    help="check all selected files and fail on missing or mismatched SHA-256")
     args = ap.parse_args()
 
     if args.list:

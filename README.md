@@ -1,8 +1,8 @@
-# HyperMotion
+# Kinetica
 
 **AI-powered video-to-animation pipeline for sports motion capture**
 
-HyperMotion is being built to convert broadcast football (soccer) footage into game-ready skeletal animation. The pipeline detects players, estimates 2D/3D poses, maps them to a 22-joint game skeleton, applies signal processing, classifies motion types, and exports BVH and JSON animation files.
+Kinetica is being built to convert broadcast football (soccer) footage into game-ready skeletal animation. The pipeline detects players, estimates 2D/3D poses, maps them to a 22-joint game skeleton, applies signal processing, classifies motion types, and exports BVH and JSON animation files.
 
 > **Status: detection and 2D pose now run on real football video** (Milestone 2),
 > through ONNX Runtime, with permissively licensed weights fetched by
@@ -16,7 +16,7 @@ HyperMotion is being built to convert broadcast football (soccer) footage into g
 
 ```bash
 # 1. Build
-cmake -B build -S hypermotion -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TOOLS=ON
+cmake -B build -S kinetica -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TOOLS=ON
 cmake --build build -j
 
 # 2. Fetch models (Apache-2.0, no account needed; lands in ./models, gitignored)
@@ -116,7 +116,7 @@ Optional:
 ### Linux
 
 ```bash
-cd hypermotion
+cd kinetica
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TOOLS=ON -DHM_BUILD_TESTS=ON
 make -j$(nproc)
@@ -125,7 +125,7 @@ make -j$(nproc)
 ### Windows
 
 ```cmd
-cd hypermotion
+cd kinetica
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TOOLS=ON -DHM_BUILD_TESTS=ON
 cmake --build . --config Release
@@ -155,7 +155,7 @@ The `kinetica_analyse_match` CLI tool processes a full match video and produces 
 2. **Detect** — An ONNX detector (RTMDet/YOLOX) finds player bounding boxes in each frame
 3. **Pose** — RTMPose estimates 17 COCO keypoints per person, lifted to 3D
 4. **Track** — Hungarian algorithm + ReID features assign persistent player IDs (up to 22 players)
-5. **Map** — COCO keypoints are mapped to the 22-joint HyperMotion skeleton
+5. **Map** — COCO keypoints are mapped to the 22-joint Kinetica skeleton
 6. **Filter** — 5-stage signal processing: outlier removal, Savitzky-Golay smoothing, Butterworth low-pass, quaternion smoothing, foot contact filtering
 7. **Canonicalise** — Limb lengths are stabilised, root orientation is solved from hip/spine vectors, joints are converted to local space with root motion separated
 8. **Segment** — Motion boundaries are detected from velocity changes, direction changes, foot contact transitions, and pauses. Clips are 0.5-5 seconds.
@@ -224,7 +224,7 @@ Generates a synthetic 90-frame walking animation and exports `demo_clip.json` an
 ### Tests
 
 ```bash
-cd hypermotion/build && ctest --output-on-failure
+cd kinetica/build && ctest --output-on-failure
 ```
 
 Test suite (222+ tests) covers: core types, math utilities, signal processing, skeleton mapping, canonical motion (round-trip stability, limb stabilisation, root orientation smoothness), motion segmentation (boundary detection, coverage, minimum lengths), tracking persistence (occlusion recovery, duplicate prevention), clip quality filtering (missing joints, jitter, duration), animation database (export structure, metadata serialisation, schema versioning), motion fingerprinting (determinism, similarity), pipeline stats serialisation completeness, config round-trips, and multiple synthetic end-to-end integration tests that exercise the complete pipeline path from skeleton frames through canonical motion to database export.
@@ -304,9 +304,9 @@ K-means clustering by velocity, turn rate, stride frequency, joint angles, and v
 ## Project Structure
 
 ```
-hypermotion/
+kinetica/
 ├── CMakeLists.txt          # Build configuration
-├── include/HyperMotion/
+├── include/Kinetica/
 │   ├── core/               # Types, MathUtils, Logger, Config
 │   ├── pose/               # PoseEstimator, PoseBatchProcessor, detection, tracking
 │   ├── tracking/           # MultiPlayerTracker, PlayerIDManager

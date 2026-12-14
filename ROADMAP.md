@@ -1,4 +1,4 @@
-# HyperMotion Roadmap
+# Kinetica Roadmap
 
 ## Phase 1: Core Pipeline (complete)
 

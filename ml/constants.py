@@ -1,4 +1,4 @@
-"""Shared constants matching the C++ core (HyperMotion/core/Types.h).
+"""Shared constants matching the C++ core (Kinetica/core/Types.h).
 
 Every numeric value here MUST stay in sync with the C++ header.
 """

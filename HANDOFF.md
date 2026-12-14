@@ -28,8 +28,8 @@ plays on the UE5 Mannequin without foot sliding, jitter or popping.
   and training data for every model in `MODELS.md`.
 - **Never commit video or model weights.** A script downloads/exports models;
   everything else is gitignored.
-- **Rename HyperMotion → Kinetica everywhere.** (HyperMotion is EA's name for
-  FC's animation tech.) *Still outstanding: ~154 files, ~540 occurrences.*
+- **Use the Kinetica name everywhere.** Paths in this handoff were updated
+  to reflect the rename after the original handoff.
 - Must run on **Apple Silicon Mac mini** (CPU, CoreML where available) and on
   **Windows**. GPU optional.
 - **Leave Phase 3 alone** (diffusion generation, style transfer, Studio GUI).
@@ -60,7 +60,7 @@ The owner chose to do **4 before 3**.
 
 ```bash
 cd /home/user/Kinetica-Engine
-cmake -S hypermotion -B build -DHM_BUILD_TESTS=ON
+cmake -S kinetica -B build -DHM_BUILD_TESTS=ON
 cmake --build build -j$(nproc)
 ./build/bin/hm_tests          # 373 tests, 372 pass, 1 skipped (needs real model)
 ```
@@ -87,7 +87,7 @@ See `FOOTAGE.md`.
 
 ### 5a. Pitch geometry and calibration — working but unreliable
 
-New module `hypermotion/{include/HyperMotion,src}/pitch/`:
+New module `kinetica/{include/Kinetica,src}/pitch/`:
 
 | File | What it does |
 |---|---|
@@ -239,7 +239,7 @@ the pipeline end to end. **This is a scope decision — ask, don't assume.**
 
 ## 7. Other known issues (found, not yet fixed)
 
-- **`PlayerIDManager::maxPlayers = 22`** (`include/HyperMotion/tracking/PlayerIDManager.h:26`).
+- **`PlayerIDManager::maxPlayers = 22`** (`include/Kinetica/tracking/PlayerIDManager.h:26`).
   Once 22 live identities exist the tracker refuses every new tracklet. On the
   real match this produced 141 distinct IDs with the log full of
   `Max players reached, ignoring new tracklet`. Blocks Milestone 3.
@@ -251,7 +251,6 @@ the pipeline end to end. **This is a scope decision — ask, don't assume.**
   and `ml/gameplay_learning/pipeline.py`.
 - **RTMPose checkpoint** is Apache-2.0 but trained on research-only datasets
   (body7). Must be replaced before shipping. See `MODELS.md`.
-- **HyperMotion → Kinetica rename** not done.
 - **Apple Silicon / Windows unverified** — all development was on x86_64 Linux.
 
 ### Footage notes

@@ -1,5 +1,5 @@
 # Build output
-hypermotion/build/
+kinetica/build/
 build/
 
 # Model weights — NEVER commit these. Use the download/export script instead
@@ -34,7 +34,7 @@ footage/
 # Pipeline output
 output/
 *.bvh
-!hypermotion/tests/**/*.bvh
+!kinetica/tests/**/*.bvh
 
 # Python
 __pycache__/

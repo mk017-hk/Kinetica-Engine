@@ -18,4 +18,4 @@ tqdm>=4.65.0
 # rewritten against a permissive detector:
 #   ml/dataset_builder/pose_detector.py
 #   ml/gameplay_learning/pipeline.py
-#   hypermotion/training/scripts/setup_models.py
+#   kinetica/training/scripts/setup_models.py

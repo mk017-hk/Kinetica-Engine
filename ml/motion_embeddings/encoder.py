@@ -9,7 +9,7 @@ Architecture (Temporal CNN with dilated residual blocks):
     -> Global Avg Pool
     -> Linear(512->256) -> ReLU -> Dropout -> Linear(256->128) -> L2 norm
 
-This mirrors the architecture in hypermotion/training/hypermotion/models/motion_encoder.py
+This mirrors the architecture in kinetica/training/kinetica/models/motion_encoder.py
 and produces outputs compatible with the C++ OnnxInference pipeline.
 
 Input:  [batch, time, MOTION_INPUT_DIM]  (22 joints x 3 world positions = 66)

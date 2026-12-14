@@ -23,7 +23,7 @@ jobs:
 
       - name: Configure CMake
         run: |
-          cmake -B build -S hypermotion \
+          cmake -B build -S kinetica \
             -DCMAKE_BUILD_TYPE=Release \
             -DHM_BUILD_TESTS=ON \
             -DHM_BUILD_TOOLS=ON \

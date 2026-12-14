@@ -113,7 +113,7 @@ python3 tools/download_models.py --verify     # checksums of what is installed
 No account, API key or payment is needed. Weights land in `models/`, which is
 gitignored.
 
-> The older `hypermotion/training/scripts/setup_models.py` downloads
+> The older `kinetica/training/scripts/setup_models.py` downloads
 > **Ultralytics YOLOv8** and **violates the licensing policy above**. Do not
 > use it; it is superseded by `tools/download_models.py` and should be deleted.
 

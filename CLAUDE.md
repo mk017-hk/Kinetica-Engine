@@ -1,4 +1,4 @@
-# HyperMotion — AI Video-to-Animation Pipeline
+# Kinetica — AI Video-to-Animation Pipeline
 
 ## Project Overview
 - **Purpose**: Convert broadcast sports footage into production-ready skeletal animation
@@ -34,9 +34,9 @@
 
 ## Directory Structure
 ```
-hypermotion/
+kinetica/
 ├── CMakeLists.txt
-├── include/HyperMotion/
+├── include/Kinetica/
 │   ├── core/          # Types, MathUtils, Logger
 │   ├── pose/          # Module 1: Multi-Person Pose Estimation
 │   ├── skeleton/      # Module 2: Skeleton Mapping
@@ -62,7 +62,7 @@ hypermotion/
 - `hm::style::` — Module 6: Style Fingerprinting
 - `hm::xport::` — Module 7: Export Pipeline
 
-## Core Types (include/HyperMotion/core/Types.h)
+## Core Types (include/Kinetica/core/Types.h)
 
 ### Joint Enum — 22-joint skeleton
 ```

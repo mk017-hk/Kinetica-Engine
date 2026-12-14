@@ -48,8 +48,7 @@ detection counts (885 over 60 frames) before OpenCV was dropped for pose.
   repeatedly — ID churn, which is exactly what Milestone 3 must fix.
 - Occluded legs behind the broadcast score bug produce stretched leg segments.
 
-Project is still named **HyperMotion** throughout the source tree. The rename to
-**Kinetica** is pending — see "Outstanding mandate items" below.
+The source tree and CMake library are now named Kinetica.
 
 ## Audit evidence (2026-12-13)
 
@@ -137,7 +136,7 @@ trained weights that do not exist yet.
 
 | Item | Status |
 |------|--------|
-| Rename HyperMotion → Kinetica | **Not started** — 154 tracked files, 540 occurrences |
+| Rename to Kinetica | Done. Original MIT copyright notice retained. |
 | Remove Ultralytics YOLO (AGPL-3.0) | **Dropped from requirements**; `setup_models.py` still uses it and should be deleted |
 | `MODELS.md` provenance registry | **Done** — real entries with licences and SHA-256 |
 | gitignore video + weights | **Done** |

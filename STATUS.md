@@ -1,54 +1,106 @@
-# Kinetica Module Status
+# Kinetica Engine status
 
-Last updated: 2026-12-13 (Milestone 2: detection + 2D pose on real video)
+Updated 14 December 2026. Milestone 4 is ready for owner review. The owner
+selected this work before Milestone 3. Stop at the review.
 
-## Milestone 2 — done
+## Milestone 4 measurements
 
-Player detection and 2D pose now run on real football footage through ONNX
-Runtime, with an annotated overlay and measured throughput.
+The same 150 full-resolution frames from the registered 25 fps broadcast
+went through both solvers, one frame at a time, with no previous camera.
+Frame indices are `floor(i × 145462 / 150)` for i from 0 through 149.
+The original build came from `a64371b`. The new solver uses line
+correspondences and a halfway-line and circle fit. It tries up to four
+distinct refined assignments in score order. Both use the same acceptance
+thresholds, supported line merges, two-direction scoring and trimmed error.
 
-**Test clip**: 40 s of Belmont HS vs Cambridge boys varsity soccer, 1920×1080
-@ 30 fps, **CC0 1.0 (public domain)**, from the Internet Archive. Not committed
-(see `.gitignore`); `tools/download_models.py` fetches models, the clip is
-documented in README.
+| Measure | Original | Correspondences |
+|---|---:|---:|
+| Match frames accepted | 3/150 (2.0%) | 14/150 (9.3%) |
+| Simulated pan and zoom views accepted | 12/18 | 18/18 |
+| Simulated views within 2 m at every visible grid point | 11/18 | 18/18 |
+| Worst visible grid error among accepted simulated views | 3.00 m | 1.01 m |
 
-**Measured on this x86_64 Linux container, 4 cores, CPU only** — an Apple
-Silicon Mac mini should be considerably faster, and CoreML is not used here:
+The match result is a net gain of 11 frames. The two sets of acceptances
+do not overlap. The new solver refused frames 8727 and 74670 for leaving
+35% and 43% of detected markings unexplained. On frame 41699 it found
+117 visible model samples against a minimum of 120. Inspection showed
+offsets on arcs in two of the original overlays. The new overlays follow
+the major markings with some residual offsets. Frame 11636 includes a
+replay graphic. No surveyed positions are available for the match.
+These are development samples, including close-ups. They measure solver
+acceptance, not absolute accuracy or the fraction of playable seconds.
+The earlier 8/150 in HANDOFF.md did not specify frame indices.
+
+The simulation uses the 1280×720 renderer from test_pitch_calibration.cpp,
+nine panning angles, two focal lengths and a visible pitch grid. The
+measurement permits a half-turn because the pitch markings are symmetric.
+The regression requires at least 15 of 18 within 2 m. The previously
+refused 1760 px focal-length example now has a measured worst grid error of
+0.83 m. It has an accuracy test plus a separate refusal test at 2640 px.
+
+## Measured footage
+
+The selected wide shot starts on a successful full solve, then follows
+the camera across 99 additional frames. The second clip includes a cut.
+Both are from the owner-supplied match in [FOOTAGE.md](FOOTAGE.md).
+Commands to reproduce the runs are in [README.md](README.md).
+
+| Measurement | Wide shot | Cut example |
+|---|---:|---:|
+| Zero-based inclusive frames | 96004–96103 | 3902–3931 |
+| Frames with camera and poses | 100/100 | 16/30 |
+| Person poses accepted | 990 | 177 |
+| Speed samples in m/s | 925 | 160 |
+| Maximum lower ankle distance above grass | 0 m | 0 m |
+| Median of worst joint reprojection error per accepted pose | 0.434 px | 0.039 px |
+
+Local ID P3 appears in all 100 frames of the wide shot. Between 8 and 11
+people were lifted per frame. At frame 3918 the cut detector discarded
+the previous camera, tracklets and speeds. No poses were drawn during
+the 14 uncalibrated frames that followed, including the cut frame.
+
+GroundLifter places the body in a vertical plane facing the camera.
+Reprojection checks consistency with the input keypoints. It cannot
+establish the accuracy of the original keypoints, limb depth, ground
+scale or speed. Grass contact is a constraint applied independently to
+each frame. Sliding, jitter, airborne motion and identity switches have
+not been validated. A short history estimates speeds, and samples can be
+missing after a gap, implausible move or reset. The two example clips
+cannot establish match-wide continuity or cut detection reliability.
+
+## Build and outstanding work
+
+- Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
+  Release suite passed 377 tests with both registered weights present.
+  Tests on Apple Silicon, CoreML and Windows remain outstanding.
+- The preview uses YOLOX-s and MoveNet SinglePose Thunder. See
+  [MODELS.md](MODELS.md) for Apache-2.0 sources, training data, limits and
+  pinned hashes. No research-only body7 weights or Ultralytics are used.
+  Legacy training scripts with incompatible dependencies remain off limits.
+- Keep the original MIT copyright notice. Never commit media or weights.
+- Milestone 3 remains unverified. The separate PlayerIDManager still
+  has a 22-identity cap. This preview uses only short-lived PoseTracker
+  associations within each continuous calibration.
+- Milestones 5 and 6 have not started. UE5 Mannequin mapping, FBX export
+  and the full analysis and quality report are missing. The full tool
+  still lacks the required depth model. The old fake depth path was removed.
+- Embedding, classifier, style and generation weights are absent. The
+  separate MotionEmbedder can return hand-built features. Streaming lacks
+  clip filtering, classification, clustering and structured database export.
+  These modules play no part in the preview.
+
+## Historical Milestone 2 measurements
+
+The following numbers are from the earlier 40-second CC0 school clip
+on Linux x86-64 with four CPU cores. That run used RTMPose body7,
+which is excluded from every current download profile. The figures
+cannot be applied to the new model pair.
 
 | Profile | Detector | Pose | Detections/frame | Detect ms | Pose ms | **FPS** |
 |---------|----------|------|-----------------|-----------|---------|---------|
 | fast | YOLOX-tiny 416 | RTMPose-t | 12.6 | 40.6 | 114.3 | **5.66** |
 | default | YOLOX-s 640 | RTMPose-s | 16.5 | 118.9 | 194.8 | **2.97** |
 | accurate | YOLOX-m 640 | RTMPose-m | 14.8 | 229.4 | 307.3 | **1.79** |
-
-Reproduce:
-```bash
-python3 tools/download_models.py
-./build/bin/kinetica_overlay clip.mp4 overlay.mp4 \
-    --detector models/yolox_s_coco.onnx \
-    --pose     models/rtmpose_s_body7_256x192.onnx
-```
-
-**What was built**
-- `PlayerDetector` now decodes three output layouts (YOLOv8, YOLOX grid/stride,
-  MMDeploy dets+labels) with configurable preprocessing (letterbox, scale,
-  channel order), and adopts the model's own input resolution.
-- `SinglePoseEstimator` now decodes SimCC (RTMPose) as well as heatmaps (HRNet).
-- Both prefer **ONNX Runtime** over OpenCV DNN. This was necessary, not
-  cosmetic: OpenCV 4.6 cannot parse RTMPose's 3-input `Clip` node.
-- New `kinetica_overlay` tool: detection → pose → tracking → annotated video.
-
-**Cross-check**: the OpenCV-DNN and ONNX Runtime paths produced byte-identical
-detection counts (885 over 60 frames) before OpenCV was dropped for pose.
-
-**Known issues carried into Milestone 3**
-- The detector finds *every* person, including spectators and players on the
-  adjacent pitch. Needs pitch-region filtering (Milestone 4 gives the geometry).
-- `PlayerIDManager` saturates its 22-ID cap and logs "Max players reached"
-  repeatedly — ID churn, which is exactly what Milestone 3 must fix.
-- Occluded legs behind the broadcast score bug produce stretched leg segments.
-
-The source tree and CMake library are now named Kinetica.
 
 ## Audit evidence (2026-12-13)
 
@@ -63,12 +115,11 @@ Silicon macOS or Windows.
 | `hm_tests` | **229 / 229 pass** |
 | `hm_demo -v` | Pass — 195 frames → 5 segments → 3 clips → 3 exported (40 ms) |
 | `kinetica_analyse_match <video>` with no models | **Exits 1 with a clear error** (correct) |
-| ONNX Runtime (C++) | Not found — neural inference modules are stubs |
-| LibTorch | Disabled — 2D→3D lifting falls back to geometry |
 
-## Honest module classification
+The original audit predates real ONNX inference and removal of the
+synthetic depth fallback. The demo exercises synthetic inputs only.
 
-### Real — implemented, tested, runs today
+### Modules covered by the original audit
 
 | Module | Namespace | Tests | Notes |
 |--------|-----------|-------|-------|
@@ -79,78 +130,8 @@ Silicon macOS or Windows.
 | M3: Signal Processing | `hm::signal::` | 16 | Outlier, Sav-Gol, Butterworth, quat smoothing |
 | M4: Segmentation (heuristic) | `hm::segmenter::` | 15 | Velocity/angular heuristics only |
 | M7: Export (BVH + JSON) | `hm::xport::` | 22 | BVH verified to load in Blender |
-| Tracking | `hm::tracking::` | 8 | Hungarian + ReID, **never run on real video** |
+| Tracking | `hm::tracking::` | 8 | Hungarian + ReID, persistent identities unverified |
 | Canonical Motion | `hm::motion::` | 9 | Limb stabilisation, local-space |
 | Analysis / Fingerprint | `hm::analysis::` | 8 | 18D feature vectors |
 | Dataset / Clip extraction | `hm::dataset::` | 11 + integration | Quality filter, DB export |
 | Logger | `hm::` | — | Untested but trivial |
-
-### Real code, but blocked on models (cannot run today)
-
-| Module | Backend | Behaviour without a model |
-|--------|---------|---------------------------|
-| M1: Player detection | ONNX Runtime | **Hard error** — correct, no fake output |
-| M1: 2D pose estimation | ONNX Runtime | **Hard error** — correct, no fake output |
-| M1: 2D→3D depth lifting | LibTorch | Silently uses a **geometric fallback** |
-| M4: TCN neural classifier | ONNX Runtime | Returns Unknown; heuristic used instead |
-| Motion embedding | ONNX Runtime | Silently returns a **hand-rolled embedding** |
-
-As of Milestone 2 detection and 2D pose **do run**, through ONNX Runtime, on
-real footage. The classifier/embedding/style/diffusion modules still need
-trained weights that do not exist yet.
-
-### Untested
-
-- **M1: Pose estimation** — now covered by 7 Milestone 2 tests (contract +
-  one gated real-model test); the SimCC and YOLOX decoders are verified by the
-  real run rather than by unit tests
-- **M6: Style fingerprinting** — zero tests (Phase 3, out of scope)
-- **M5: ML generation** — only the noise scheduler is tested (13 tests)
-- **Streaming pipeline** — zero tests despite being marked "Complete"
-- **Studio GUI** — zero tests (Phase 3, out of scope)
-- **`ml/` Python package** — 30 files, 6,001 lines, **parse cleanly but have
-  never been executed**. torch, cv2, scipy and faiss are not installed here.
-
-### Does not exist yet
-
-| Needed for | Component | Status |
-|-----------|-----------|--------|
-| Milestone 4 | Pitch-line / camera calibration, homography | **No code at all** |
-| Milestone 4 | Metre-scale positions and speeds | **No code at all** |
-| Milestone 5 | UE5 Mannequin bone mapping | **No code at all** |
-| Milestone 5 | FBX export | **No code at all** (only BVH + JSON) |
-| Milestone 6 | Quality report (jitter / foot-slide / coverage) | **No code at all** |
-
-## Known correctness defects
-
-1. **`MotionEmbedder` fabricates embeddings.** With no ONNX model it returns a
-   hand-computed feature vector that is *not* a learned embedding, with no
-   warning. This violates the "no fake progress" rule and should either log
-   loudly or fail. **Not yet fixed** — changing it alters behaviour.
-2. **`DepthLifter` geometric fallback is on by default.** 3D output is produced
-   from heuristics rather than a model, silently.
-3. **Streaming pipeline is not at parity** with the batch pipeline: no clip
-   extraction, quality filtering, classification, clustering or database export.
-
-## Outstanding mandate items
-
-| Item | Status |
-|------|--------|
-| Rename to Kinetica | Done. Original MIT copyright notice retained. |
-| Remove Ultralytics YOLO (AGPL-3.0) | **Dropped from requirements**; `setup_models.py` still uses it and should be deleted |
-| `MODELS.md` provenance registry | **Done** — real entries with licences and SHA-256 |
-| gitignore video + weights | **Done** |
-| Permissive model download script | **Done** — `tools/download_models.py` (YOLOX + RTMPose) |
-| Pose checkpoint cleared for shipping | **Open** — RTMPose body7 training mix is research-only; see MODELS.md |
-| Apple Silicon / CoreML verification | **Not possible here** — this is x86_64 Linux |
-| Windows verification | **Not possible here**; CI is Linux-only |
-
-## Streaming Pipeline Limitations
-
-The streaming pipeline (`--streaming`) runs decode, inference and analysis
-concurrently but produces per-player clips without the full dataset pipeline.
-It does NOT run clip extraction, quality filtering, motion classification,
-clustering, or structured database export.
-
-Use standard (non-streaming) mode via `kinetica_analyse_match` for the complete
-pipeline.

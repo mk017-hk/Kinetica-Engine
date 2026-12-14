@@ -1,5 +1,7 @@
 # Kinetica — AI Video-to-Animation Pipeline
 
+Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md) for the current branch, evidence and scope.
+
 ## Project Overview
 - **Purpose**: Convert broadcast sports footage into production-ready skeletal animation
 - **Core language**: C++20 for library, inference, CLI tools, and GUI
@@ -20,7 +22,7 @@
 - CI pipeline (GitHub Actions)
 
 ### Phase 2: ML Integration
-- Train pose estimation models (YOLOv8 + HRNet) on sports data
+- Use the registered YOLOX and MoveNet models from MODELS.md
 - Train motion classifier (Temporal Conv Net) for 16 motion types
 - Train diffusion model for motion generation (offline batch processing)
 - ONNX export pipeline from Python to C++ inference

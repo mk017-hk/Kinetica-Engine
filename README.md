@@ -2,8 +2,10 @@
 
 Kinetica turns football video into a preview of how players move on the pitch.
 The current Milestone 4 tool draws the measured skeletons over the broadcast,
-shows a selected pose from a second angle and puts all accepted positions on
-an overhead pitch. [STATUS.md](STATUS.md) records the measurements and limits.
+shows a selected pose from a second angle, both as a skeleton and as a shaded
+body wearing the player's kit colours, and puts all accepted positions on an
+overhead pitch. The body's shape is drawn around the measured joints; only the
+joints are measured. [STATUS.md](STATUS.md) records the measurements and limits.
 The separate full-match exporter still requires a missing depth model.
 
 ## Build and run the preview
@@ -249,7 +251,7 @@ kinetica/
 ├── src/                    # Implementations matching include/
 ├── tests/                  # GoogleTest suite
 ├── tools/                  # CLI executables
-│   ├── kinetica_preview    # Three-view measurement video and JSONL
+│   ├── kinetica_preview    # Four-view measurement video and JSONL
 │   ├── kinetica_pitch      # Single-frame camera diagnostics
 │   ├── hm_extract          # Video → animation clips
 │   ├── hm_demo             # Synthetic demo (no models needed)

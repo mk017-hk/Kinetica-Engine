@@ -1,0 +1,51 @@
+#pragma once
+
+#include "Kinetica/pitch/GroundLifter.h"
+
+#include <opencv2/core.hpp>
+
+#include <array>
+
+namespace preview {
+
+/// Colours of a player's kit, sampled from the broadcast frame.
+struct Kit {
+    cv::Vec3b shirt{150, 150, 150};
+    cv::Vec3b shorts{120, 120, 120};
+    cv::Vec3b socks{110, 110, 110};
+    bool sampled = false;   ///< false when the frame gave too little to go on
+};
+
+/// Read a player's kit colours off the broadcast frame, from the regions the
+/// 2D keypoints outline: shoulders-to-hips for the shirt, hips-to-knees for the
+/// shorts, knees-to-ankles for the socks. Grass-coloured pixels are ignored so
+/// the turf around a thin player does not tint the result. When a region is
+/// unusable its colour stays a neutral grey and `sampled` says so.
+Kit sampleKit(const cv::Mat& frame,
+              const std::array<hm::Keypoint2D, hm::COCO_KEYPOINTS>& pixels);
+
+/// An orthographic view of the body, in the same axes the skeleton panel uses
+/// so the two panels can be read side by side.
+struct BodyView {
+    cv::Vec3d right{0.88, -0.475, 0.0};          ///< screen +x, in pitch axes
+    cv::Vec3d up{0.1625, 0.301, 0.94};           ///< screen -y, in pitch axes
+    double pixelsPerMetre = 164.0;
+    cv::Point2d origin{252.0, 355.0};            ///< where the ground point lands
+};
+
+/// Ray-trace a shaded mannequin over the lifted joints into `panel`.
+///
+/// Every limb is a rounded segment between two measured joints; a limb is drawn
+/// only when both its joints were placed with confidence, exactly the rule the
+/// skeleton panel uses, so the body never shows a limb the pose model did not
+/// see. The proportions of the segments (how thick a thigh is) are fixed
+/// display choices, not measurements, and so is the boot, drawn straight down
+/// from the ankle because COCO-17 has no toe point to give its direction.
+///
+/// The body is drawn in the lifter's own coordinates, relative to where the
+/// player stands, so it inherits the lift's limits: positions and heights are
+/// in real metres, and depth within the body is not measured.
+void renderBody(cv::Mat& panel, const hm::pitch::GroundedPose& body, const Kit& kit,
+                const BodyView& view = {});
+
+} // namespace preview

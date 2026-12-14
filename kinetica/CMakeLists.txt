@@ -425,7 +425,7 @@ if(HM_BUILD_TOOLS)
     add_executable(kinetica_pitch tools/kinetica_pitch.cpp)
     target_link_libraries(kinetica_pitch PRIVATE kinetica)
 
-    add_executable(kinetica_preview tools/kinetica_preview.cpp tools/PreviewRenderer.cpp)
+    add_executable(kinetica_preview tools/kinetica_preview.cpp tools/PreviewRenderer.cpp tools/BodyRenderer.cpp)
     target_link_libraries(kinetica_preview PRIVATE kinetica)
 endif()
 

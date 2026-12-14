@@ -13,7 +13,7 @@ struct Player {
     float errorPx;
 };
 
-constexpr int width = 1680, height = 960;
+constexpr int width = 1920, height = 1080;
 
 cv::Mat render(const cv::Mat& video, int frame, double fps, const hm::pitch::CameraFrame& camera,
                const hm::pitch::PitchModel& pitch, const std::vector<Player>& players, int focus);

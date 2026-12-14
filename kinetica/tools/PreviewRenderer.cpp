@@ -1,4 +1,5 @@
 #include "PreviewRenderer.h"
+#include "BodyRenderer.h"
 
 #include <opencv2/imgproc.hpp>
 #include <iomanip>
@@ -60,28 +61,32 @@ void skeleton(cv::Mat& panel, const Player& player, Map project, bool large, boo
     }
 }
 
+// Both 3D panels share one oblique orthographic camera in pitch axes, so the
+// skeleton and the body can be read side by side. Horizontal translation is
+// subtracted; scale and ground stay fixed over time.
+const BodyView kBodyView{{0.88, -0.475, 0.0}, {0.1625, 0.301, 0.94}, 150.0, {156.0, 395.0}};
+
+Point bodyPoint(Vec3 v) {
+    const auto& b = kBodyView;
+    const double x = b.right[0] * v.x + b.right[1] * v.y + b.right[2] * v.z;
+    const double y = b.up[0] * v.x + b.up[1] * v.y + b.up[2] * v.z;
+    return Point(cvRound(b.origin.x + b.pixelsPerMetre * x), cvRound(b.origin.y - b.pixelsPerMetre * y));
+}
+
 void detail(cv::Mat& m, const Player& player) {
-    // A separate, oblique orthographic camera in pitch axes. Subtract
-    // horizontal translation only. Scale and ground stay fixed over time.
-    auto project = [](Vec3 v) {
-        const double right = 0.88 * v.x - 0.475 * v.y;
-        const double forward = 0.475 * v.x + 0.88 * v.y;
-        return Point(252 + cvRound(164 * right),
-                     355 - cvRound(164 * (0.94 * v.z + 0.342 * forward)));
-    };
     for (int i = -5; i <= 5; ++i) {
         const float a = i * 0.5f;
         const Scalar c = i == 0 ? Scalar(108, 88, 66) : Scalar(72, 55, 41);
-        cv::line(m, project({a, -2.5, 0}), project({a, 2.5, 0}), c, 1, cv::LINE_AA);
-        cv::line(m, project({-2.5, a, 0}), project({2.5, a, 0}), c, 1, cv::LINE_AA);
+        cv::line(m, bodyPoint({a, -2.5, 0}), bodyPoint({a, 2.5, 0}), c, 1, cv::LINE_AA);
+        cv::line(m, bodyPoint({-2.5, a, 0}), bodyPoint({2.5, a, 0}), c, 1, cv::LINE_AA);
     }
     const auto& body = player.body;
     auto joint = [&](int i) {
         const auto& v = body.joints[i].position;
-        return project({v.x - body.groundMetres.x, v.y - body.groundMetres.y, v.z});
+        return bodyPoint({v.x - body.groundMetres.x, v.y - body.groundMetres.y, v.z});
     };
     skeleton(m, player, joint, true, true);
-    text(m, "0.5 m grid", {18, 402}, .51, muted);
+    text(m, "0.5 m grid", {14, 448}, .48, muted);
 }
 
 } // namespace
@@ -96,23 +101,25 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     const std::string subject = hero ? "P" + std::to_string(focus) : "No pose";
     text(out, "KINETICA", {24, 54}, 1.17, mint, 2);
     text(out, "Pitch & pose", {254, 53}, .89, light, 2);
-    text(out, "FRAME  " + std::to_string(frame), {780, 50}, .62, muted);
-    text(out, fixed(frame / fps) + " s   /   " + fixed(fps, 2) + " fps", {1015, 50}, .62, muted);
+    text(out, "FRAME  " + std::to_string(frame), {900, 50}, .62, muted);
+    text(out, fixed(frame / fps) + " s   /   " + fixed(fps, 2) + " fps", {1135, 50}, .62, muted);
     const std::string state = !fit.ok ? "NO CAMERA" : camera.continued ? "TRACKED" : "NEW SOLVE";
-    cv::circle(out, {1440, 43}, 6, fit.ok ? mint : amber, -1, cv::LINE_AA);
-    text(out, state, {1460, 50}, .61, fit.ok ? mint : amber, 2);
-    cv::line(out, {24, 76}, {1656, 76}, Scalar(79, 64, 50));
+    cv::circle(out, {1680, 43}, 6, fit.ok ? mint : amber, -1, cv::LINE_AA);
+    text(out, state, {1700, 50}, .61, fit.ok ? mint : amber, 2);
+    cv::line(out, {24, 76}, {1896, 76}, Scalar(79, 64, 50));
     text(out, "01    BROADCAST", {24, 111}, .56, light, 2);
-    text(out, "Pitch markings", {776, 111}, .54, mint);
-    text(out, "Focus   " + subject, {962, 111}, .54, amber);
-    text(out, "02    3D SKELETON", {1152, 111}, .56, light, 2);
-    text(out, subject, {1546, 111}, .56, amber, 2);
+    text(out, "Pitch markings", {872, 111}, .54, mint);
+    text(out, "Focus   " + subject, {1058, 111}, .54, amber);
+    text(out, "02    SKELETON", {1248, 111}, .56, light, 2);
+    text(out, "03    PLAYER", {1584, 111}, .56, light, 2);
+    text(out, subject, {1846, 111}, .56, amber, 2);
 
     // Letterbox once. All overlays share this single frame transform.
-    cv::Mat left = out(cv::Rect(24, 128, 1104, 621));
-    const double scale = std::min(1104. / video.cols, 621. / video.rows);
+    constexpr int bw = 1200, bh = 675;
+    cv::Mat left = out(cv::Rect(24, 128, bw, bh));
+    const double scale = std::min(double(bw) / video.cols, double(bh) / video.rows);
     const int w = cvRound(scale * video.cols), h = cvRound(scale * video.rows);
-    cv::Mat view = left(cv::Rect((1104 - w) / 2, (621 - h) / 2, w, h));
+    cv::Mat view = left(cv::Rect((bw - w) / 2, (bh - h) / 2, w, h));
     cv::resize(video, view, view.size(), 0, 0, cv::INTER_AREA);
     if (fit.ok) {
         auto cameraPoint = [&](Vec2 p) -> std::optional<Point> {
@@ -135,20 +142,33 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
         }
     }
 
-    cv::Mat close = out(cv::Rect(1152, 128, 504, 424));
+    const std::string waiting = fit.ok ? "No reliable pose" : "No pitch markings";
+    cv::Mat close = out(cv::Rect(1248, 128, 312, 460));
     close.setTo(panel);
     if (hero)
         detail(close, *hero);
     else
-        text(close, fit.ok ? "No reliable focus pose" : "Waiting for pitch markings", {64, 212},
-             .76, muted);
-    text(out, "03    OVERHEAD", {1152, 590}, .56, light, 2);
-    text(out, std::to_string(players.size()) + " lifted", {1546, 590}, .56, mint, 2);
-    cv::Mat plan = out(cv::Rect(1152, 606, 504, 330));
+        text(close, waiting, {58, 230}, .62, muted);
+
+    cv::Mat body = out(cv::Rect(1584, 128, 312, 460));
+    body.setTo(panel);
+    if (hero) {
+        // Kit colours come from the full-resolution frame, not the letterbox.
+        const Kit kit = sampleKit(video, hero->pixels);
+        renderBody(body, hero->body, kit, kBodyView);
+        text(body, kit.sampled ? "Kit colour from frame" : "Kit not visible", {14, 448}, .48,
+             muted);
+    } else {
+        text(body, waiting, {58, 230}, .62, muted);
+    }
+
+    text(out, "04    OVERHEAD", {1248, 624}, .56, light, 2);
+    text(out, std::to_string(players.size()) + " lifted", {1790, 624}, .56, mint, 2);
+    cv::Mat plan = out(cv::Rect(1248, 640, 648, 416));
     plan.setTo(Scalar(58, 65, 24));
     const auto& d = pitch.dimensions();
-    const float ppm = std::min(474 / d.length, 300 / d.width);
-    auto top = [&](Vec2 p) { return Point(cvRound(252 + p.x * ppm), cvRound(165 - p.y * ppm)); };
+    const float ppm = std::min(618 / d.length, 386 / d.width);
+    auto top = [&](Vec2 p) { return Point(cvRound(324 + p.x * ppm), cvRound(208 - p.y * ppm)); };
     markings(
         plan, pitch, [&](Vec2 p) { return std::optional<Point>(top(p)); }, Scalar(157, 168, 104));
     for (const auto& p : players) {
@@ -162,19 +182,21 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
         cv::circle(plan, pt, 11, amber, 1, cv::LINE_AA);
     }
     auto metric = [&](int x, const std::string& label, const std::string& value) {
-        text(out, label, {x, 797}, .54, muted);
-        text(out, value, {x, 843}, .92, light, 2);
+        text(out, label, {x, 852}, .54, muted);
+        text(out, value, {x, 898}, .92, light, 2);
     };
     metric(24, "FOCUS    /    X, Y",
            hero ? fixed(hero->body.groundMetres.x, 1) + ",  " +
                       fixed(hero->body.groundMetres.y, 1) + " m"
                 : "--");
-    metric(375, "SPEED", hero && hero->speed ? fixed(*hero->speed, 1) + " m/s" : "--");
-    metric(601, "JOINT SPAN", hero ? fixed(hero->body.heightMetres) + " m" : "--");
-    metric(847, "MARKINGS MATCHED", fit.ok ? fixed(100 * fit.markingsExplained, 0) + "%" : "--");
-    cv::line(out, {24, 873}, {1128, 873}, Scalar(79, 64, 50));
+    metric(395, "SPEED", hero && hero->speed ? fixed(*hero->speed, 1) + " m/s" : "--");
+    metric(640, "JOINT SPAN", hero ? fixed(hero->body.heightMetres) + " m" : "--");
+    metric(905, "MARKINGS MATCHED", fit.ok ? fixed(100 * fit.markingsExplained, 0) + "%" : "--");
+    cv::line(out, {24, 930}, {1224, 930}, Scalar(79, 64, 50));
     text(out, "GroundLifter   /   Ground scale and joint height. Limb depth is unmeasured.",
-         {24, 917}, .68, muted);
+         {24, 972}, .66, muted);
+    text(out, "Body shape and boots are drawn around the measured joints, not measured.",
+         {24, 1010}, .66, muted);
     return out;
 }
 } // namespace preview

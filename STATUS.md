@@ -73,6 +73,12 @@ cannot establish match-wide continuity or cut detection reliability.
 - Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
   Release suite passed 377 tests with both registered weights present.
   Tests on Apple Silicon, CoreML and Windows remain outstanding.
+- The preview has four views: broadcast, 3D skeleton, 3D player and overhead
+  (1920x1080). The 3D player is a shaded body of rounded segments drawn around
+  the lifted joints, with shirt, shorts and sock colours sampled from the frame.
+  Its thickness, head size and boots are display choices, not measurements;
+  boots point straight down because COCO-17 has no toe point. A limb appears
+  only where the skeleton view also draws it.
 - The preview uses YOLOX-s and MoveNet SinglePose Thunder. See
   [MODELS.md](MODELS.md) for Apache-2.0 sources, training data, limits and
   pinned hashes. No research-only body7 weights or Ultralytics are used.

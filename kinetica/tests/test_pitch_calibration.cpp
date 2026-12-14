@@ -2,6 +2,7 @@
 //
 // The calibrator is checked the only way that proves anything: render a pitch
 // through a camera whose parameters are known exactly, hand the render to the
+#include "Kinetica/pitch/ShotCamera.h"
 // calibrator with no hint of the answer, and compare what comes back against
 // the truth — in metres, not in pixels.
 //
@@ -714,4 +715,28 @@ TEST(CalibrationDrawing, VisualiseReturnsAnImageOfTheSameSize) {
     ASSERT_FALSE(vis.empty());
     EXPECT_EQ(img.size(), vis.size());
     EXPECT_TRUE(calibrator.visualise(cv::Mat(), result).empty());
+}
+
+TEST_F(Calibration, AShotCutDiscardsThePriorAndAnUnusableFrameCannotCarryAPose) {
+    ShotCamera camera;
+    const auto view = render(mainCamera(), pitch_);
+    auto start = camera.update(view);
+    ASSERT_TRUE(start.fit.ok);
+    EXPECT_FALSE(start.continued);
+    const auto same = camera.update(view);
+    ASSERT_TRUE(same.fit.ok);
+    EXPECT_FALSE(same.cut);
+    EXPECT_TRUE(same.continued);
+
+    cv::Mat crowd(kH, kW, CV_8UC3, cv::Scalar(120, 30, 40));
+    const auto cut = camera.update(crowd);
+    EXPECT_TRUE(cut.cut);
+    EXPECT_FALSE(cut.fit.ok);
+    EXPECT_FALSE(cut.continued);
+    const auto back = camera.update(view);
+    EXPECT_TRUE(back.cut);
+    EXPECT_TRUE(back.fit.ok);
+    EXPECT_FALSE(back.continued);
+    EXPECT_FALSE(camera.update({}).fit.ok);
+    EXPECT_FALSE(camera.update(view).continued);
 }

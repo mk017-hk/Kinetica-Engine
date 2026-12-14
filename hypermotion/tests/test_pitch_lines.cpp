@@ -379,6 +379,35 @@ TEST(PitchLineDetectorMechanics, SegmentCoordinatesAreInTheOriginalFramesPixels)
     EXPECT_TRUE(sawLowerHalf);
 }
 
+// Merging collinear fragments is what rebuilds a marking that players have
+// broken into pieces. Left unchecked it also invents lines: the top of the
+// centre circle and the tops of both penalty arcs are very nearly collinear,
+// so merging them produces a full-width "line" lying on nothing but grass.
+// Measured on this render, two such phantoms accounted for 40% of all detected
+// line length, and they were enough to make a perfectly correct camera look
+// like it had failed to explain a third of the pitch.
+//
+// Every real marking here is covered by fragments along its whole span, so it
+// has support at least equal to its length. A merge that bridges a void does
+// not.
+TEST(PitchLineDetectorMechanics, MergingDoesNotInventLinesAcrossEmptyGrass) {
+    PitchModel pitch;
+    const auto cam = cameraHomography({0.0, -52.0, 20.0}, {0.0, 0.0, 0.0}, 1100.0);
+    const cv::Mat img = renderPitch(cam, pitch, false, false, false);
+
+    const PitchLineDetector d;
+    const auto r = d.detect(img);
+    ASSERT_TRUE(r.pitchVisible) << r.rejectReason;
+    ASSERT_FALSE(r.segments.empty());
+
+    for (const auto& s : r.segments) {
+        ASSERT_GT(s.length(), 0.0f);
+        EXPECT_GE(s.support, s.length() * 0.85f)
+            << "a segment " << s.length() << " px long is backed by only " << s.support
+            << " px of detected marking, so most of it lies on nothing";
+    }
+}
+
 TEST(PitchLineDetectorMechanics, SegmentsAreSortedLongestFirst) {
     PitchModel pitch;
     const auto cam = cameraHomography({0.0, -75.0, 30.0}, {0.0, 0.0, 0.0}, 700.0);

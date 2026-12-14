@@ -47,6 +47,26 @@ struct CalibrationResult {
     /// signature of a wrong answer that found one line.
     float coverage = 0.0f;
 
+    /// Fraction of the *detected* marking pixels that land on a predicted model
+    /// marking — the opposite direction to coverage, and the one that actually
+    /// says whether the fit is right.
+    ///
+    /// Coverage asks "do my predicted lines fall on white paint?", and on a
+    /// pitch covered in white paint plenty of wrong cameras can answer yes. It
+    /// is also unfairly punished by real markings the detector never found,
+    /// which happens constantly in broadcast footage: lines go faint at the far
+    /// end, players stand on them, the near touchline hides behind the
+    /// advertising boards. This asks the question that has only one right
+    /// answer: "is every line I can actually see accounted for?" A camera that
+    /// ignores a clearly visible penalty area scores badly here no matter how
+    /// neatly its own lines happen to land.
+    float markingsExplained = 0.0f;
+
+    /// Mean distance, in pixels, from each sampled detected marking pixel to
+    /// the nearest predicted model marking. The companion number to
+    /// markingsExplained, and the honest accuracy figure of the two.
+    float markingErrorPx = 0.0f;
+
     /// How many model marking points landed inside the frame at all. A fit
     /// supported by a handful of points is not worth trusting however well it
     /// scores.
@@ -72,11 +92,44 @@ struct CalibratorConfig {
     /// far-away points dominating the score.
     float maxErrorPx = 30.0f;
 
+    /// Roughly how many points to spread along the detected line segments when
+    /// scoring the detection -> model direction. Trades the precision of that
+    /// term against search speed; a few hundred is plenty, since the term is a
+    /// fraction rather than a fine measurement.
+    int markingSamples = 400;
+
+    /// Cell size, in metres, of the precomputed "distance to the nearest pitch
+    /// marking" grid used for that direction. The grid does not depend on the
+    /// camera, so it is built once per calibrator rather than per candidate.
+    float metricCellMetres = 0.10f;
+
+    /// How far beyond the touchlines and goal lines that grid extends, in
+    /// metres. Detected markings that map outside it are simply unexplained.
+    float metricMarginMetres = 8.0f;
+
     // --- Acceptance ---
     /// Reject a fit whose mean error is worse than this.
-    float maxMeanErrorPx = 5.0f;
+    ///
+    /// This is the model -> detection direction, which is dragged upwards by
+    /// every real marking the detector missed, so it is deliberately loose. The
+    /// tight gate is maxMarkingErrorPx below.
+    float maxMeanErrorPx = 9.0f;
+
     /// Reject a fit that explains less of the visible pitch than this.
-    float minCoverage = 0.55f;
+    ///
+    /// Also loose, and for the same reason: a correct camera looking at a
+    /// penalty area will predict the far half of the pitch too, and none of it
+    /// will have been detected. Used as a sanity floor, not as the test.
+    float minCoverage = 0.30f;
+
+    /// Reject a fit that leaves more than this fraction of the markings the
+    /// detector actually found unaccounted for. This is the real test.
+    float minMarkingsExplained = 0.70f;
+
+    /// Reject a fit whose detected markings sit further than this, on average,
+    /// from the model markings it predicts, in pixels of the frame.
+    float maxMarkingErrorPx = 6.0f;
+
     /// Reject a fit supported by fewer model points than this.
     int minVisibleModelPoints = 120;
 

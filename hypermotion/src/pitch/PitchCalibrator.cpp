@@ -20,29 +20,80 @@ constexpr const char* TAG = "PitchCalibrator";
 constexpr float kPi = 3.14159265358979323846f;
 
 /// Score of a candidate camera against one frame's markings.
+///
+/// Both directions are measured, because neither alone is enough:
+///
+///   model -> detection (meanErrorPx, coverage)
+///       Do the lines this camera predicts land on white paint? Cheap and a
+///       good gradient to follow, but it is satisfied by any camera whose
+///       lines happen to fall on *some* paint, and a football pitch has paint
+///       everywhere. It is also punished for markings the detector never
+///       found, which in broadcast footage is most of them.
+///
+///   detection -> model (markingErrorPx, explained)
+///       Is every line the detector actually found accounted for by this
+///       camera? A wrong camera almost always leaves a whole penalty area or
+///       goal line unexplained, and nothing about the first direction notices.
+///       This is the term that separates right from plausible.
 struct Score {
     float meanErrorPx = std::numeric_limits<float>::max();
     float coverage = 0.0f;
     int visible = 0;
+
+    float markingErrorPx = std::numeric_limits<float>::max();
+    float explained = 0.0f;
+    int sampledMarkings = 0;
 
     /// How many model points a fit should have in frame before its coverage is
     /// taken at face value. Below this the fit is extrapolating from very
     /// little and is penalised for it.
     static constexpr float kExpectedVisible = 150.0f;
 
+    bool valid() const { return visible > 0 && sampledMarkings > 0; }
+
     /// Lower is better.
     ///
-    /// Coverage dominates the mean error on purpose. A search that minimises
-    /// distance alone reliably converges on a camera that lays the model's
-    /// longest line along the one long marking it can see and throws the rest
-    /// of the pitch out of frame: that fit has a superb mean error over the
-    /// handful of points left. The support term penalises exactly that.
+    /// The structural terms dominate the model -> detection distance on
+    /// purpose. A search that minimises that distance alone reliably converges
+    /// on a camera that lays the model's longest line along the one long
+    /// marking it can see and throws the rest of the pitch out of frame: that
+    /// fit has a superb mean error over the handful of points left. The
+    /// support term penalises exactly that.
+    ///
+    /// The detection -> model distance carries the heaviest weight, because it
+    /// is the term that knows a wrong answer when it sees one. It is the
+    /// *distance* that appears here and not the explained fraction, even
+    /// though the fraction is what the result is judged on. The fraction is a
+    /// count of samples inside a tolerance, so it is a staircase: every step
+    /// the local search takes that is too small to push a sample across the
+    /// tolerance scores identically, and a descent on a staircase stalls on
+    /// the first tread it lands on. Weighted heavily enough to matter, it
+    /// stalled the search a good 3 m from a camera it had been finding
+    /// exactly. The trimmed mean distance moves continuously with the camera,
+    /// so it says the same thing while leaving the search a slope to follow.
     float cost() const {
-        if (visible <= 0) return std::numeric_limits<float>::max();
+        if (!valid()) return std::numeric_limits<float>::max();
         const float support = std::min(1.0f, static_cast<float>(visible) / kExpectedVisible);
-        return meanErrorPx + 120.0f * (1.0f - coverage) + 80.0f * (1.0f - support);
+        return meanErrorPx + 12.0f * markingErrorPx + 120.0f * (1.0f - coverage) +
+               80.0f * (1.0f - support);
     }
 };
+
+/// Bilinear read of a CV_32F image. Returns nothing outside it.
+inline std::optional<float> sampleBilinear(const cv::Mat& m, float fx, float fy) {
+    if (fx < 0.0f || fy < 0.0f || fx >= static_cast<float>(m.cols - 1) ||
+        fy >= static_cast<float>(m.rows - 1)) {
+        return std::nullopt;
+    }
+    const int x0 = static_cast<int>(fx);
+    const int y0 = static_cast<int>(fy);
+    const float ax = fx - static_cast<float>(x0);
+    const float ay = fy - static_cast<float>(y0);
+    const float top = m.at<float>(y0, x0) + (m.at<float>(y0, x0 + 1) - m.at<float>(y0, x0)) * ax;
+    const float bot =
+        m.at<float>(y0 + 1, x0) + (m.at<float>(y0 + 1, x0 + 1) - m.at<float>(y0 + 1, x0)) * ax;
+    return top + (bot - top) * ay;
+}
 
 } // namespace
 
@@ -53,8 +104,65 @@ struct PitchCalibrator::Impl {
     PitchModel pitch;
     std::vector<Vec2> modelSamples;
 
+    /// Distance, in metres, from any point on the ground to the nearest pitch
+    /// marking. The pitch does not move, so this does not depend on the camera
+    /// and is built once per calibrator. That is what makes it affordable to
+    /// score the detection -> model direction inside the search loop: mapping a
+    /// detected pixel onto the grass and reading this grid costs a homography
+    /// multiply and four array lookups.
+    struct MetricField {
+        cv::Mat distance;        ///< CV_32F, metres
+        float cell = 0.1f;       ///< metres per cell
+        float originX = 0.0f;    ///< pitch X at column 0
+        float originY = 0.0f;    ///< pitch Y at row 0
+        bool valid = false;
+
+        /// Distance in metres from a point on the grass to the nearest marking.
+        /// Nothing when the point is off the grid entirely, which for a sane
+        /// margin means it is nowhere near the pitch.
+        std::optional<float> at(const Vec2& p) const {
+            if (!valid) return std::nullopt;
+            return sampleBilinear(distance, (p.x - originX) / cell, (p.y - originY) / cell);
+        }
+    };
+
+    MetricField metric;
+
     explicit Impl(const CalibratorConfig& c)
-        : config(c), pitch(c.pitch), modelSamples(pitch.sampleMarkings(c.modelSampleMetres)) {}
+        : config(c), pitch(c.pitch), modelSamples(pitch.sampleMarkings(c.modelSampleMetres)),
+          metric(buildMetricField(c, pitch)) {}
+
+    static MetricField buildMetricField(const CalibratorConfig& c, const PitchModel& pitch) {
+        MetricField f;
+        const float cell = std::max(0.01f, c.metricCellMetres);
+        const float margin = std::max(0.0f, c.metricMarginMetres);
+        const float halfL = pitch.dimensions().length * 0.5f + margin;
+        const float halfW = pitch.dimensions().width * 0.5f + margin;
+
+        const int w = static_cast<int>(std::lround(2.0f * halfL / cell)) + 1;
+        const int h = static_cast<int>(std::lround(2.0f * halfW / cell)) + 1;
+        if (w < 2 || h < 2) return f;
+
+        f.cell = cell;
+        f.originX = -halfL;
+        f.originY = -halfW;
+
+        // distanceTransform measures distance to the nearest *zero* pixel, so
+        // the markings are painted as zero and everything else left non-zero.
+        cv::Mat marks(h, w, CV_8U, cv::Scalar(255));
+        // Half a cell between samples, so the rasterised lines have no gaps a
+        // diagonal could slip through.
+        for (const Vec2& m : pitch.sampleMarkings(cell * 0.5f)) {
+            const int cx = static_cast<int>(std::lround((m.x - f.originX) / cell));
+            const int cy = static_cast<int>(std::lround((m.y - f.originY) / cell));
+            if (cx >= 0 && cy >= 0 && cx < w && cy < h) marks.at<uchar>(cy, cx) = 0;
+        }
+
+        cv::distanceTransform(marks, f.distance, cv::DIST_L2, 3);
+        f.distance *= cell;   // cells -> metres
+        f.valid = true;
+        return f;
+    }
 
     /// Distance transform of the marking mask, at the scoring resolution.
     /// Each pixel holds the distance to the nearest detected marking pixel.
@@ -64,6 +172,10 @@ struct PitchCalibrator::Impl {
         int width = 0;
         int height = 0;
         bool valid = false;
+
+        /// An even sample of the detected marking pixels, in field pixels.
+        /// These are what the detection -> model direction is measured over.
+        std::vector<Vec2> markingPixels;
     };
 
     Field buildField(const LineDetectionResult& lines, const cv::Size& frameSize) const {
@@ -90,8 +202,54 @@ struct PitchCalibrator::Impl {
         f.width = mask.cols;
         f.height = mask.rows;
         f.scale = static_cast<double>(frameSize.height) / static_cast<double>(mask.rows);
+        f.markingPixels = sampleDetectedLines(lines, f.scale);
         f.valid = true;
         return f;
+    }
+
+    /// Points spread evenly along the line segments the detector verified,
+    /// expressed in field pixels.
+    ///
+    /// The marking *mask* is the wrong thing to measure against here. It is a
+    /// ridge filter, and a player's white sock, the shirt numbers, the
+    /// scoreboard and the broadcaster's logo are all thin bright things with
+    /// grass either side, so they all survive into it. Scoring a correct camera
+    /// against the raw mask marks every player on the pitch as a marking it
+    /// failed to explain — measured on a real frame, a camera sitting exactly
+    /// on the halfway line and centre circle scored 48%.
+    ///
+    /// The segments have been through Hough accumulation and merging, so they
+    /// are the things long and straight enough to be lines. Sampling along them
+    /// at a fixed spacing also weights each by its length, which is right: a
+    /// 40-metre touchline is far stronger evidence than a 2-metre fragment.
+    std::vector<Vec2> sampleDetectedLines(const LineDetectionResult& lines, double scale) const {
+        std::vector<Vec2> out;
+        if (lines.segments.empty() || scale <= 0.0) return out;
+
+        const auto inv = static_cast<float>(1.0 / scale);
+
+        double totalLength = 0.0;
+        for (const auto& s : lines.segments) totalLength += s.length() * inv;
+        if (totalLength <= 0.0) return out;
+
+        // Spacing chosen so the whole set lands near the requested budget,
+        // but never finer than a pixel or coarser than every 8.
+        const int wanted = std::max(16, config.markingSamples);
+        const double spacing =
+            std::clamp(totalLength / static_cast<double>(wanted), 1.0, 8.0);
+
+        out.reserve(static_cast<std::size_t>(totalLength / spacing) + lines.segments.size());
+        for (const auto& s : lines.segments) {
+            const Vec2 a{s.a.x * inv, s.a.y * inv};
+            const Vec2 b{s.b.x * inv, s.b.y * inv};
+            const float len = s.length() * inv;
+            const int steps = std::max(1, static_cast<int>(len / spacing));
+            for (int i = 0; i <= steps; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(steps);
+                out.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t});
+            }
+        }
+        return out;
     }
 
     /// A pose fitted at the frame's own resolution, expressed for the scoring
@@ -106,62 +264,9 @@ struct PitchCalibrator::Impl {
     }
 
     Score score(const CameraPose& posePx, const Field& field) const {
-        Score out;
-        if (!field.valid) return out;
-
         const auto H = pitchToImage(atFieldScale(posePx, field));
-        if (!H) return out;
-
-        const float tol = config.matchTolerancePx;
-        const float cap = config.maxErrorPx;
-
-        double sum = 0.0;
-        int visible = 0;
-        int covered = 0;
-
-        // Sample the distance field bilinearly rather than at the nearest
-        // pixel. With nearest-pixel lookup the cost is piecewise constant, so
-        // any step that moves the model by less than a pixel scores exactly
-        // the same and the local search cannot tell it is making progress. It
-        // then stalls in whatever cell it is in, having silently traded pan
-        // against camera position and roll. Interpolating makes the cost
-        // continuous, which is what a descent needs to follow.
-        for (const Vec2& m : modelSamples) {
-            const auto p = H->map(m);
-            if (!p) continue;   // behind the camera
-
-            const float fx = p->x;
-            const float fy = p->y;
-            if (fx < 0.0f || fy < 0.0f || fx >= static_cast<float>(field.width - 1) ||
-                fy >= static_cast<float>(field.height - 1)) {
-                continue;
-            }
-
-            const int x0 = static_cast<int>(fx);
-            const int y0 = static_cast<int>(fy);
-            const float ax = fx - static_cast<float>(x0);
-            const float ay = fy - static_cast<float>(y0);
-
-            const float d00 = field.distance.at<float>(y0, x0);
-            const float d10 = field.distance.at<float>(y0, x0 + 1);
-            const float d01 = field.distance.at<float>(y0 + 1, x0);
-            const float d11 = field.distance.at<float>(y0 + 1, x0 + 1);
-
-            const float top = d00 + (d10 - d00) * ax;
-            const float bottom = d01 + (d11 - d01) * ax;
-            const float d = std::min(top + (bottom - top) * ay, cap);
-
-            ++visible;
-            sum += d;
-            if (d <= tol) ++covered;
-        }
-
-        if (visible <= 0) return out;
-
-        out.visible = visible;
-        out.meanErrorPx = static_cast<float>(sum / visible);
-        out.coverage = static_cast<float>(covered) / static_cast<float>(visible);
-        return out;
+        if (!H) return {};
+        return scoreHomography(*H, field);
     }
 
     /// One pass of coordinate descent: nudge each parameter in turn with a
@@ -313,29 +418,92 @@ struct PitchCalibrator::Impl {
                 continue;
             }
 
-            const int x0 = static_cast<int>(fx);
-            const int y0 = static_cast<int>(fy);
-            const float ax = fx - static_cast<float>(x0);
-            const float ay = fy - static_cast<float>(y0);
-
-            const float d00 = field.distance.at<float>(y0, x0);
-            const float d10 = field.distance.at<float>(y0, x0 + 1);
-            const float d01 = field.distance.at<float>(y0 + 1, x0);
-            const float d11 = field.distance.at<float>(y0 + 1, x0 + 1);
-            const float top = d00 + (d10 - d00) * ax;
-            const float bottom = d01 + (d11 - d01) * ax;
-            const float d = std::min(top + (bottom - top) * ay, cap);
+            const auto d = sampleBilinear(field.distance, fx, fy);
+            if (!d) continue;
 
             ++visible;
-            sum += d;
-            if (d <= tol) ++covered;
+            const float capped = std::min(*d, cap);
+            sum += capped;
+            if (capped <= tol) ++covered;
         }
 
         if (visible <= 0) return out;
         out.visible = visible;
         out.meanErrorPx = static_cast<float>(sum / visible);
         out.coverage = static_cast<float>(covered) / static_cast<float>(visible);
+
+        scoreMarkings(pitchToImageAtField, field, out);
         return out;
+    }
+
+    /// The detection -> model direction: take the markings the detector
+    /// actually found, put them on the grass with this camera, and ask how far
+    /// each one is from a real pitch marking.
+    ///
+    /// Measuring it this way round means the pitch's own geometry is a fixed,
+    /// precomputed grid and the camera is the only thing that changes, so no
+    /// distance transform has to be rebuilt per candidate. The answer comes out
+    /// in metres and is converted back to pixels at the point where it lands,
+    /// because a metre at the far touchline is a handful of pixels and a metre
+    /// in the foreground is a hundred of them — a fixed tolerance in metres
+    /// would be far too strict near the camera and far too lax away from it.
+    void scoreMarkings(const Homography& pitchToImageAtField, const Field& field,
+                       Score& out) const {
+        out.sampledMarkings = 0;
+        if (!metric.valid || field.markingPixels.empty()) return;
+
+        const auto imageToPitchAtField = pitchToImageAtField.inverse();
+        if (!imageToPitchAtField) return;
+
+        const float tol = config.matchTolerancePx;
+        const float cap = config.maxErrorPx;
+
+        std::vector<float> distances;
+        distances.reserve(field.markingPixels.size());
+        int explained = 0;
+
+        for (const Vec2& q : field.markingPixels) {
+            // Anything that fails below is a marking this camera cannot
+            // account for, so it costs the full capped distance rather than
+            // being skipped. Skipping would let a camera that throws the
+            // markings behind itself score perfectly on the ones left.
+            float d = cap;
+
+            if (const auto g = imageToPitchAtField->map(q)) {
+                if (const auto metres = metric.at(*g)) {
+                    // Pixels per metre on the ground at that point.
+                    if (const auto perMetre = pitchToImageAtField.localScale(*g)) {
+                        if (*perMetre > 0.0) {
+                            d = std::min(*metres * static_cast<float>(*perMetre), cap);
+                        }
+                    }
+                }
+            }
+
+            distances.push_back(d);
+            if (d <= tol) ++explained;
+        }
+
+        const auto n = distances.size();
+        out.sampledMarkings = static_cast<int>(n);
+        out.explained = static_cast<float>(explained) / static_cast<float>(n);
+
+        // A trimmed mean, not a plain one. Some of what the detector calls a
+        // line is not a pitch marking — a stray edge on an advertising board,
+        // the line of a crowd barrier, a run of shirt numbers — and each of
+        // those contributes the full capped distance. A plain mean over every
+        // sample is then mostly a restatement of how many were explained,
+        // which the explained fraction already says. Dropping the worst
+        // quarter leaves a number that means what it claims to: how closely
+        // the lines that are genuinely pitch markings sit on the model.
+        const auto keep = std::max<std::size_t>(1, (n * 3) / 4);
+        std::partial_sort(distances.begin(),
+                          distances.begin() + static_cast<std::ptrdiff_t>(keep),
+                          distances.end());
+        const double sum =
+            std::accumulate(distances.begin(),
+                            distances.begin() + static_cast<std::ptrdiff_t>(keep), 0.0);
+        out.markingErrorPx = static_cast<float>(sum / static_cast<double>(keep));
     }
 
     /// Final free-form polish of the mapping itself.
@@ -476,11 +644,34 @@ struct PitchCalibrator::Impl {
         r.meanErrorPx = static_cast<float>(s.meanErrorPx * field.scale);
         r.coverage = s.coverage;
         r.visibleModelPoints = s.visible;
+        r.markingsExplained = s.explained;
+        r.markingErrorPx = static_cast<float>(s.markingErrorPx * field.scale);
         r.hitBounds = !config.bounds.contains(pose, pitch.dimensions().halfWidth());
 
         if (s.visible < config.minVisibleModelPoints) {
             r.failureReason = "only " + std::to_string(s.visible) +
                               " model points fall inside the frame; too little pitch in shot";
+            return r;
+        }
+        if (s.sampledMarkings <= 0) {
+            r.failureReason = "no detected markings to check the fit against";
+            return r;
+        }
+        // The decisive test first, so a wrong fit is reported as what it is —
+        // a camera that ignores lines that are plainly there — rather than as
+        // a near miss on one of the looser numbers.
+        if (s.explained < config.minMarkingsExplained) {
+            r.failureReason =
+                "the best camera found leaves " +
+                std::to_string(static_cast<int>((1.0f - s.explained) * 100.0f)) +
+                "% of the markings on screen unexplained; it does not fit the pitch";
+            return r;
+        }
+        if (r.markingErrorPx > config.maxMarkingErrorPx) {
+            std::ostringstream os;
+            os << "the markings on screen sit " << r.markingErrorPx
+               << " px from where this camera puts the pitch";
+            r.failureReason = os.str();
             return r;
         }
         if (s.coverage < config.minCoverage) {
@@ -771,9 +962,10 @@ cv::Mat PitchCalibrator::visualise(const cv::Mat& bgrFrame,
 
     std::ostringstream banner;
     if (result.ok) {
-        banner << std::fixed << std::setprecision(2) << "CALIBRATED  err " << result.meanErrorPx
-               << " px  coverage " << static_cast<int>(result.coverage * 100.0f) << "%  "
-               << result.pose.describe();
+        banner << std::fixed << std::setprecision(2) << "CALIBRATED  markings "
+               << static_cast<int>(result.markingsExplained * 100.0f) << "% explained to "
+               << result.markingErrorPx << " px  coverage "
+               << static_cast<int>(result.coverage * 100.0f) << "%  " << result.pose.describe();
     } else {
         banner << "NOT CALIBRATED: " << result.failureReason;
     }

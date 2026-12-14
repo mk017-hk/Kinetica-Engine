@@ -95,6 +95,22 @@ struct LineDetectorConfig {
     double mergeAngleToleranceDeg = 2.5;
     double mergeOffsetPx = 7.0;
 
+    /// Drop a merged segment whose support is less than this fraction of the
+    /// distance it spans.
+    ///
+    /// Merging collapses a group of collinear fragments into the single
+    /// segment spanning them all, which is what joins a marking broken up by
+    /// players back into one line. The same step will happily join two
+    /// unrelated fragments at opposite ends of the frame into one long line
+    /// across nothing — a curve supplies these in quantity, because the top of
+    /// the centre circle and the tops of both penalty arcs are very nearly
+    /// collinear, and the result is a full-width "line" that no marking lies
+    /// on. Support is the summed length of the fragments, so support below the
+    /// span means the merge bridged a gap nothing was found in. Real markings
+    /// here run at or above 1.0; the manufactured ones run at 0.5-0.8. The
+    /// slack below 1.0 is what lets a genuine line survive being stood on.
+    double minSupportRatio = 0.85;
+
     /// Keep at most this many merged segments, longest first.
     int maxSegments = 60;
 

@@ -259,7 +259,24 @@ struct PitchLineDetector::Impl {
                 group.push_back(in[j]);
                 used[j] = true;
             }
-            out.push_back(collapse(group));
+            DetectedSegment merged = collapse(group);
+
+            // Refuse a merge that bridged a gap nothing was found in. See
+            // minSupportRatio: collapsing a group spans every member, so two
+            // unrelated fragments at opposite ends of the frame become one
+            // long line lying on nothing at all.
+            const float span = merged.length();
+            if (span > 0.0f &&
+                merged.support < span * static_cast<float>(config.minSupportRatio)) {
+                // Keep the group's longest member instead of inventing the
+                // span: that fragment really was found.
+                const DetectedSegment* longest = &group.front();
+                for (const auto& s : group) {
+                    if (s.length() > longest->length()) longest = &s;
+                }
+                merged = *longest;
+            }
+            out.push_back(merged);
         }
 
         std::sort(out.begin(), out.end(),

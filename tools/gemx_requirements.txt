@@ -1,0 +1,14 @@
+# Python packages for tools/kinetica_gemx.py, the GEM-X 3D body stage.
+#
+#   python3 -m venv .venv-gemx
+#   .venv-gemx/bin/pip install -r tools/gemx_requirements.txt
+#
+# On Linux without an NVIDIA GPU, add
+#   --extra-index-url https://download.pytorch.org/whl/cpu
+# to get the much smaller CPU-only PyTorch.
+#
+# Run so far on Linux x86-64, CPU only, Python 3.13, with: torch 2.10.0,
+# transformers 5.3.0, py-soma-x 0.3.3, numpy 2.5.4, opencv-python-headless
+# 4.14.0. Mac and Windows use the same packages but have not been run yet.
+torch==2.10.*
+gem @ git+https://github.com/NVlabs/GEM-X.git@4aef1452e5df171deff4f293c08e643eb450981e

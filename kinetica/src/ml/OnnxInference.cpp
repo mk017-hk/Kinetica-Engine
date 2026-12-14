@@ -2,6 +2,7 @@
 #include "Kinetica/core/Logger.h"
 #include <algorithm>
 #include <thread>
+#include <filesystem>
 
 namespace hm::ml {
 
@@ -77,7 +78,7 @@ bool OnnxInference::load(const std::string& modelPath, bool useGPU) {
 #endif
 
         impl_->session = std::make_unique<Ort::Session>(
-            impl_->env, modelPath.c_str(), impl_->sessionOpts);
+            impl_->env, std::filesystem::path(modelPath).c_str(), impl_->sessionOpts);
 
         Ort::AllocatorWithDefaultOptions alloc;
         for (size_t i = 0; i < impl_->session->GetInputCount(); ++i) {

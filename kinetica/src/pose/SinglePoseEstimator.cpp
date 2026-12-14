@@ -8,6 +8,7 @@
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace hm::pose {
 
@@ -34,6 +35,38 @@ struct SinglePoseEstimator::Impl {
     /// and offers CoreML/CUDA execution providers.
     ml::OnnxInference onnx;
     bool useOrt = false;
+    bool moveNet = false;
+
+    // MoveNet SinglePose consumes integer RGB pixels, channels last. Its
+    // coordinates are relative to the crop in (row, column) order.
+    std::array<Keypoint2D, COCO_KEYPOINTS> runMoveNet(
+        const cv::Mat& crop, float sx, float sy, float ox, float oy, cv::Size frame) {
+        cv::Mat rgb, pixels;
+        cv::cvtColor(crop, rgb, cv::COLOR_BGR2RGB);
+        rgb.convertTo(pixels, CV_32S);
+        const std::array<int64_t, 4> shape{1, crop.rows, crop.cols, 3};
+        std::vector<Ort::Value> inputs;
+        inputs.push_back(Ort::Value::CreateTensor<int32_t>(
+            onnx.memoryInfo(), pixels.ptr<int32_t>(), pixels.total() * 3,
+            shape.data(), shape.size()));
+        auto outputs = onnx.run(inputs);
+        if (outputs.size() != 1 ||
+            outputs[0].GetTensorTypeAndShapeInfo().GetShape() !=
+                std::vector<int64_t>{1, 1, COCO_KEYPOINTS, 3} ||
+            outputs[0].GetTensorTypeAndShapeInfo().GetElementType() !=
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+            throw std::runtime_error("Expected MoveNet SinglePose output [1,1,17,3]");
+
+        std::array<Keypoint2D, COCO_KEYPOINTS> joints{};
+        const float* data = outputs[0].GetTensorData<float>();
+        for (auto& joint : joints) {
+            joint.position = {(ox + data[1] * crop.cols * sx) / frame.width,
+                              (oy + data[0] * crop.rows * sy) / frame.height};
+            joint.confidence = data[2];
+            data += 3;
+        }
+        return joints;
+    }
 #endif
 
     cv::Mat cropAndResize(const cv::Mat& frame, const BBox& bbox,
@@ -283,7 +316,7 @@ struct SinglePoseEstimator::Impl {
         // Heatmap: [1, K, H, W]. Wrap the contiguous output in a cv::Mat
         // header so the existing sub-pixel decoder can be reused unchanged.
         auto hs = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-        if (hs.size() != 4) {
+        if (hs.size() != 4 || hs[1] < COCO_KEYPOINTS) {
             HM_LOG_ERROR(TAG, "Unexpected heatmap rank from ONNX Runtime");
             return {};
         }
@@ -344,6 +377,15 @@ bool SinglePoseEstimator::initialize() {
         // rejects, so a model that fails here may still load there.
         impl_->onnx.setIntraOpThreads(impl_->config.intraOpThreads);
         if (impl_->onnx.load(impl_->config.modelPath, /*useGPU=*/true)) {
+            const auto shape = impl_->onnx.inputShape();
+            impl_->moveNet = shape == std::vector<int64_t>{1, 256, 256, 3};
+            if (impl_->moveNet) {
+                impl_->config.inputHeight = impl_->config.inputWidth = 256;
+                HM_LOG_INFO(TAG, "Using MoveNet SinglePose (RGB, int32)");
+            } else if (shape.size() != 4 || shape[1] != 3) {
+                HM_LOG_ERROR(TAG, "Unrecognised pose model input dimensions");
+                return false;
+            }
             impl_->useOrt = true;
             impl_->initialized = true;
             HM_LOG_INFO(TAG, "Initialized pose estimator via ONNX Runtime (" +
@@ -405,6 +447,11 @@ std::array<Keypoint2D, COCO_KEYPOINTS> SinglePoseEstimator::estimate(
 
     if (cropped.empty()) return {};
 
+#ifdef HM_HAS_ONNXRUNTIME
+    if (impl_->moveNet)
+        return impl_->runMoveNet(cropped, scaleX, scaleY, offsetX, offsetY, frame.size());
+#endif
+
     cv::Mat normalized = impl_->normalizeImage(cropped);
     cv::Mat blob = cv::dnn::blobFromImage(normalized, 1.0, cv::Size(), cv::Scalar(), false, false);
 
@@ -452,6 +499,8 @@ std::array<Keypoint2D, COCO_KEYPOINTS> SinglePoseEstimator::estimate(
     }
 
     cv::Mat heatmaps = outputs[0];
+    if (heatmaps.dims != 4 || heatmaps.size[1] < COCO_KEYPOINTS)
+        throw std::runtime_error("Invalid pose heatmap. MoveNet requires ONNX Runtime.");
 
     auto keypoints = impl_->extractKeypoints(heatmaps, scaleX, scaleY,
                                               offsetX, offsetY,

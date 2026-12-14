@@ -88,7 +88,7 @@ belong on faster hardware; development uses representative segments.
 ./build/bin/kinetica_overlay match.mp4 --no-video --stride 150 \
     --csv survey.csv \
     --detector models/yolox_tiny_coco.onnx \
-    --pose     models/rtmpose_t_body7_256x192.onnx
+    --pose     models/movenet_thunder.onnx
 
 # 2. Inspect the profile and choose segments.
 python3 tools/pick_segments.py survey.csv

@@ -25,7 +25,7 @@ python3 tools/download_models.py
 # 3. Overlay skeletons and player IDs onto a clip
 ./build/bin/kinetica_overlay your_clip.mp4 overlay.mp4 \
     --detector models/yolox_s_coco.onnx \
-    --pose     models/rtmpose_s_body7_256x192.onnx
+    --pose     models/movenet_thunder.onnx
 ```
 
 Throughput measured on a 4-core x86_64 CPU with a 1080p clip: **5.7 FPS** with

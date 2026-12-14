@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "Kinetica/pose/SinglePoseEstimator.h"
 #include "Kinetica/tracking/MultiPlayerTracker.h"
 #include "Kinetica/tracking/PlayerIDManager.h"
 #include "Kinetica/motion/CanonicalMotionBuilder.h"
@@ -1006,3 +1007,24 @@ TEST(MilestoneTwoRealModel, DetectsPeopleWhenModelPresent) {
     EXPECT_LT(none.size(), 3u) << "blank pitch-coloured frame produced "
                                << none.size() << " detections";
 }
+
+#ifdef HM_HAS_ONNXRUNTIME
+TEST(MoveNet, SquareIntegerInputAndCoordinatesRunOnTheRegisteredModel) {
+    hm::pose::SinglePoseEstimatorConfig cfg;
+    cfg.modelPath = "models/movenet_thunder.onnx";
+    if (!std::filesystem::exists(cfg.modelPath)) GTEST_SKIP() << "Run tools/download_models.py";
+    hm::pose::SinglePoseEstimator model(cfg);
+    ASSERT_TRUE(model.initialize());
+    // This only exercises the tensor contract. Accuracy requires real people.
+    cv::Mat blank(640, 960, CV_8UC3, cv::Scalar(30, 90, 30));
+    const auto joints = model.estimate(blank, {400, 200, 60, 120, 1.0f});
+    float peak = 0;
+    for (const auto& j : joints) {
+        EXPECT_TRUE(std::isfinite(j.position.x) && std::isfinite(j.position.y));
+        EXPECT_GE(j.confidence, 0);
+        EXPECT_LE(j.confidence, 1);
+        peak = std::max(peak, j.confidence);
+    }
+    EXPECT_GT(peak, 0);
+}
+#endif

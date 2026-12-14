@@ -17,6 +17,7 @@ models/
 *.tflite
 *.caffemodel
 *.weights
+*.ckpt
 
 # Video and footage — NEVER commit these (size + licensing)
 footage/

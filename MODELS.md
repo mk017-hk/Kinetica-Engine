@@ -78,6 +78,76 @@ cover the distributed model. As with COCO, this does not grant rights to redistr
 the training media. Active cannot be independently audited here. Keep the
 Apache-2.0 licence and applicable notices with any redistribution of the weights.
 
+### 3D body — NVIDIA GEM-X Body Motion (one licence question open)
+
+Turns a followed player's video into a 3D body (77 joints, with foot
+contacts) in the camera's coordinates. `tools/kinetica_gemx.py` runs it with
+Kinetica's own boxes, calibrated camera and 25 fps timing; `BodyMotionLifter`
+puts the result on the pitch. Fetch with `python3 tools/download_models.py
+--profile gemx` (7.3 GB, into `models/gemx/`).
+
+| Part | File (under `models/gemx/`) | Licence | Training data | SHA-256 |
+|------|------|---------|---------------|---------|
+| Body features (DINOv3 ViT-H backbone) | `body_s240000.ckpt` | NVIDIA Open Model License | See below | `e244d27f2834eb6382c5f6b9cbf2a38681b685514a1b2e86f8f3d2592d614959` |
+| 77-joint 2D keypoints (ViTPose, DINOv3-H) | `vitpose.pth` | NVIDIA Open Model License | See below; not documented separately | `8e3eec71dbd6bb745eba8c6debe3e4b97bcfd1d01f300099f2eedf50b9a80c8e` |
+| Body motion over time | `motion_native77_e774_s292175.ckpt` | NVIDIA Open Model License | See below | `c7790f4587e518bcea40cb8281c9be2233d37f6caa668835462542760dcf82aa` |
+| Motion normalisation statistics | `motion_stats_raw.npz` | NVIDIA Open Model License | — | `b7719b634e0fc1f001005605d117d77448c8d4a110923149df58529c68112ed6` |
+| Release settings | `body_video_native77.yaml` | NVIDIA Open Model License | — | `796a306aca61e0c928888a23d74996740795bfa7cd1735bdc184d1e5274a02d7` |
+| SOMA 0.3.3 body model | `soma/SOMA_neutral.npz` | Apache-2.0 | SizeUSA, TripleGangers and Bones RigPlay scans, bought by NVIDIA | `5829af4a5333abdba5ad449360b868faacee99d395971e62f35c0e7169432b63` |
+| SOMA rig | `soma/SOMA_template_rig.usda` | Apache-2.0 | as above | `a952cb7bdf4ccd801e355d53122d395b985b69d0d9181439edad5081bb171856` |
+| SOMA procedural transforms | `soma/SOMA_procedural_transforms.json` | Apache-2.0 | as above | `9853e19ab51625ffaa7d9e7ccf0e443272c2740837604e6bacd66604e8edf509` |
+| SOMA correctives | `soma/correctives_model.pt` | Apache-2.0 | as above | `411d061a651051a7a4ec941543495d35eac21e5a7a69c8ce042b89cd12772a43` |
+
+Sources, pinned: weights from
+[nvidia/GEM-X](https://huggingface.co/nvidia/GEM-X/tree/b111f2dcf3ebcf57965fd53499cb645dfa5ba25c)
+at revision `b111f2dcf3ebcf57965fd53499cb645dfa5ba25c`; SOMA from
+[nvidia/SOMA-X](https://huggingface.co/nvidia/SOMA-X/tree/d281db2d01553f7230c56e764cec00fe27ef23f7)
+at `d281db2d01553f7230c56e764cec00fe27ef23f7` (tag v0.3.3); code from
+[NVlabs/GEM-X](https://github.com/NVlabs/GEM-X) at commit
+`4aef1452e5df171deff4f293c08e643eb450981e`, Apache-2.0 (a few hand and camera
+utilities are OpenMDW-1.1, which is also permissive). Every SHA-256 above
+matches the hash Hugging Face publishes for that revision. None of these is
+gated; no account is needed.
+
+**Training data**, from the model card at that revision: about 1 million
+images and 300 hours of video, combining "synthetic human-motion video
+rendered from NVIDIA in-house motion-capture data with real-world visual data
+released under licenses compatible with commercial use", labelled
+automatically by models "released under licenses compatible with commercial
+use". The card states: "This model is ready for commercial or non-commercial
+use."
+
+**Licence.** The card puts the weights under the
+[NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/)
+(last modified 24 October 2025). In its words, "Models are commercially
+usable", derivative models may be made and shared, and "NVIDIA does not claim
+ownership to any outputs generated using the Models". Anyone who redistributes
+the weights must include the agreement and the notice "Licensed by NVIDIA
+Corporation under the NVIDIA Open Model License". The rights end for anyone
+who bypasses the model's safety guardrails, or who sues claiming the model
+infringes their copyright or patents. The weights repository also contains an
+Apache-2.0 `LICENSE` file; we follow the card, which is the stricter of the
+two. Kinetica uses the weights to make animation and does not ship them.
+
+> **Open licensing question — owner to decide before shipping.** GEM-X's body
+> network uses a DINOv3 ViT-H/16+ backbone, its loader accepts SAM 3D Body
+> checkpoints, and its `ATTRIBUTIONS.md` reproduces Meta's **SAM License**
+> (19 November 2025) for SAM 3D Body without saying which files or weights it
+> covers. If the released weights descend from SAM 3D Body or DINOv3 weights,
+> Meta's terms apply as well. The SAM License allows commercial use and
+> derivative works, but is not a plain permissive licence: redistributed copies
+> must carry it, use must follow trade-control law (no military, weapons or
+> espionage uses), and reverse engineering is not allowed. None of this limits
+> the animation clips themselves as far as the text shows, but it is a legal
+> judgement, so it is recorded here rather than assumed. This is **not legal
+> advice**.
+
+GEM-X's own person detector, `yolox_humanart.onnx`, is **not** used or
+downloaded (see Rejected). Kinetica gives GEM-X its YOLOX-s COCO boxes instead.
+
+Python packages: `tools/gemx_requirements.txt` (PyTorch 2.10 and the GEM-X
+package at the pinned commit, which brings SOMA 0.3.3).
+
 ### Historical Milestone 2 models — excluded from all download profiles
 
 | Model | File | Input | Licence | Training data | SHA-256 |
@@ -101,7 +171,7 @@ These historical results do not apply to MoveNet. Do not use body7.
 | Model | Why rejected |
 |-------|--------------|
 | Ultralytics YOLOv8/v11 | AGPL-3.0 — incompatible with shipping a commercial game |
-| YOLOX trained on HumanArt | Weights are Apache-2.0 but **HumanArt is CC BY-NC-ND 4.0**, i.e. non-commercial. Training data fails rule 3 |
+| YOLOX trained on HumanArt | Weights are Apache-2.0 but **HumanArt is CC BY-NC-ND 4.0**, i.e. non-commercial. Training data fails rule 3. This is GEM-X's default detector (`yolox_humanart.onnx`); Kinetica replaces it |
 
 ## Obtaining models
 
@@ -109,6 +179,7 @@ These historical results do not apply to MoveNet. Do not use body7.
 python3 tools/download_models.py              # balanced set (yolox-s + MoveNet)
 python3 tools/download_models.py --profile fast      # yolox-tiny + MoveNet
 python3 tools/download_models.py --profile accurate  # yolox-m  + MoveNet
+python3 tools/download_models.py --profile gemx      # GEM-X 3D body + SOMA (7.3 GB)
 python3 tools/download_models.py --list       # provenance for every model
 python3 tools/download_models.py --verify     # checksums of what is installed
 ```

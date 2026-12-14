@@ -65,7 +65,20 @@ detection weights.
 Source: [Megvii-BaseDetection/YOLOX](https://github.com/Megvii-BaseDetection/YOLOX),
 mirrored as ONNX at [hr16/yolox-onnx](https://huggingface.co/hr16/yolox-onnx).
 
-### 2D pose — usable for development, **not yet cleared for shipping**
+### 2D pose — MoveNet SinglePose Thunder
+
+| File | Input | Licence | Training data | SHA-256 |
+|------|-------|---------|---------------|---------|
+| `movenet_thunder.onnx` | RGB 256×256 | Apache-2.0 | COCO and Google Active | `3dca9f6e5f8a64dc9935a5be06fd8bf81bf01e696c9c05c6f2a650e0a401b763` |
+
+Google [documents the training sources](https://blog.tensorflow.org/2021/05/next-generation-pose-detection-with-movenet-and-tensorflowjs.html).
+Active is Google's internal set of labelled yoga, fitness and dance video frames.
+The [ONNX conversion and licence](https://huggingface.co/Xenova/movenet-singlepose-thunder/tree/38296077a99667cdad67af5096ce7eeb9b327453)
+cover the distributed model. As with COCO, this does not grant rights to redistribute
+the training media. Active cannot be independently audited here. Keep the
+Apache-2.0 licence and applicable notices with any redistribution of the weights.
+
+### Historical Milestone 2 models — excluded from all download profiles
 
 | Model | File | Input | Licence | Training data | SHA-256 |
 |-------|------|-------|---------|---------------|---------|
@@ -81,17 +94,7 @@ Source: [OpenMMLab MMPose](https://github.com/open-mmlab/mmpose), mirrored at
 > and PoseTrack18. Several of those carry research-only or non-commercial terms.
 > Under rule 3 above, the checkpoint inherits the most restrictive of them.
 >
-> These models are therefore fine for development and evaluation, and are what
-> the Milestone 2 measurements used, but **a different checkpoint is needed
-> before commercial release**. Options, in rough order of preference:
-> 1. Export an RTMPose checkpoint trained on COCO only (requires MMPose +
->    MMDeploy locally; no cost, no account).
-> 2. Use an HRNet COCO checkpoint (MIT licence). The C++ already supports
->    heatmap output, so this is a config change, not a code change.
-> 3. Train our own pose model on data we have cleared.
->
-> Nothing is locked in: `SinglePoseEstimator` auto-detects SimCC and heatmap
-> outputs, so swapping the checkpoint needs no code change.
+These historical results do not apply to MoveNet. Do not use body7.
 
 ### Rejected
 
@@ -103,9 +106,9 @@ Source: [OpenMMLab MMPose](https://github.com/open-mmlab/mmpose), mirrored at
 ## Obtaining models
 
 ```bash
-python3 tools/download_models.py              # balanced set (yolox-s + rtmpose-s)
-python3 tools/download_models.py --profile fast      # yolox-tiny + rtmpose-t
-python3 tools/download_models.py --profile accurate  # yolox-m  + rtmpose-m
+python3 tools/download_models.py              # balanced set (yolox-s + MoveNet)
+python3 tools/download_models.py --profile fast      # yolox-tiny + MoveNet
+python3 tools/download_models.py --profile accurate  # yolox-m  + MoveNet
 python3 tools/download_models.py --list       # provenance for every model
 python3 tools/download_models.py --verify     # checksums of what is installed
 ```

@@ -19,13 +19,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
-import os
 import shutil
 import sys
 import urllib.error
 import urllib.request
-import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,11 +42,9 @@ class Model:
     training_data: str
     source: str
     role: str
+    sha256: str
     notes: str = ""
-    # For archives: the path inside the zip to extract.
-    zip_member_suffix: str | None = None
     profiles: tuple[str, ...] = field(default_factory=lambda: ("default",))
-    commercial_ok: bool = True
 
 
 # --------------------------------------------------------------------------
@@ -60,15 +55,10 @@ class Model:
 YOLOX_BASE = "https://huggingface.co/hr16/yolox-onnx/resolve/main"
 
 # --------------------------------------------------------------------------
-# 2D pose: RTMPose from OpenMMLab, Apache-2.0 weights.
-# NOTE the training data caveat recorded below.
-# --------------------------------------------------------------------------
-RTM_BASE = ("https://huggingface.co/Tau-J/RTMPose/resolve/main"
-            "/rtmposev1/onnx_sdk")
-
 MODELS: list[Model] = [
     Model(
         key="yolox-tiny",
+        sha256="427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7",
         filename="yolox_tiny_coco.onnx",
         url=f"{YOLOX_BASE}/yolox_tiny.onnx",
         licence="Apache-2.0",
@@ -80,6 +70,7 @@ MODELS: list[Model] = [
     ),
     Model(
         key="yolox-s",
+        sha256="c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
         filename="yolox_s_coco.onnx",
         url=f"{YOLOX_BASE}/yolox_s.onnx",
         licence="Apache-2.0",
@@ -91,6 +82,7 @@ MODELS: list[Model] = [
     ),
     Model(
         key="yolox-m",
+        sha256="21ff6cfdeb53b013bac2249599e55f00bff3cfdfdab37ed7a4620818c1d15b3f",
         filename="yolox_m_coco.onnx",
         url=f"{YOLOX_BASE}/yolox_m.onnx",
         licence="Apache-2.0",
@@ -101,46 +93,16 @@ MODELS: list[Model] = [
         profiles=("accurate", "all"),
     ),
     Model(
-        key="rtmpose-t",
-        filename="rtmpose_t_body7_256x192.onnx",
-        url=f"{RTM_BASE}/rtmpose-t_simcc-body7_pt-body7_420e-256x192-026a1439_20230504.zip",
-        zip_member_suffix="rtmpose_onnx/rtmpose-t_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx",
-        licence="Apache-2.0 (weights)",
-        training_data="body7: COCO + AI Challenger + CrowdPose + MPII + "
-                      "sub-JHMDB + Halpe + PoseTrack18",
-        source="OpenMMLab MMPose, mirrored at Tau-J/RTMPose",
-        role="2D pose (COCO-17, SimCC output)",
-        notes="SEE MODELS.md: body7 mixes datasets with research-only terms.",
-        profiles=("fast", "all"),
-        commercial_ok=False,
-    ),
-    Model(
-        key="rtmpose-s",
-        filename="rtmpose_s_body7_256x192.onnx",
-        url=f"{RTM_BASE}/rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504.zip",
-        zip_member_suffix="end2end.onnx",
-        licence="Apache-2.0 (weights)",
-        training_data="body7: COCO + AI Challenger + CrowdPose + MPII + "
-                      "sub-JHMDB + Halpe + PoseTrack18",
-        source="OpenMMLab MMPose, mirrored at Tau-J/RTMPose",
-        role="2D pose (COCO-17, SimCC output)",
-        notes="SEE MODELS.md: body7 mixes datasets with research-only terms.",
-        profiles=("default", "all"),
-        commercial_ok=False,
-    ),
-    Model(
-        key="rtmpose-m",
-        filename="rtmpose_m_body7_256x192.onnx",
-        url=f"{RTM_BASE}/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504.zip",
-        zip_member_suffix="end2end.onnx",
-        licence="Apache-2.0 (weights)",
-        training_data="body7: COCO + AI Challenger + CrowdPose + MPII + "
-                      "sub-JHMDB + Halpe + PoseTrack18",
-        source="OpenMMLab MMPose, mirrored at Tau-J/RTMPose",
-        role="2D pose (COCO-17, SimCC output)",
-        notes="SEE MODELS.md: body7 mixes datasets with research-only terms.",
-        profiles=("accurate", "all"),
-        commercial_ok=False,
+        key="movenet-thunder",
+        filename="movenet_thunder.onnx",
+        url=("https://huggingface.co/Xenova/movenet-singlepose-thunder/resolve/"
+             "38296077a99667cdad67af5096ce7eeb9b327453/onnx/model.onnx"),
+        sha256="3dca9f6e5f8a64dc9935a5be06fd8bf81bf01e696c9c05c6f2a650e0a401b763",
+        licence="Apache-2.0",
+        training_data="COCO and Google Active",
+        source="Google MoveNet SinglePose Thunder, ONNX conversion by Xenova",
+        role="2D pose (COCO-17, coordinates and scores)",
+        profiles=("fast", "default", "accurate", "all"),
     ),
 ]
 
@@ -167,24 +129,12 @@ def fetch(url: str, timeout: int = 900) -> bytes:
         return resp.read()
 
 
-def extract_onnx(archive: bytes, suffix: str | None) -> bytes:
-    """Pull the ONNX file out of an MMDeploy SDK zip."""
-    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
-        names = [n for n in zf.namelist() if n.endswith(".onnx")]
-        if not names:
-            raise RuntimeError("archive contains no .onnx file")
-        if suffix:
-            exact = [n for n in names if n.endswith(suffix)]
-            if exact:
-                names = exact
-        # Prefer the end2end graph when several are present.
-        names.sort(key=lambda n: (not n.endswith("end2end.onnx"), len(n)))
-        return zf.read(names[0])
-
-
 def download(model: Model, dest_dir: Path, force: bool) -> bool:
     dest = dest_dir / model.filename
     if dest.exists() and not force:
+        if sha256_of(dest) != model.sha256:
+            print(f"Checksum mismatch for {dest}. Use --force to replace it.", file=sys.stderr)
+            return False
         print(f"  = {model.key:<12} already present ({human(dest.stat().st_size)})")
         return True
 
@@ -195,11 +145,8 @@ def download(model: Model, dest_dir: Path, force: bool) -> bool:
         print(f"    FAILED: {exc}", file=sys.stderr)
         return False
 
-    try:
-        if model.url.endswith(".zip"):
-            blob = extract_onnx(blob, model.zip_member_suffix)
-    except Exception as exc:  # noqa: BLE001 - report and continue
-        print(f"    FAILED to extract: {exc}", file=sys.stderr)
+    if hashlib.sha256(blob).hexdigest() != model.sha256:
+        print(f"Checksum mismatch for {model.key}", file=sys.stderr)
         return False
 
     tmp = dest.with_suffix(dest.suffix + ".part")
@@ -213,8 +160,7 @@ def download(model: Model, dest_dir: Path, force: bool) -> bool:
 def list_models() -> None:
     print("\nAvailable models\n" + "=" * 78)
     for m in MODELS:
-        flag = "" if m.commercial_ok else "   [!] see MODELS.md before shipping"
-        print(f"\n  {m.key}  ({m.role}){flag}")
+        print(f"\n  {m.key}  ({m.role})")
         print(f"    file     : {m.filename}")
         print(f"    licence  : {m.licence}")
         print(f"    trained  : {m.training_data}")
@@ -247,15 +193,15 @@ def main() -> int:
 
     if args.verify:
         print(f"\nModels in {out}:")
-        any_found = False
+        ok = True
         for m in MODELS:
+            if args.profile not in m.profiles:
+                continue
             p = out / m.filename
-            if p.exists():
-                any_found = True
-                print(f"  {m.filename}\n    {human(p.stat().st_size)}  sha256 {sha256_of(p)}")
-        if not any_found:
-            print("  (none)")
-        return 0
+            digest = sha256_of(p) if p.is_file() else "missing"
+            print(f"  {m.filename}  {digest}")
+            ok &= digest == m.sha256
+        return 0 if ok else 1
 
     wanted = [m for m in MODELS if args.profile in m.profiles]
     if not wanted:
@@ -273,24 +219,13 @@ def main() -> int:
 
     print(f"\n{ok}/{len(wanted)} models ready in {out}")
 
-    if any(not m.commercial_ok for m in wanted):
-        print(
-            "\n  [!] LICENCE WARNING\n"
-            "      The RTMPose 'body7' checkpoints are Apache-2.0 as weights, but\n"
-            "      they were trained on a mix that includes datasets with\n"
-            "      research-only terms (AI Challenger, MPII, PoseTrack18, Halpe).\n"
-            "      They are fine for development and evaluation. Before shipping\n"
-            "      commercially, swap in a checkpoint trained only on data that\n"
-            "      permits it. See MODELS.md."
-        )
-
     if ok != len(wanted):
         return 1
 
     print("\nNext:")
     print("  ./build/bin/kinetica_overlay <video.mp4> out.mp4 \\")
-    print(f"      --detector {out}/yolox_s_coco.onnx \\")
-    print(f"      --pose {out}/rtmpose_s_body7_256x192.onnx")
+    print(f"      --detector {out}/{wanted[0].filename} \\")
+    print(f"      --pose {out}/movenet_thunder.onnx")
     return 0
 
 

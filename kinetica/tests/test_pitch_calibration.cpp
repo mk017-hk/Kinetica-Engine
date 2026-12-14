@@ -627,15 +627,9 @@ TEST(CalibrationRefusal, BlankGrassIsRefusedRatherThanGuessed) {
     EXPECT_FALSE(result.failureReason.empty());
 }
 
-TEST(CalibrationRefusal, ATightZoomShowsTooLittlePitchToCalibrate) {
-    // A long lens pointed at one part of the pitch sees a patch of grass with
-    // one or two markings crossing it. Many cameras explain that equally well,
-    // so there is no honest answer and the calibrator must not invent one.
-    //
-    // This is a real limit, not a bug: broadcast football spends a lot of time
-    // in shots like this, and the survey of a full match found roughly 43% of
-    // frames too tight or too empty to be usable at all.
-    PitchModel pitch;
+TEST_F(Calibration, RecoversAZoomThatStillShowsBothBoxes) {
+    // Previously a refusal case. At 1760 px both boxes and the penalty
+    // arc supply real constraints. Check this exact camera in metres too.
     CameraPose zoomed;
     zoomed.x = 0.0f;
     zoomed.y = -52.0f;
@@ -645,6 +639,35 @@ TEST(CalibrationRefusal, ATightZoomShowsTooLittlePitchToCalibrate) {
     zoomed.focalPx = 1760.0f;
     zoomed.principalX = kW / 2.0f;
     zoomed.principalY = kH / 2.0f;
+
+    const auto img = render(zoomed, pitch_);
+    const auto result = run(img);
+    ASSERT_TRUE(result.ok) << result.failureReason;
+    const auto truth = pitchToImage(zoomed);
+    ASSERT_TRUE(truth);
+    int checked = 0;
+    for (float x = -45; x <= 45; x += 15) {
+        for (float y = -30; y <= 30; y += 10) {
+            const Vec2 point{x,y};
+            const auto q = truth->map(point);
+            if (!q || q->x < 0 || q->x >= kW || q->y < 0 || q->y >= kH) continue;
+            const auto back = result.imageToPitch.map(*q);
+            ASSERT_TRUE(back);
+            EXPECT_LT(errorUpToHalfTurn(*back, point), 2.0f);
+            ++checked;
+        }
+    }
+    EXPECT_GT(checked, 0);
+}
+
+TEST(CalibrationRefusal, ATightZoomShowsTooLittlePitchToCalibrate) {
+    // Same direction, but now only isolated fragments remain. A guessed
+    // labelling has no independent support from other markings.
+    PitchModel pitch;
+    CameraPose zoomed = mainCamera();
+    zoomed.pan = 0.55f;
+    zoomed.tilt += 0.10f;
+    zoomed.focalPx = 2640.0f;
 
     const cv::Mat img = render(zoomed, pitch);
     const PitchLineDetector detector;

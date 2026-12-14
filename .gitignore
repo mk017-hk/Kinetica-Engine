@@ -59,3 +59,6 @@ milestone2_evidence/
 # Extracted match segments (video, never committed)
 segments/
 survey*.csv
+
+# Local camera comparisons include frames from the source broadcast
+milestone4_evidence/

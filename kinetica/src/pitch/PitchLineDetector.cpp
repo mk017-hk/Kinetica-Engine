@@ -14,12 +14,16 @@ constexpr const char* TAG = "PitchLineDetector";
 constexpr float kPi = 3.14159265358979323846f;
 
 /// Shift an image by (dx, dy), filling the exposed edge by replication. Used to
-/// compare each pixel with its neighbours a fixed distance away.
+/// compare each pixel with its neighbours a fixed distance away:
+/// out(x, y) = src(x - dx, y - dy), clamped to the image.
 cv::Mat shifted(const cv::Mat& src, int dx, int dy) {
-    cv::Mat out;
-    const cv::Matx23d m(1, 0, static_cast<double>(dx), 0, 1, static_cast<double>(dy));
-    cv::warpAffine(src, out, m, src.size(), cv::INTER_NEAREST, cv::BORDER_REPLICATE);
-    return out;
+    // Pad by replication, then view the window that lines up. This gives the
+    // same pixels as a nearest-neighbour warp, for the cost of one copy.
+    const int left = std::max(dx, 0), top = std::max(dy, 0);
+    cv::Mat padded;
+    cv::copyMakeBorder(src, padded, top, std::max(-dy, 0), left, std::max(-dx, 0),
+                       cv::BORDER_REPLICATE);
+    return padded(cv::Rect(left - dx, top - dy, src.cols, src.rows));
 }
 
 /// Angle of a segment, folded into [0, pi).
@@ -109,16 +113,15 @@ struct PitchLineDetector::Impl {
         return mask;
     }
 
-    cv::Mat grassMask(const cv::Mat& bgr) const {
-        cv::Mat mask = rawGrassMask(bgr);
-
+    cv::Mat grassMask(const cv::Mat& rawGrass) const {
         // Players, the ball, shadows and the markings themselves punch holes in
         // the green. Close them so the pitch reads as one region; the markings
         // are put back deliberately in the next stage.
         const int r = std::max(1, config.grassCloseRadius);
         const cv::Mat kernel =
             cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(2 * r + 1, 2 * r + 1));
-        cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, kernel);
+        cv::Mat mask;
+        cv::morphologyEx(rawGrass, mask, cv::MORPH_CLOSE, kernel);
         cv::morphologyEx(mask, mask, cv::MORPH_OPEN,
                          cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5)));
 
@@ -332,7 +335,7 @@ LineDetectionResult PitchLineDetector::detect(const cv::Mat& bgrFrame) const {
     }
 
     const cv::Mat rawGrass = impl_->rawGrassMask(work);
-    result.grassMask = impl_->grassMask(work);
+    result.grassMask = impl_->grassMask(rawGrass);
     const double total = static_cast<double>(work.rows) * work.cols;
     result.grassFraction = static_cast<float>(cv::countNonZero(result.grassMask) / total);
 

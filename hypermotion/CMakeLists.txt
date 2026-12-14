@@ -320,6 +320,7 @@ set(HM_STREAMING_SOURCES
 set(HM_PITCH_SOURCES
     src/pitch/PitchModel.cpp
     src/pitch/Homography.cpp
+    src/pitch/PitchLineDetector.cpp
 )
 
 set(HM_PIPELINE_SOURCES
@@ -414,6 +415,9 @@ if(HM_BUILD_TOOLS)
     # Detection + 2D pose overlay on real video (Milestone 2 evidence tool)
     add_executable(kinetica_overlay tools/kinetica_overlay.cpp)
     target_link_libraries(kinetica_overlay PRIVATE hypermotion)
+
+    add_executable(kinetica_pitch tools/kinetica_pitch.cpp)
+    target_link_libraries(kinetica_pitch PRIVATE hypermotion)
 endif()
 
 # -------------------------------------------------------------------
@@ -448,7 +452,7 @@ install(DIRECTORY ${HM_INCLUDE_DIR}/HyperMotion DESTINATION include)
 
 if(HM_BUILD_TOOLS)
     install(TARGETS hm_extract hm_train hm_style hm_batch hm_config
-                    kinetica_analyse_match kinetica_overlay
+                    kinetica_analyse_match kinetica_overlay kinetica_pitch
         RUNTIME DESTINATION bin)
 endif()
 
@@ -488,6 +492,7 @@ if(HM_BUILD_TESTS)
         tests/test_integration.cpp
         tests/test_hardening.cpp
         tests/test_pitch.cpp
+        tests/test_pitch_lines.cpp
     )
     target_link_libraries(hm_tests PRIVATE hypermotion GTest::gtest_main)
     target_include_directories(hm_tests PRIVATE ${HM_INCLUDE_DIR})

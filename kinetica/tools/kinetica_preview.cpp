@@ -11,9 +11,11 @@
 #include <opencv2/videoio.hpp>
 #include <filesystem>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <fstream>
+#include <future>
 #include <map>
 #include <stdexcept>
 
@@ -66,6 +68,41 @@ std::string modelFile(const Args& args, const char* file) {
 }
 
 json box(const BBox& b) { return {b.x, b.y, b.x + b.width, b.y + b.height}; }
+
+/// Where each frame's time goes. Printed at the end of every run, so a slow
+/// stage is visible and a speed-up can be measured rather than assumed.
+struct StageTimes {
+    using Clock = std::chrono::steady_clock;
+    std::vector<std::pair<std::string, double>> totalsMs;   // in first-seen order
+
+    static double since(Clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+    void addMs(std::string_view stage, double ms) {
+        for (auto& [name, total] : totalsMs)
+            if (name == stage) {
+                total += ms;
+                return;
+            }
+        totalsMs.emplace_back(std::string(stage), ms);
+    }
+    void add(std::string_view stage, Clock::time_point start) { addMs(stage, since(start)); }
+
+    /// Each stage's own time, then the real time per frame. Stages that run
+    /// at the same time add up to more than the real time.
+    std::string summary(int frames, double wallMs) const {
+        if (frames <= 0) return {};
+        char text[80];
+        std::string out = "Time per frame:";
+        for (const auto& [name, total] : totalsMs) {
+            std::snprintf(text, sizeof text, " %s %.0f ms,", name.c_str(), total / frames);
+            out += text;
+        }
+        std::snprintf(text, sizeof text, " in all %.0f ms (%.2f frames/s; some stages overlap)",
+                      wallMs / frames, wallMs > 0 ? 1000.0 * frames / wallMs : 0.0);
+        return out + text;
+    }
+};
 
 /// A 32x18 grey thumbnail as hex, row by row. Tools that decode the video
 /// again compare a run of these with their own decode, so a seek that lands on
@@ -173,11 +210,13 @@ int run(const Args& args) {
     dc.swapRB = false;
     dc.letterbox = true;
     dc.confidenceThreshold = 0.35f;
-    dc.intraOpThreads = 1;
+    // 0 lets ONNX Runtime use one thread per CPU core. On the registered match
+    // this gives bit-identical measurements to a single thread, 2x faster.
+    dc.intraOpThreads = 0;
     pose::SinglePoseEstimatorConfig pc;
     pc.modelPath = modelFile(args, "movenet_thunder.onnx");
     pc.bboxPadding = 0.125f;
-    pc.intraOpThreads = 1;
+    pc.intraOpThreads = 0;
     pose::PlayerDetector detector(dc);
     pose::SinglePoseEstimator estimator(pc);
     if (!detector.initialize() || !estimator.initialize())
@@ -236,9 +275,23 @@ int run(const Args& args) {
     int frames = 0, solved = 0, populated = 0, poses = 0, cuts = 0, segment = 0;
     int focus = -1;
     cv::Mat frame;
-    while ((!range.count || frames < range.count) && input.read(frame)) {
+    StageTimes times, drawTimes;   // drawTimes is written only by the drawing task
+    const auto started = StageTimes::Clock::now();
+    const auto readFrame = [&] {
+        const auto t0 = StageTimes::Clock::now();
+        const bool ok = input.read(frame);
+        times.add("read", t0);
+        return ok;
+    };
+    const PitchModel& pitchModel = camera.pitch();
+    // The previous frame's drawing and encoding, which run in the background
+    // while the next frame is measured. One at a time, so frames stay in order.
+    std::future<void> drawing;
+    while ((!range.count || frames < range.count) && readFrame()) {
         const int index = range.start + frames;
+        auto t0 = StageTimes::Clock::now();
         const auto view = camera.update(frame);
+        times.add("camera", t0);
         const auto& fit = view.fit;
         cuts += view.cut;
         if (!view.continued) {
@@ -257,7 +310,9 @@ int run(const Args& args) {
         record["fingerprint"] = fingerprint(frame);
         // Every person box, calibrated or not: a stage that follows one player
         // needs the box on every frame, even where the camera is unknown.
+        t0 = StageTimes::Clock::now();
         const auto detections = detector.detect(frame);
+        times.add("people", t0);
         record["people_px"] = json::array();
         for (const auto& d : detections) {
             auto b = box(d.bbox);
@@ -292,7 +347,11 @@ int run(const Args& args) {
             }
             record["detections"] = detections.size();
             record["candidates"] = candidates.size();
-            tracker.update(candidates, estimator.estimateBatch(frame, boxes));
+            t0 = StageTimes::Clock::now();
+            const auto estimated = estimator.estimateBatch(frame, boxes);
+            times.add("joints", t0);
+            t0 = StageTimes::Clock::now();
+            tracker.update(candidates, estimated);
             for (const auto& t : tracker.getConfirmedTracklets()) {
                 std::string why;
                 auto pose = lifter.lift(t.lastPose, t.lastDetection.bbox, frame.cols, frame.rows, p,
@@ -344,6 +403,7 @@ int run(const Args& args) {
                             [&](const auto& a, const auto& b) { return quality(a) < quality(b); })
                             ->id;
             }
+            times.add("place", t0);
             if (players.empty()) record["reason"] = "no reliable on-pitch poses";
         }
         const bool focused = std::any_of(players.begin(), players.end(),
@@ -438,16 +498,31 @@ int run(const Args& args) {
             record["motion"] = m;
         }
         log << record.dump() << '\n';
-        video.write(preview::render(frame, index, fps, view, camera.pitch(), players, focus,
-                                    hero ? &*hero : nullptr));
+        // Drawing and encoding need nothing from the next frame, so they run in
+        // the background while it is measured. The task gets its own copies.
+        if (drawing.valid()) drawing.get();
+        drawing = std::async(std::launch::async, [&video, &drawTimes, &pitchModel, fps, index,
+                                                  image = frame.clone(), view, players, focus,
+                                                  hero] {
+            auto start = StageTimes::Clock::now();
+            const cv::Mat canvas = preview::render(image, index, fps, view, pitchModel, players,
+                                                   focus, hero ? &*hero : nullptr);
+            drawTimes.add("draw", start);
+            start = StageTimes::Clock::now();
+            video.write(canvas);
+            drawTimes.add("encode", start);
+        });
         ++frames;
         populated += !players.empty();
         poses += static_cast<int>(players.size());
     }
+    if (drawing.valid()) drawing.get();
     log.close();
     video.release();
+    for (const auto& [name, total] : drawTimes.totalsMs) times.addMs(name, total);
     std::cout << frames << " frames, " << cuts << " cuts, " << solved << " calibrated, "
-              << populated << " with poses, " << poses << " total lifts\n";
+              << populated << " with poses, " << poses << " total lifts\n"
+              << times.summary(frames, StageTimes::since(started)) << '\n';
     if (motion) {
         const auto& slide = motion->placed.plantedSlideSpeeds;
         std::cout << "Body motion: cameras agree with the motion's to " << motion->rotationDiff

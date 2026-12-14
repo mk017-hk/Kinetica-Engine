@@ -78,6 +78,7 @@ public:
 
     bool initialize();
     bool isInitialized() const;
+    bool usingCuda() const;
 
     std::vector<Detection> detect(const cv::Mat& frame);
     std::vector<std::vector<Detection>> detectBatch(const std::vector<cv::Mat>& frames);

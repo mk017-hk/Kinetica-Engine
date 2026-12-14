@@ -15,6 +15,9 @@
 #include <iostream>
 #include <fstream>
 #include <map>
+#include <future>
+#include <thread>
+#include <chrono>
 #include <stdexcept>
 
 namespace {
@@ -23,8 +26,10 @@ using namespace hm::pitch;
 using json = nlohmann::json;
 
 struct Args {
-    std::filesystem::path input, output, models = "models", motion;
+    std::filesystem::path input, output, models = "models", motion, reuse;
     int start = 0, count = 0, focus = -1;
+    int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
+    bool render = true, requireCuda = false;
 };
 
 Args parse(int argc, char** argv) {
@@ -36,8 +41,14 @@ Args parse(int argc, char** argv) {
         std::string flag = argv[i];
         if (i + 1 == argc) throw std::invalid_argument("Missing value for " + flag);
         std::string value = argv[i + 1];
-        if (flag == "--models")
+        if (flag == "--device" && (value == "auto" || value == "cuda"))
+            args.requireCuda = value == "cuda";
+        else if (flag == "--video" && (value == "on" || value == "off"))
+            args.render = value == "on";
+        else if (flag == "--models")
             args.models = value;
+        else if (flag == "--reuse")
+            args.reuse = value;
         else if (flag == "--motion")
             args.motion = value;
         else {
@@ -45,7 +56,9 @@ Args parse(int argc, char** argv) {
             int number = std::stoi(value, &n);
             if (number < 0 || n != value.size())
                 throw std::invalid_argument("Bad value for " + flag);
-            if (flag == "--start")
+            if (flag == "--workers" && number > 0 && number <= 32)
+                args.workers = number;
+            else if (flag == "--start")
                 args.start = number;
             else if (flag == "--frames" && number > 0)
                 args.count = number;
@@ -97,7 +110,11 @@ json describe(const preview::Player& player) {
         else
             joints.push_back({j.position.x, j.position.y, j.position.z, j.confidence});
     }
+    json pixels = json::array();
+    for (const auto& j : player.pixels)
+        pixels.push_back({j.position.x, j.position.y, j.confidence});
     return {{"id", player.id},
+            {"coco17_xy_score", pixels},
             {"x_m", p.groundMetres.x},
             {"y_m", p.groundMetres.y},
             {"speed_m_s", player.speed ? json(*player.speed) : json(nullptr)},
@@ -162,12 +179,69 @@ void compareCamera(Motion& m, const BodyMotionFrame& f, const CalibrationResult&
                                  " differs from the one the body motion was made with.");
 }
 
+// A replay consumes the measurements from the first pass, never a rendered
+// motion log. Check the decoder and the source clip before using any row.
+json replay(std::ifstream& input, const cv::Mat& frame, int index, double fps, double pts,
+            CameraFrame& view, std::vector<preview::Player>& players, int& focus) {
+    std::string line;
+    json r;
+    do {
+        if (!std::getline(input, line))
+            throw std::runtime_error("Measurements ended before frame " + std::to_string(index));
+        r = json::parse(line);
+    } while (r.at("frame").get<int>() < index);
+    if (r.at("frame") != index || r.contains("motion") ||
+        r.value("preview_schema", 0) != 1 || r.at("width") != frame.cols ||
+        r.at("height") != frame.rows || r.at("fps") != fps ||
+        r.at("pts_ms") != pts || r.at("fingerprint") != fingerprint(frame))
+        throw std::runtime_error("Incompatible first-pass measurements at frame " +
+                                 std::to_string(index));
+    view.cut = r.at("cut");
+    view.continued = r.at("continued");
+    auto& fit = view.fit;
+    fit.ok = r.at("calibrated");
+    if (fit.ok) {
+        const auto& c = r.at("camera");
+        const auto& xyz = c.at("xyz_m");
+        const auto& a = c.at("pan_tilt_roll_rad");
+        const auto& q = c.at("principal_px");
+        fit.pose = {xyz.at(0), xyz.at(1), xyz.at(2), a.at(0), a.at(1), a.at(2),
+                    c.at("focal_px"), q.at(0), q.at(1)};
+        fit.markingsExplained = r.at("markings_explained");
+        fit.pitchToImage = Homography(r.at("pitch_to_image").get<std::array<double, 9>>());
+        if (!fit.pose.isFinite() || !fit.pitchToImage.isValid())
+            throw std::runtime_error("Invalid saved camera");
+    }
+    for (const auto& v : r.at("players")) {
+        preview::Player player{};
+        player.id = v.at("id");
+        auto& body = player.body;
+        body.groundMetres = {v.at("x_m"), v.at("y_m")};
+        body.heightMetres = v.at("span_m");
+        body.fromFeet = v.at("from_feet");
+        if (!v.at("speed_m_s").is_null()) player.speed = v.at("speed_m_s").get<float>();
+        player.errorPx = v.at("max_reprojection_px");
+        for (int j = 0; j < COCO_KEYPOINTS; ++j) {
+            const auto& uv = v.at("coco17_xy_score").at(j);
+            player.pixels[j] = {{uv.at(0), uv.at(1)}, uv.at(2)};
+            const auto& pt = v.at("coco17_xyz_m_score").at(j);
+            if (!pt.is_null())
+                body.joints[j] = {{pt.at(0), pt.at(1), pt.at(2)}, pt.at(3)};
+        }
+        players.push_back(player);
+    }
+    focus = r.at("focus").is_null() ? -1 : r.at("focus").get<int>();
+    return r;
+}
+
 int run(const Args& args) {
 #ifndef HM_HAS_ONNXRUNTIME
     throw std::runtime_error("MoveNet requires an ONNX Runtime build. Set ONNXRUNTIME_ROOT.");
 #endif
+    const auto started = std::chrono::steady_clock::now();
+    cv::setNumThreads(args.workers);
     pose::PlayerDetectorConfig dc;
-    dc.modelPath = modelFile(args, "yolox_s_coco.onnx");
+    if (args.reuse.empty()) dc.modelPath = modelFile(args, "yolox_s_coco.onnx");
     dc.format = pose::DetectorFormat::YOLOX;
     dc.inputScale = 1;
     dc.swapRB = false;
@@ -175,14 +249,22 @@ int run(const Args& args) {
     dc.confidenceThreshold = 0.35f;
     dc.intraOpThreads = 1;
     pose::SinglePoseEstimatorConfig pc;
-    pc.modelPath = modelFile(args, "movenet_thunder.onnx");
+    if (args.reuse.empty()) pc.modelPath = modelFile(args, "movenet_thunder.onnx");
     pc.bboxPadding = 0.125f;
     pc.intraOpThreads = 1;
+    pc.parallelMoveNet = args.workers > 1;
     pose::PlayerDetector detector(dc);
     pose::SinglePoseEstimator estimator(pc);
-    if (!detector.initialize() || !estimator.initialize())
+    std::ifstream previous;
+    if (!args.reuse.empty()) {
+        previous.open(args.reuse);
+        if (!previous) throw std::runtime_error("Cannot open first-pass measurements");
+    } else if (!detector.initialize() || !estimator.initialize())
         throw std::runtime_error(
             "Could not initialise the registered models. Verify their checksums.");
+
+    if (args.requireCuda && (!detector.usingCuda() || !estimator.usingCuda()))
+        throw std::runtime_error("--device cuda requires CUDA ONNX Runtime for both models and is incompatible with --reuse");
 
     std::optional<Motion> motion;
     Args range = args;
@@ -217,9 +299,10 @@ int run(const Args& args) {
     auto mp4 = args.output / "preview.mp4", measurements = args.output / "frames.jsonl";
     if (std::filesystem::exists(mp4) || std::filesystem::exists(measurements))
         throw std::runtime_error("Output already exists. Choose a fresh directory.");
-    cv::VideoWriter video(mp4.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
-                          {preview::width, preview::height});
-    if (!video.isOpened()) throw std::runtime_error("No MP4 video writer available");
+    cv::VideoWriter video;
+    if (args.render && !video.open(mp4.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
+                          cv::Size(preview::width, preview::height)))
+        throw std::runtime_error("No MP4 video writer available");
     std::ofstream log;
     log.exceptions(std::ios::badbit | std::ios::failbit);
     log.open(measurements);
@@ -238,114 +321,128 @@ int run(const Args& args) {
     cv::Mat frame;
     while ((!range.count || frames < range.count) && input.read(frame)) {
         const int index = range.start + frames;
-        const auto view = camera.update(frame);
+        CameraFrame view;
         const auto& fit = view.fit;
-        cuts += view.cut;
-        if (!view.continued) {
-            history.clear();
-            tracker.reset();
-            focus = -1;
-            if (fit.ok) ++segment;
-        }
-
-        json record{{"frame", index},       {"time_s", index / fps},
-                    {"cut", view.cut},      {"continued", view.continued},
-                    {"calibrated", fit.ok}, {"players", json::array()}};
-        // The decoder's own timestamp for the frame it returned. Another tool
-        // that seeks to `frame` must land on this same timestamp.
-        record["pts_ms"] = input.get(cv::CAP_PROP_POS_MSEC);
-        record["fingerprint"] = fingerprint(frame);
-        // Every person box, calibrated or not: a stage that follows one player
-        // needs the box on every frame, even where the camera is unknown.
-        const auto detections = detector.detect(frame);
-        record["people_px"] = json::array();
-        for (const auto& d : detections) {
-            auto b = box(d.bbox);
-            b.push_back(d.confidence);
-            record["people_px"].push_back(b);
-        }
         std::vector<preview::Player> players;
-        if (!fit.ok) {
-            record["reason"] = fit.failureReason;
+        json record;
+        if (!args.reuse.empty()) {
+            record = replay(previous, frame, index, fps, input.get(cv::CAP_PROP_POS_MSEC),
+                            view, players, focus);
+            if (args.focus >= 0) focus = args.focus;
         } else {
-            ++solved;
-            record["segment"] = segment;
-            record["markings_explained"] = fit.markingsExplained;
-            record["marking_error_px"] = fit.markingErrorPx;
-            record["model_error_px"] = fit.meanErrorPx;
-            record["image_to_pitch"] = fit.imageToPitch.matrix();
-            const auto& p = fit.pose;
-            record["camera"] = {{"xyz_m", {p.x, p.y, p.z}},
-                                {"pan_tilt_roll_rad", {p.pan, p.tilt, p.roll}},
-                                {"focal_px", p.focalPx},
-                                {"principal_px", {p.principalX, p.principalY}}};
-            if (const auto R = worldToCameraRotation(p))
-                record["camera"]["world_to_camera"] = *R;
-            std::vector<Detection> candidates;
-            std::vector<BBox> boxes;
-            for (const auto& d : detections) {
-                const auto& b = d.bbox;
-                const auto foot = fit.imageToPitch.map({b.centerX(), b.y + b.height});
-                if (!foot || !camera.pitch().containsPoint(*foot, 2)) continue;
-                boxes.push_back(b);
-                candidates.push_back(d);
-            }
-            record["detections"] = detections.size();
-            record["candidates"] = candidates.size();
-            tracker.update(candidates, estimator.estimateBatch(frame, boxes));
-            for (const auto& t : tracker.getConfirmedTracklets()) {
-                std::string why;
-                auto pose = lifter.lift(t.lastPose, t.lastDetection.bbox, frame.cols, frame.rows, p,
-                                        fit.imageToPitch, &why);
-                if (!pose) {
-                    record["rejections"].push_back(why);
-                    continue;
-                }
-                const auto error =
-                    lifter.reprojectionErrorPx(*pose, t.lastPose, frame.cols, frame.rows, p);
-                // GroundLifter grounds the lowest confident joint. Reject
-                // crouches or bad poses where that joint is not an ankle.
-                const auto grounded = [&](int ankle) {
-                    const auto& j = pose->joints[ankle];
-                    return j.confidence >= 0.3f && std::abs(j.position.z) < 1e-4f;
-                };
-                if (!camera.pitch().containsPoint(pose->groundMetres) || !pose->fromFeet ||
-                    !(grounded(15) || grounded(16)) ||
-                    !error || *error > 6) {
-                    record["rejections"].push_back(
-                        "off pitch, unreliable feet or reprojection over 6 px");
-                    continue;
-                }
-                PlayerPosition sample;
-                sample.playerId = t.id;
-                sample.timeSeconds = index / fps;
-                sample.metres = pose->groundMetres;
-                std::optional<float> speed;
-                if (history.add(sample)) speed = history.speed(t.id);
-                players.push_back({t.id, *pose, t.lastPose, speed, *error});
-                record["players"].push_back(describe(players.back()));
-                record["players"].back()["box_px"] = box(t.lastDetection.bbox);
+            // The detector reads the same immutable frame as the camera. Join it
+            // before advancing the decoder. Tracking always runs in frame order.
+            auto detected = std::async(args.workers > 1 ? std::launch::async : std::launch::deferred,
+                                       [&] { return detector.detect(frame); });
+            view = camera.update(frame);
+            if (!view.continued) {
+                history.clear();
+                tracker.reset();
+                focus = -1;
+                if (fit.ok) ++segment;
             }
 
-            // Keep the same subject while measured. No extrapolation through gaps.
-            if (args.focus >= 0)
-                focus = args.focus;
-            else if (!players.empty() &&
-                     std::none_of(players.begin(), players.end(),
-                                  [focus](const auto& x) { return x.id == focus; })) {
-                auto quality = [](const auto& x) {
-                    float sum = 0;
-                    for (const auto& j : x.body.joints)
-                        sum += j.confidence;
-                    return sum / x.body.rangeMetres;
-                };
-                focus = std::max_element(
-                            players.begin(), players.end(),
-                            [&](const auto& a, const auto& b) { return quality(a) < quality(b); })
-                            ->id;
+            record = {{"preview_schema", 1}, {"fps", fps}, {"width", frame.cols}, {"height", frame.rows},
+                      {"frame", index},       {"time_s", index / fps},
+                        {"cut", view.cut},      {"continued", view.continued},
+                        {"calibrated", fit.ok}, {"players", json::array()}};
+            // The decoder's own timestamp for the frame it returned. Another tool
+            // that seeks to `frame` must land on this same timestamp.
+            record["pts_ms"] = input.get(cv::CAP_PROP_POS_MSEC);
+            record["fingerprint"] = fingerprint(frame);
+            // Every person box, calibrated or not: a stage that follows one player
+            // needs the box on every frame, even where the camera is unknown.
+            const auto detections = detected.get();
+            record["people_px"] = json::array();
+            for (const auto& d : detections) {
+                auto b = box(d.bbox);
+                b.push_back(d.confidence);
+                record["people_px"].push_back(b);
             }
-            if (players.empty()) record["reason"] = "no reliable on-pitch poses";
+            if (!fit.ok) {
+                record["reason"] = fit.failureReason;
+            } else {
+                record["pitch_to_image"] = fit.pitchToImage.matrix();
+                record["segment"] = segment;
+                record["markings_explained"] = fit.markingsExplained;
+                record["marking_error_px"] = fit.markingErrorPx;
+                record["model_error_px"] = fit.meanErrorPx;
+                record["image_to_pitch"] = fit.imageToPitch.matrix();
+                const auto& p = fit.pose;
+                record["camera"] = {{"xyz_m", {p.x, p.y, p.z}},
+                                    {"pan_tilt_roll_rad", {p.pan, p.tilt, p.roll}},
+                                    {"focal_px", p.focalPx},
+                                    {"principal_px", {p.principalX, p.principalY}}};
+                if (const auto R = worldToCameraRotation(p))
+                    record["camera"]["world_to_camera"] = *R;
+                std::vector<Detection> candidates;
+                std::vector<BBox> boxes;
+                for (const auto& d : detections) {
+                    const auto& b = d.bbox;
+                    const auto foot = fit.imageToPitch.map({b.centerX(), b.y + b.height});
+                    if (!foot || !camera.pitch().containsPoint(*foot, 2)) continue;
+                    boxes.push_back(b);
+                    candidates.push_back(d);
+                }
+                record["detections"] = detections.size();
+                record["candidates"] = candidates.size();
+                tracker.update(candidates, estimator.estimateBatch(frame, boxes));
+                for (const auto& t : tracker.getConfirmedTracklets()) {
+                    std::string why;
+                    auto pose = lifter.lift(t.lastPose, t.lastDetection.bbox, frame.cols, frame.rows, p,
+                                            fit.imageToPitch, &why);
+                    if (!pose) {
+                        record["rejections"].push_back(why);
+                        continue;
+                    }
+                    const auto error =
+                        lifter.reprojectionErrorPx(*pose, t.lastPose, frame.cols, frame.rows, p);
+                    // GroundLifter grounds the lowest confident joint. Reject
+                    // crouches or bad poses where that joint is not an ankle.
+                    const auto grounded = [&](int ankle) {
+                        const auto& j = pose->joints[ankle];
+                        return j.confidence >= 0.3f && std::abs(j.position.z) < 1e-4f;
+                    };
+                    if (!camera.pitch().containsPoint(pose->groundMetres) || !pose->fromFeet ||
+                        !(grounded(15) || grounded(16)) ||
+                        !error || *error > 6) {
+                        record["rejections"].push_back(
+                            "off pitch, unreliable feet or reprojection over 6 px");
+                        continue;
+                    }
+                    PlayerPosition sample;
+                    sample.playerId = t.id;
+                    sample.timeSeconds = index / fps;
+                    sample.metres = pose->groundMetres;
+                    std::optional<float> speed;
+                    if (history.add(sample)) speed = history.speed(t.id);
+                    players.push_back({t.id, *pose, t.lastPose, speed, *error});
+                    record["players"].push_back(describe(players.back()));
+                    record["players"].back()["box_px"] = box(t.lastDetection.bbox);
+                }
+
+                // Keep the same subject while measured. No extrapolation through gaps.
+                if (args.focus >= 0)
+                    focus = args.focus;
+                else if (!players.empty() &&
+                         std::none_of(players.begin(), players.end(),
+                                      [focus](const auto& x) { return x.id == focus; })) {
+                    auto quality = [](const auto& x) {
+                        float sum = 0;
+                        for (const auto& j : x.body.joints)
+                            sum += j.confidence;
+                        return sum / x.body.rangeMetres;
+                    };
+                    focus = std::max_element(
+                                players.begin(), players.end(),
+                                [&](const auto& a, const auto& b) { return quality(a) < quality(b); })
+                                ->id;
+                }
+                if (players.empty()) record["reason"] = "no reliable on-pitch poses";
+            }
         }
+        cuts += view.cut;
+        solved += fit.ok;
         const bool focused = std::any_of(players.begin(), players.end(),
                                          [focus](const auto& x) { return x.id == focus; });
         record["focus"] = focused ? json(focus) : json(nullptr);
@@ -438,7 +535,7 @@ int run(const Args& args) {
             record["motion"] = m;
         }
         log << record.dump() << '\n';
-        video.write(preview::render(frame, index, fps, view, camera.pitch(), players, focus,
+        if (args.render) video.write(preview::render(frame, index, fps, view, camera.pitch(), players, focus,
                                     hero ? &*hero : nullptr));
         ++frames;
         populated += !players.empty();
@@ -459,6 +556,10 @@ int run(const Args& args) {
                   << "  planted-foot slide: median " << quantile(slide, 0.5) << " m/s, p95 "
                   << quantile(slide, 0.95) << " m/s over " << slide.size() << " samples\n";
     }
+    const double elapsed = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    std::cout << "Preview took " << elapsed << " s (" << frames / elapsed
+              << " frames/s, workers=" << args.workers << ")\n";
     if (!frames || (range.count && frames < range.count))
         throw std::runtime_error("Input ended before the requested frames were decoded");
     if (!poses) throw std::runtime_error("No accepted lifts. See frames.jsonl for refusals.");
@@ -469,7 +570,7 @@ int run(const Args& args) {
 int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n";
+                     "[--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n";
         return argc == 1 ? 2 : 0;
     }
     return run(parse(argc, argv));

@@ -431,6 +431,14 @@ bool SinglePoseEstimator::initialize() {
     }
 }
 
+bool SinglePoseEstimator::usingCuda() const {
+#ifdef HM_HAS_ONNXRUNTIME
+    return impl_->useOrt && impl_->onnx.activeProvider() == "CUDA";
+#else
+    return false;
+#endif
+}
+
 bool SinglePoseEstimator::isInitialized() const {
     return impl_->initialized;
 }
@@ -532,6 +540,19 @@ std::vector<std::array<Keypoint2D, COCO_KEYPOINTS>> SinglePoseEstimator::estimat
     const cv::Mat& frame, const std::vector<BBox>& bboxes) {
 
     std::vector<std::array<Keypoint2D, COCO_KEYPOINTS>> results;
+#ifdef HM_HAS_ONNXRUNTIME
+    // MoveNet has no shared input/output buffers. Only the CPU ORT session
+    // supports this path. Keep mutable DNN and device backends serial.
+    if (impl_->config.parallelMoveNet && impl_->moveNet && impl_->onnx.activeProvider() == "CPU" &&
+        bboxes.size() > 1) {
+        results.resize(bboxes.size());
+        cv::parallel_for_(cv::Range(0, static_cast<int>(bboxes.size())), [&](const cv::Range& range) {
+            for (int i = range.start; i < range.end; ++i)
+                results[i] = estimate(frame, bboxes[i]);
+        });
+        return results;
+    }
+#endif
     results.reserve(bboxes.size());
     for (const auto& bbox : bboxes) {
         results.push_back(estimate(frame, bbox));

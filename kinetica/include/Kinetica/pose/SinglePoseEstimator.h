@@ -38,6 +38,8 @@ struct SinglePoseEstimatorConfig {
     /// ONNX Runtime intra-op threads. 0 lets ORT decide, -1 uses half the
     /// hardware concurrency, a positive value pins it exactly.
     int intraOpThreads = -1;
+    /// Concurrent CPU session calls, one per player, with ordered outputs.
+    bool parallelMoveNet = false;
 };
 
 class SinglePoseEstimator {
@@ -52,6 +54,7 @@ public:
 
     bool initialize();
     bool isInitialized() const;
+    bool usingCuda() const;
 
     std::array<Keypoint2D, COCO_KEYPOINTS> estimate(const cv::Mat& frame, const BBox& bbox);
 

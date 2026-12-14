@@ -71,21 +71,22 @@ bool OnnxInference::load(const std::string& modelPath, bool useGPU) {
         if (useGPU) {
             try {
                 auto options = impl_->sessionOpts.Clone();
-#ifdef HM_USE_CUDA
-                OrtCUDAProviderOptions cudaOpts{};
-                cudaOpts.device_id = 0;
-                options.AppendExecutionProvider_CUDA(cudaOpts);
-                impl_->session = open(options);
-                impl_->provider = "CUDA";
-#else
+                // ORT GPU builds expose their providers at runtime. Using the
+                // provider API does not require a CUDA compiler on this host.
                 const auto providers = Ort::GetAvailableProviders();
-                if (std::find(providers.begin(), providers.end(), "CoreMLExecutionProvider")
+                if (std::find(providers.begin(), providers.end(), "CUDAExecutionProvider")
                     != providers.end()) {
+                    OrtCUDAProviderOptions cudaOpts{};
+                    cudaOpts.device_id = 0;
+                    options.AppendExecutionProvider_CUDA(cudaOpts);
+                    impl_->session = open(options);
+                    impl_->provider = "CUDA";
+                } else if (std::find(providers.begin(), providers.end(), "CoreMLExecutionProvider")
+                           != providers.end()) {
                     options.AppendExecutionProvider("CoreML");
                     impl_->session = open(options);
                     impl_->provider = "CoreML";
                 }
-#endif
             } catch (const Ort::Exception& e) {
                 HM_LOG_WARN("OnnxInference", "Acceleration unavailable for " + modelPath +
                     ", trying the same model on CPU: " + std::string(e.what()));

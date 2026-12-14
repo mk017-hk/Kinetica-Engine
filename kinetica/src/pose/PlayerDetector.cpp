@@ -486,6 +486,14 @@ bool PlayerDetector::initialize() {
     }
 }
 
+bool PlayerDetector::usingCuda() const {
+#ifdef HM_HAS_ONNXRUNTIME
+    return impl_->useOrt && impl_->onnx.activeProvider() == "CUDA";
+#else
+    return false;
+#endif
+}
+
 bool PlayerDetector::isInitialized() const {
     return impl_->initialized;
 }

@@ -1,8 +1,7 @@
-# Handoff: GEM-X 3D pose trial
+# Handoff: GEM-X 3D body in Kinetica
 
-For Codex, continuing from Claude. Written while the first GEM-X run was still
-going. Read `CLAUDE_HANDOFF.md` and the mandate first. Every rule still
-applies:
+For whoever continues this (Codex or Claude). Read `CLAUDE_HANDOFF.md` and
+the mandate first. Every rule still applies:
 
 - no fake progress;
 - only weights we could ship commercially;
@@ -10,183 +9,127 @@ applies:
 - stop and ask before anything that costs money or needs a login;
 - plain English for the owner.
 
+Milestone 4 is still awaiting the owner's approval. Do not start Milestone
+3, 5, 6 or Phase 3.
+
 ## What the owner asked for
 
-The current 3D bodies "don't move like actual players". The owner wants the
-animation of shirt **number 42** to match the video as closely as possible,
-with every joint located. Unreal Engine will handle playback later
-(Milestone 5). The owner chose the route of a single-camera 3D pose model,
-which is what Kinetica is meant to do, and said "Try gem-x".
+The owner wants the animation of shirt **number 42** to match the video as
+closely as possible, with every joint located and no foot sliding. Unreal
+Engine handles playback later (Milestone 5). The owner said "Try gem-x" and
+then "Integrate gem-x with what I have in Kinetica Engine".
 
-## Why GEM-X
+## What is in place
 
-The current GroundLifter puts each body on a flat plane facing the camera, so
-the depth of each limb is never measured. GEM-X (NVIDIA) estimates full 3D
-motion from a single video.
+GEM-X (NVIDIA) estimates a full 3D body (77 SOMA joints, toes included) from
+a single camera. It now runs as one stage of Kinetica's preview path:
 
-| Item | Value |
-| --- | --- |
-| Code | https://github.com/NVlabs/GEM-X, commit `4aef1452e5df171deff4f293c08e643eb450981e`, Apache-2.0 |
-| Weights | https://huggingface.co/nvidia/GEM-X, revision `b111f2dcf3ebcf57965fd53499cb645dfa5ba25c`, not gated, no login |
-| Body model | SOMA v0.3.3, https://huggingface.co/nvidia/SOMA-X, revision `d281db2d01553f7230c56e764cec00fe27ef23f7`, Apache-2.0 |
-| Output | 77 joints, including toes, so feet have a direction at last |
+| Step | Code | What it does |
+| --- | --- | --- |
+| 1 | `kinetica_preview` (C++) | Finds every person and fits the camera to the pitch markings. Each frame record now includes every person box (`people_px`), the decoder timestamp (`pts_ms`), a 32×18 thumbnail (`fingerprint`) and the camera rotation (`camera.world_to_camera`). |
+| 2 | `tools/kinetica_gemx.py` (Python) | Follows one player from a seed. Gives GEM-X our YOLOX-s boxes, our focal length, our camera rotations (`camera_motion` mode "provided") and the native 25 fps timing. Proves it decoded the preview's frames (timestamps must be identical; thumbnails must fit best at zero shift). Writes `motion.json` (`kinetica.body_motion/1`). |
+| 3 | `BodyMotion` + `BodyMotionLifter` (C++, `kinetica/src/pitch/`) | Reads and validates `motion.json`, then puts the body on the pitch. Only calibrated frames are placed. One body size is fitted for the clip from the planted feet (refused outside 1.45–2.15 m). The distance is corrected on each planted-foot frame and interpolated in between. |
+| 4 | `kinetica_preview --motion motion.json` | Draws the placed body in all four views. Checks that the cameras match the motion file exactly. Prints the placement shift and the planted-foot slide. |
 
-**Weights licence:** the model card says the NVIDIA Open Model License
-(commercial use allowed; revocable; needs a notice file; terminates if
-guardrails are bypassed or NVIDIA is sued). The `LICENSE` file inside the
-weights repo is Apache-2.0. Resolve which one governs before shipping, and ask
-the owner whether a lawyer should look.
+Tests:
 
-**GEM-X training data:** NVIDIA's own motion capture plus real footage that
-NVIDIA describes as licensed for commercial use. No dataset names are given.
+- `test_body_motion.cpp` has 15 tests. The full suite passes 393.
+- `tools/test_kinetica_gemx.py` has 10 tests and needs numpy only.
+- `tools/check_foot_slide.py` compares planted feet with the grass's optical
+  flow.
 
-**SOMA training data:** commercially licensed scans (SizeUSA, TripleGangers,
-Bones RigPlay), all bought by NVIDIA.
+Models:
 
-**Detector licence problem (handled):** GEM-X's documented person detector is
-YOLOX-X HumanArt. Human-Art is **non-commercial**, so the trial uses our
-already-approved `models/yolox_s_coco.onnx` instead. GEM-X decodes its raw
-`(1, N, 85)` output natively; the code is in `gem/common/detectors/yolox.py`.
+- `python3 tools/download_models.py --profile gemx` fetches 11 files with
+  SHA-256 pins.
+- [MODELS.md](MODELS.md) has the source, licence and training data for each.
+- GEM-X's own detector (HumanArt, non-commercial) is not used.
 
-Nothing from GEM-X has gone into `MODELS.md` or the pipeline yet. Do that only
-after the owner approves the trial result.
-
-## The clip
-
-- Source: the authorised match (see `FOOTAGE.md`; keep extracts private).
-- Frames 91513–91646 at 25 fps (5.4 s). Number 42 (Man City, sky blue)
-  receives the ball near the centre circle, dribbles and passes.
-- It is the same player as P4 (frames 91563–91574) and P6 (frames
-  91576–91596) in the Milestone 4 preview. The local ID reset in between;
-  the ground positions carry on without a break.
-- He stands about 105–118 px tall in 1080p.
-- `follow_crop.py` tracks him with YOLOX-s and cuts a smoothed 360 px square
-  that follows him, upscaled to 720 px, so he is the largest person in it.
-  GEM-X tracks the largest person. I checked a contact strip: it stays on
-  number 42 for all 134 frames.
+`tools/gemx_trial/` is the earlier crop-and-static-camera trial. It is
+superseded and kept only to reproduce the first review video.
 
 ## How to reproduce
 
-```bash
-python3 tools/download_models.py                 # YOLOX-s, checksum-pinned
-tools/gemx_trial/setup_and_run.sh /path/to/match.mp4 /outside/repo/gemx cpu
+See the README section "3D body with GEM-X". The registered match and its
+extracts stay private (see `FOOTAGE.md`). Commands used for the run below,
+with outputs outside the repository:
+
+```sh
+./build/bin/kinetica_preview match.mp4 $OUT/A --start 91513 --frames 134
+.venv-gemx/bin/python tools/kinetica_gemx.py match.mp4 $OUT/A/frames.jsonl $OUT/B/motion.json --seed 91563:4
+./build/bin/kinetica_preview match.mp4 $OUT/C --motion $OUT/B/motion.json
+.venv-gemx/bin/python tools/check_foot_slide.py match.mp4 $OUT/A/frames.jsonl $OUT/B/motion.json
 ```
 
-The script clones GEM-X at the pinned commit, makes a venv (torch 2.10 CPU,
-py-soma-x 0.3.3, onnxruntime), downloads about 7.2 GB of weights at pinned
-revisions, cuts the crop, runs
+## Result on number 42 (frames 91513–91619)
 
-```text
-gem-infer motion-video --postprocess --camera-mode static
-```
+The run was on Linux x86-64, CPU only, Python 3.13 and torch 2.10.
 
-and then runs `compare.py`. Use `cuda` instead of `cpu` on a machine with an
-NVIDIA GPU.
+- Step 1 took about 2 min for 134 frames. GEM-X took 10 min 34 s for 107
+  frames.
+- The followed range ends at the last calibrated frame (91619).
+- 57 of 107 frames are calibrated. The other 50 get an interpolated camera
+  as input only, and they are not placed.
+- GEM-X's 2D fit: median 2.5 px, p95 5.5 px in 1080p.
+- Body: 1.86 m. Each of the 22 planted-foot frames alone gives 1.81–1.90 m.
+  GEM-X's own body was 1.71 m tall at a matching smaller distance (×1.09).
+- Placement moves the joints by a median 0.7 px and a worst 2.1 px from
+  GEM-X's own picture.
+- Planted feet vs GroundLifter ankles:
+  - Across the pitch they agree within 0.1 m on 14 of 17 frames.
+  - Along the line of sight they differ by a median 0.5 m.
+  - About 0.3 m of that is GroundLifter putting the ankle on the grass.
+- The video looks right in every view, but two defects are measured.
 
-`compare.py` writes:
+## Measured defects and their causes
 
-- `joints_world.npy`: `[T,77,3]`, metres, Y up;
-- `joints_cam.npy`: camera frame of the crop;
-- `report.json`: reprojection error against GEM-X's own 2D observations,
-  bone-length stability, standing height, planted-toe speed (foot sliding)
-  and hips travel;
-- `review.mp4`: the crop with the 3D joints re-projected onto it, beside a
-  fixed side view and a top view.
+1. **Foot sliding: median 2.3 m/s, p95 3.8 m/s.**
+   - `check_foot_slide.py`: GEM-X's planted foot moves with the grass to a
+     median 1.4 px (worst 2.4 px).
+   - The calibrated camera disagrees with the grass by a median 2.1 px
+     (worst 4.4 px).
+   - The per-frame fit also moves the camera between 40.9 and 51.5 m behind
+     the halfway line within this one shot. The focal length moves with it:
+     focal and distance each change by about 25%, but focal ÷ distance to the
+     player stays between 66 and 74. That is the classic distance–zoom
+     ambiguity of a narrow view.
+   - A broadcast camera does not move during a shot.
+2. **Distance wobble without a planted foot.**
+   - GEM-X's hip distance jumps by up to about 1.2 m between frames at 45–50 m
+     while the camera barely changes (e.g. 91523→91524).
+   - The lifter interpolates its correction between planted-foot frames, so
+     that wobble passes through: hip speed median 7.5 m/s, worst 29.5 m/s.
+   - Real speed over each stretch is 2.5–3.6 m/s.
 
-## Result of the first run (the owner has the review video)
+## Next steps (each needs the owner's OK)
 
-- `--camera-mode background` (the default) **failed**: "Background camera
-  tracking was lost at the end of the segment". The background is mostly
-  plain grass. `setup_and_run.sh` now uses `--camera-mode static`.
-- The static run succeeded: 8 min 37 s on 4 CPU cores for 5.4 s of video
-  (161 frames at 30 fps).
-- **2D fit:** the re-projected joints sit on number 42 in every frame I
-  checked. Median 5.3 px, p95 11.0 px against GEM-X's own ViTPose
-  observations, in the 720 px crop (about 2.6 px in the original 1080p).
-- **Real 3D articulation:** bent knees, torso lean, arms out for balance,
-  depth visible from above. The old GroundLifter could not show this.
-- Bone lengths are fixed by the SOMA rig: 0.0003 mm change.
-- Standing height (head end to lowest toe, median over the clip) reads
-  1.67 m, which is probably short. Check whether this is posture or scale.
-- **Feet:** GEM-X's own Contact/IK diagnostics give a planted-foot speed of
-  0.47 m/s raw and 0.10 m/s after postprocessing (median; p95 0.35 m/s).
-  My cruder `compare.py` measure gives left 0.26 and right 0.87 m/s.
-  - My measure uses a 3 cm height threshold and world translation, which
-    the static-camera assumption corrupts. Trust GEM-X's numbers more.
-  - Sliding is **not** solved yet: re-measure after placing the feet with
-    our pitch calibration.
-- **World path is not trustworthy:** with a static camera, the panning
-  broadcast and the moving crop turn into fake player travel (a loop in
-  the top view). So `compare.py` now draws both 3D views centred on the
-  hips. The fix is to take position from our calibrated GroundLifter, or
-  to pass the broadcast camera's rotations with `--camera-mode provided`
-  (rotations `[T,3,3]` on the 30 Hz timeline). PitchCalibrator has pan,
-  tilt and roll per frame for calibrated frames; the crop offset must also
-  be folded into the intrinsics.
-- Outputs (scratch only, not in Git): `run/no42_motion.pt`,
-  `run/review/{joints_world.npy, joints_cam.npy, report.json, review.mp4}`.
-
-## What to judge
-
-1. **Do the re-projected joints sit on number 42 in every frame?** This is
-   the 2D sanity check.
-2. **Does the side view look like a footballer moving:** knees bending,
-   torso lean, a plant foot when he passes? Compare it with the GroundLifter
-   skeleton in `kinetica_preview --start 91563` for the same moment.
-3. **Feet:** planted-toe speed should be near zero. Sliding feet are what the
-   owner hates most.
-4. **Known weak points:**
-   - The camera pans and the crop moves. The default `background` camera
-     mode estimates rotation from the grass and lines. If it errors, try
-     `--camera-mode static`; world translation is then not trustworthy, but
-     the body pose still is.
-   - The player is small, about 110 px upscaled 2×.
-   - GEM-X's world translation is not tied to the pitch. Place the body on
-     the pitch with our calibrated GroundLifter position (feet on the grass,
-     pitch metres) and use GEM-X only for the articulation and the facing
-     direction.
-   - Speed: CPU-only is slow. The Mac mini needs CoreML or ONNX export,
-     which is not investigated yet. GEM-X lists ONNX/TensorRT for its older
-     demo only.
-
-## Next steps if the trial is good (each needs the owner's OK)
-
-1. Send the owner `review.mp4` and a plain-English summary with the numbers.
-2. Settle the weights licence question. Add GEM-X, SOMA and ViTPose
-   (`vitpose77-dinov3-huge-metrosim`, from the same NVIDIA repo) to
-   `MODELS.md` with source, licence and training data, and add them to
-   `tools/download_models.py` with SHA-256 pins. Known hashes:
-   - `motion_native77_e774_s292175.ckpt`:
-     `c7790f4587e518bcea40cb8281c9be2233d37f6caa668835462542760dcf82aa`
-   - `motion_stats_raw.npz`:
-     `b7719b634e0fc1f001005605d117d77448c8d4a110923149df58529c68112ed6`
-   - Hash the two 3.x GB files after download.
-3. Map SOMA-77 to Kinetica's 22 joints. Kinetica name ← SOMA index:
-
-   | Kinetica | SOMA |
-   | --- | --- |
-   | Hips | 0 |
-   | Spine | 1 |
-   | Spine1 | 2 |
-   | Spine2 | 3 (Chest) |
-   | Neck | 4 (Neck1) |
-   | Head | 6 |
-   | LeftShoulder, LeftArm, LeftForeArm, LeftHand | 11, 12, 13, 14 |
-   | RightShoulder, RightArm, RightForeArm, RightHand | 39, 40, 41, 42 |
-   | LeftUpLeg, LeftLeg, LeftFoot, LeftToeBase | 67, 68, 69, 70 |
-   | RightUpLeg, RightLeg, RightFoot, RightToeBase | 72, 73, 74, 75 |
-
-   The SOMA names are in `gem/motion/frontend/joint_sets.py`, and the
-   Kinetica joint list is in `CLAUDE.md`.
-4. Feed the 22-joint motion to the existing signal pipeline (foot contact,
-   smoothing) and then to Milestone 5's FBX export for the UE5 Mannequin.
-5. Milestones 3 (tracking) and 5 (Unreal export) still need the owner's
-   go-ahead. Milestone 4 is still awaiting the owner's approval.
+1. **Steady camera.**
+   - Fit one camera position per shot, then fit pan, tilt, roll and zoom per
+     frame with that position fixed.
+   - Refine frame to frame from the background's image motion, anchored to
+     the pitch markings.
+   - This should also fill most of the 50 uncalibrated frames.
+   - Re-run `check_foot_slide.py`. The camera column should fall to the foot
+     column.
+2. **Steady distance.**
+   - On frames without a planted foot, choose the hips' distance along their
+     pixel's ray from a smooth path through the planted-foot frames, instead
+     of GEM-X's per-frame guess.
+   - Report how far each joint moves in pixels, as now.
+3. Then lock planted feet in place, map to the UE5 Mannequin and export.
+   That is Milestone 5, which needs the go-ahead.
+4. **Licence (owner decision).**
+   - The GEM-X code's ATTRIBUTIONS.md carries Meta's SAM licence for
+     SAM 3D Body without saying what it covers.
+   - The weights card says the NVIDIA Open Model License and commercial use.
+     See MODELS.md. This is not legal advice.
+5. Run the Python stage on Apple Silicon and Windows. Look at GEM-X's ONNX
+   folder on Hugging Face for speed (not investigated).
 
 ## Other open items from earlier
 
 - Ultralytics code still sits in `kinetica/training/scripts/setup_models.py`
   and `ml/dataset_builder/pose_detector.py`. The mandate says delete it.
-- The GroundLifter preview: position jitter of 10–50 cm per frame;
-  heights read short (median 1.49 m); calibration fails on fast pans.
+- GroundLifter preview: position jitter of 10–50 cm per frame; heights read
+  short (median 1.49 m); calibration fails on fast pans.
 - Remind the owner to revoke Google Drive link sharing for the match file.

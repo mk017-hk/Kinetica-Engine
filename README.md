@@ -45,14 +45,19 @@ on-device testing. A GPU is optional.
 - Use a new output directory. Frame indices start at zero. Omit `--start`
   for the beginning or `--frames` to read to the end. Use a constant-rate
   source. The preview preserves its frame rate and contains no audio.
-- `preview.mp4` is the three-view render. The highlighted local track appears
+- `preview.mp4` is the four-view render. The highlighted local track appears
   in amber. Pass `--focus 3` to request a specific local ID. The default
   keeps a subject while measured and can change when that subject is lost.
 - `frames.jsonl` records each source frame, time, cut flag, calibration,
   mapping, camera, local IDs, ground positions, speeds and COCO-17 joints
   in metres with confidence. Joint entries below 0.30 and unavailable
   speeds are null. Use the segment and local ID together. A rejected
-  calibration has an empty player list and a reason.
+  calibration has an empty player list and a reason. Every frame also
+  records every person box the detector found (`people_px`), the decoder's
+  timestamp (`pts_ms`) and a small greyscale thumbnail (`fingerprint`), and
+  a calibrated frame records the camera's rotation (`camera.world_to_camera`).
+  The GEM-X stage below uses these to follow one player and to prove it
+  decoded the same frames.
 - The checker uses Python with OpenCV. It decodes the entire output, checks
   timing and continuity and checks that a reliable ankle is on the grass.
   A run with no reliable poses returns an error and retains the refusal log.
@@ -85,6 +90,47 @@ python3 tools/benchmark_pitch.py match.mp4 /path/to/original/kinetica_pitch ./bu
 
 Only use private output directories for footage and derived review images.
 Do not commit footage, weights or raw measurements.
+
+## 3D body with GEM-X (one player, work in progress)
+
+GroundLifter above flattens each body onto a plane facing the camera, so it
+cannot see a knee coming towards the lens. NVIDIA GEM-X can: it estimates a
+full 3D body (77 joints, toes included) from a single camera. Kinetica uses it
+for one followed player at a time, in three steps:
+
+1. `kinetica_preview` measures the camera and finds every person (above).
+2. `tools/kinetica_gemx.py` (Python) follows one player from a frame and ID
+   you choose, and gives GEM-X Kinetica's own boxes, focal length, camera
+   rotations and the real 25 fps timing. It writes `motion.json`: the body in
+   the camera's coordinates on every frame, plus GEM-X's planted-foot flags.
+3. `kinetica_preview --motion motion.json` puts that body on the pitch and
+   draws it in all four views. Only frames with a calibrated camera are
+   placed. One body size is chosen for the whole clip so that planted feet
+   rest on the grass; on each frame with a planted foot, the distance from
+   the camera is corrected the same way, and in between the correction is
+   interpolated.
+
+GEM-X needs its own Python environment and about 7 GB of weights. Read the
+licence note in [MODELS.md](MODELS.md) first: one question is still open.
+
+```sh
+python3 -m venv .venv-gemx
+.venv-gemx/bin/pip install -r tools/gemx_requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+python3 tools/download_models.py --profile gemx
+python3 tools/download_models.py --profile gemx --verify
+./build/bin/kinetica_preview match.mp4 out/frames --start 91513 --frames 134
+.venv-gemx/bin/python tools/kinetica_gemx.py match.mp4 out/frames/frames.jsonl out/motion.json --seed 91563:4
+./build/bin/kinetica_preview match.mp4 out/body --motion out/motion.json
+python3 -m unittest tools/test_kinetica_gemx.py
+```
+
+`--seed 91563:4` means "the player shown as P4 at frame 91563". Use
+`--seed-px FRAME:X,Y` to pick by pixel instead. The stage refuses, with a
+reason, when a model file is missing, when it cannot follow the player
+without guessing, when the camera is unknown for longer than
+`--max-camera-gap` frames, or when its decoder does not return exactly the
+frames the preview saw. The last command runs the stage's tests; they need
+only numpy. [STATUS.md](STATUS.md) has the first result and its limits.
 
 ## Architecture
 
@@ -235,7 +281,7 @@ kinetica/
 ├── CMakeLists.txt          # Build configuration
 ├── include/Kinetica/
 │   ├── core/               # Types, MathUtils, Logger, Config
-│   ├── pitch/              # Pitch geometry, calibration, shot cuts and GroundLifter
+│   ├── pitch/              # Pitch geometry, calibration, shot cuts, GroundLifter, GEM-X body placement
 │   ├── pose/               # PoseEstimator, PoseBatchProcessor, detection, tracking
 │   ├── tracking/           # MultiPlayerTracker, PlayerIDManager
 │   ├── skeleton/           # SkeletonMapper, RotationSolver, Retargeter

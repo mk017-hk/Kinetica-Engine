@@ -4,6 +4,10 @@ Updated 14 December 2026. Read HANDOFF.md in full before doing anything.
 That file is the original milestone brief. Its binding rules still apply.
 Read STATUS.md for current measurements and README.md for commands.
 
+**Since this handoff:** `claude/start-claude-md-i15Nu` carries this work
+plus the GEM-X 3D body stage, which the owner asked for. GEMX_HANDOFF.md
+has its state, measured defects and next steps.
+
 **Pause for owner review.** The owner authorised both Milestone 4 priorities.
 Do not start Milestone 3, 5, 6 or Phase 3. The two review clips and the
 calibration comparison are ready. The owner has yet to approve the result.

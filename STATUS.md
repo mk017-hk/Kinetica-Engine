@@ -72,6 +72,9 @@ cannot establish match-wide continuity or cut detection reliability.
 
 - Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
   Release suite passed 377 tests with both registered weights present.
+  With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 393,
+  including 15 for reading and placing GEM-X's body, and the Python stage
+  passes its 10 tests (`python3 -m unittest tools/test_kinetica_gemx.py`).
   Tests on Apple Silicon, CoreML and Windows remain outstanding.
 - The preview has four views: broadcast, 3D skeleton, 3D player and overhead
   (1920x1080). The 3D player is a shaded body of rounded segments drawn around
@@ -79,11 +82,43 @@ cannot establish match-wide continuity or cut detection reliability.
   Its thickness, head size and boots are display choices, not measurements;
   boots point straight down because COCO-17 has no toe point. A limb appears
   only where the skeleton view also draws it.
-- A trial of NVIDIA GEM-X (single-camera 3D body motion) on shirt number 42
-  ran on CPU: its joints match the player in the footage (median 5.3 px in
-  the 720 px crop) and show real 3D articulation, but foot sliding and world
-  position are not solved. See GEMX_HANDOFF.md. It is not part of the
-  pipeline; the owner has not yet reviewed it.
+- NVIDIA GEM-X (single-camera 3D body, 77 joints) is now wired into the
+  preview for one followed player; see the README section and
+  GEMX_HANDOFF.md. The owner has not reviewed it yet. First run: shirt
+  number 42, frames 91513–91619 (107 frames, 4.3 s), Linux x86-64 CPU.
+  - The GEM-X stage took 10 min 34 s. It decoded exactly the frames the
+    preview saw: all 107 decoder timestamps are identical, and the
+    thumbnails match best with no frame shift.
+  - GEM-X's 3D joints, projected back into the video, sit on its own 2D
+    keypoints to a median 2.5 px (p95 5.5 px) in 1080p.
+  - 57 frames had a calibrated camera and were placed on the pitch. The
+    other 50 are left off the pitch; GEM-X still sees them, with a camera
+    interpolated from the neighbours.
+  - 22 placed frames have a planted foot. Each one on its own gives a
+    height between 1.81 and 1.90 m; the single body chosen is 1.86 m.
+    Placing moves the joints by at most 2.1 px (median 0.7 px) from GEM-X's
+    own picture, so the pose is not bent to fit.
+  - Where a foot is planted, GEM-X's foot and the older GroundLifter's
+    ankle agree across the pitch (within 0.1 m on 14 of 17 frames). Along
+    the camera's line of sight they differ by 0.3–0.8 m (median 0.5 m).
+    About 0.3 m of that is expected, because GroundLifter puts the ankle
+    itself on the grass, while a real ankle sits about 7 cm above it.
+  - **Not solved: foot sliding.** A planted foot slides at a median
+    2.3 m/s (p95 3.8 m/s, 15 samples); it should be near zero.
+    `tools/check_foot_slide.py` compares the motion with the grass in the
+    video. GEM-X's foot moves with the grass to a median 1.4 px, but the
+    camera fit disagrees with the grass by a median 2.1 px (worst 4.4 px).
+    At this distance 1 px is 1–4.5 cm on the grass. The fitted camera
+    position also jumps between 41 and 52 m behind the halfway line within
+    this one shot, trading distance for zoom. The camera fit is the larger
+    cause.
+  - **Not solved: distance wobble.** Without a planted foot, GEM-X's own
+    distance estimate wobbles by about ±1 m at 45–50 m, so the hips jump.
+    Their frame-to-frame speed has a median of 7.5 m/s (worst 29.5 m/s),
+    while the player jogs at 2.5–3.6 m/s overall. Between frames that both
+    have a planted foot it is a median 3.1 m/s.
+  - One licence question is open for the owner (see MODELS.md). The GEM-X
+    stage has not been run on a Mac or on Windows.
 - The preview uses YOLOX-s and MoveNet SinglePose Thunder. See
   [MODELS.md](MODELS.md) for Apache-2.0 sources, training data, limits and
   pinned hashes. No research-only body7 weights or Ultralytics are used.

@@ -117,5 +117,26 @@ class PreviewFile(unittest.TestCase):
             gx.load_frames(path)
 
 
+class Timing(unittest.TestCase):
+    def test_prints_each_named_step_and_sums_every_step(self):
+        lines = []
+        watch = gx.Stopwatch(lines.append)
+        with watch.step("keypoints", "GEM-X 1/4: 2D keypoints"):
+            pass
+        with watch.step("following"):   # timed, but prints nothing
+            pass
+        with watch.step("keypoints", "GEM-X 1/4: 2D keypoints"):
+            pass
+        self.assertEqual(lines[0], "GEM-X 1/4: 2D keypoints")
+        self.assertRegex(lines[1], r"^  took \d+\.\d s$")
+        self.assertEqual(len(lines), 4)
+        self.assertRegex(watch.summary(),
+                         r"^time: keypoints \d+\.\d s, following \d+\.\d s; in all \d+\.\d s$")
+
+    def test_writes_long_steps_in_minutes(self):
+        self.assertEqual(gx.duration(3.04), "3.0 s")
+        self.assertEqual(gx.duration(187.4), "3 min 07 s")
+
+
 if __name__ == "__main__":
     unittest.main()

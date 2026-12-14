@@ -44,7 +44,9 @@ import json
 import math
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,6 +60,41 @@ FOOT_JOINTS = ["LeftFoot", "LeftToeBase", "LeftToeEnd", "RightFoot", "RightToeBa
 
 class Refusal(RuntimeError):
     """A clear reason not to produce a result."""
+
+
+class Stopwatch:
+    """Times each step of a run, so every log shows where the time went.
+
+    A step is printed as it starts and again, with how long it took, when it
+    ends. `summary()` is one line for the whole run.
+    """
+
+    def __init__(self, log):
+        self.log = log
+        self.started = time.perf_counter()
+        self.seconds: dict[str, float] = {}
+
+    @contextmanager
+    def step(self, name: str, message: str | None = None):
+        if message:
+            self.log(message)
+        start = time.perf_counter()
+        yield
+        took = time.perf_counter() - start
+        self.seconds[name] = self.seconds.get(name, 0.0) + took
+        if message:
+            self.log(f"  took {duration(took)}")
+
+    def summary(self) -> str:
+        steps = ", ".join(f"{name} {duration(s)}" for name, s in self.seconds.items())
+        return f"time: {steps}; in all {duration(time.perf_counter() - self.started)}"
+
+
+def duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, seconds = divmod(round(seconds), 60)
+    return f"{minutes} min {seconds:02d} s"
 
 
 # ---------------------------------------------------------------------------
@@ -358,47 +395,48 @@ def gemx_paths(models: Path) -> tuple[Path, Path]:
     return config, soma
 
 
-def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log):
-    import torch
-    from dataclasses import asdict
-    from gem.common.detectors.tracks import smooth_boxes, square_crops
-    from gem.common.pose2d import load_native77_detector
-    from gem.inference.body_video import body_release, extract_body_features, load_body_video_config
-    from gem.inference.camera_motion import camera_motion
-    from gem.inference.motion import load_predictor, run_motion
-    from gem.motion.api import MotionConditionSpec
-    from gem.motion.frontend.joint_sets import get_observation_schema
-    from gem.pose.api import load_pose_checkpoint
+def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, watch: Stopwatch):
+    with watch.step("loading GEM-X"):
+        import torch
+        from dataclasses import asdict
+        from gem.common.detectors.tracks import smooth_boxes, square_crops
+        from gem.common.pose2d import load_native77_detector
+        from gem.inference.body_video import body_release, extract_body_features, load_body_video_config
+        from gem.inference.camera_motion import camera_motion
+        from gem.inference.motion import load_predictor, run_motion
+        from gem.motion.api import MotionConditionSpec
+        from gem.motion.frontend.joint_sets import get_observation_schema
+        from gem.pose.api import load_pose_checkpoint
 
-    config_path, _ = gemx_paths(models)
-    config = load_body_video_config(config_path)
-    expected = MotionConditionSpec(**config["motion"]["condition_spec"])
-    schema = get_observation_schema(expected.observation_joint_set)
-    release = body_release(config)
-    planned = MotionConditionSpec(f"{release.pose_release_id}:pose_tokens",
-                                  config["observations"]["release_id"], schema.name)
-    if planned != expected:
-        raise Refusal(f"GEM-X model files do not belong together: {planned} != {expected}")
-    # GEM-X's own crop rule, applied to Kinetica's boxes.
-    xys = square_crops(smooth_boxes(boxes_xyxy.astype(np.float32)), 1.2).astype(np.float32)
-    intrinsics = torch.from_numpy(K)
+        config_path, _ = gemx_paths(models)
+        config = load_body_video_config(config_path)
+        expected = MotionConditionSpec(**config["motion"]["condition_spec"])
+        schema = get_observation_schema(expected.observation_joint_set)
+        release = body_release(config)
+        planned = MotionConditionSpec(f"{release.pose_release_id}:pose_tokens",
+                                      config["observations"]["release_id"], schema.name)
+        if planned != expected:
+            raise Refusal(f"GEM-X model files do not belong together: {planned} != {expected}")
+        # GEM-X's own crop rule, applied to Kinetica's boxes.
+        xys = square_crops(smooth_boxes(boxes_xyxy.astype(np.float32)), 1.2).astype(np.float32)
+        intrinsics = torch.from_numpy(K)
 
-    log("GEM-X 1/4: 2D keypoints (ViTPose, 77 joints)")
-    observations = config["observations"]
-    detector = load_native77_detector(observations["checkpoint"], release_id=observations["release_id"],
-                                      device=device, batch_size=observations.get("batch_size", 4))
-    keypoints = detector.predict(clip, xys)
-    detector_release = detector.release_id
-    del detector
+    with watch.step("keypoints", "GEM-X 1/4: 2D keypoints (ViTPose, 77 joints)"):
+        observations = config["observations"]
+        detector = load_native77_detector(observations["checkpoint"], release_id=observations["release_id"],
+                                          device=device, batch_size=observations.get("batch_size", 4))
+        keypoints = detector.predict(clip, xys)
+        detector_release = detector.release_id
+        del detector
 
-    log("GEM-X 2/4: camera motion from Kinetica's calibration")
-    camera = camera_motion(clip, K, boxes_xyxy, mode="provided", rotations=R)
+    with watch.step("camera", "GEM-X 2/4: camera motion from Kinetica's calibration"):
+        camera = camera_motion(clip, K, boxes_xyxy, mode="provided", rotations=R)
 
-    log("GEM-X 3/4: body features")
-    pose = load_pose_checkpoint(config["pose"]["checkpoint"], release, device=device)
-    features, feature_version = extract_body_features(
-        clip, xys, intrinsics, pose, batch_size=config["pose"].get("batch_size", 4), device=device)
-    del pose
+    with watch.step("body features", "GEM-X 3/4: body features"):
+        pose = load_pose_checkpoint(config["pose"]["checkpoint"], release, device=device)
+        features, feature_version = extract_body_features(
+            clip, xys, intrinsics, pose, batch_size=config["pose"].get("batch_size", 4), device=device)
+        del pose
     actual = MotionConditionSpec(feature_version, detector_release, schema.name)
     if actual != expected:
         raise Refusal(f"GEM-X model files do not belong together: {actual} != {expected}")
@@ -415,10 +453,10 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log):
         "frame_times": (torch.arange(count, dtype=torch.float64) / fps).unsqueeze(0),
         "sampling_fps": float(fps),
     }
-    log("GEM-X 4/4: temporal body motion")
-    predictor = load_predictor(config["motion"]["checkpoint"], config["motion"],
-                               stats_path=config["motion"].get("stats"), device=device)
-    result = run_motion(predictor, sequence, device=device)
+    with watch.step("motion", "GEM-X 4/4: temporal body motion"):
+        predictor = load_predictor(config["motion"]["checkpoint"], config["motion"],
+                                   stats_path=config["motion"].get("stats"), device=device)
+        result = run_motion(predictor, sequence, device=device)
     return result, keypoints.numpy(), xys
 
 
@@ -479,48 +517,51 @@ def main(argv=None) -> int:
     if args.output.exists():
         raise Refusal(f"{args.output} exists; choose a new file")
     gemx_paths(args.models)
-    rows = load_frames(args.frames_jsonl)
-    seed_frame, seed = seed_box(rows, args.seed or args.seed_px, pixel=args.seed is None)
-    track = follow(rows, seed_frame, seed)
-    followed = sorted(track.boxes)
-    log(f"followed frames {followed[0]}-{followed[-1]} ({len(followed)} frames, "
-        f"{sum(s == 'interpolated' for s in track.source.values())} bridged)")
+    watch = Stopwatch(log)
+    with watch.step("following"):
+        rows = load_frames(args.frames_jsonl)
+        seed_frame, seed = seed_box(rows, args.seed or args.seed_px, pixel=args.seed is None)
+        track = follow(rows, seed_frame, seed)
+        followed = sorted(track.boxes)
+        log(f"followed frames {followed[0]}-{followed[-1]} ({len(followed)} frames, "
+            f"{sum(s == 'interpolated' for s in track.source.values())} bridged)")
 
-    # Keep the followed span inside the requested range and between the first
-    # and last calibrated frames, so no camera is invented at either end.
-    keep = [f for f in followed if (args.first is None or f >= args.first) and
-            (args.last is None or f <= args.last)]
-    calibrated = [f for f in keep if rows[f]["calibrated"]]
-    if not calibrated:
-        raise Refusal("the followed player is never seen by a calibrated camera in this range")
-    frames = list(range(calibrated[0], calibrated[-1] + 1))
-    if len(frames) < 8:
-        raise Refusal(f"only {len(frames)} usable frames; GEM-X needs a longer clip")
-    K, R, C, known = cameras(rows, frames, args.max_camera_gap)
-    log(f"GEM-X range {frames[0]}-{frames[-1]}: {len(frames)} frames, {sum(known)} with a calibrated camera")
+        # Keep the followed span inside the requested range and between the first
+        # and last calibrated frames, so no camera is invented at either end.
+        keep = [f for f in followed if (args.first is None or f >= args.first) and
+                (args.last is None or f <= args.last)]
+        calibrated = [f for f in keep if rows[f]["calibrated"]]
+        if not calibrated:
+            raise Refusal("the followed player is never seen by a calibrated camera in this range")
+        frames = list(range(calibrated[0], calibrated[-1] + 1))
+        if len(frames) < 8:
+            raise Refusal(f"only {len(frames)} usable frames; GEM-X needs a longer clip")
+        K, R, C, known = cameras(rows, frames, args.max_camera_gap)
+        log(f"GEM-X range {frames[0]}-{frames[-1]}: {len(frames)} frames, {sum(known)} with a calibrated camera")
 
-    clip = ClipFrames(args.video, frames[0], len(frames))
-    alignment = check_frames(clip, rows, frames)
-    shifts = alignment["mean_difference_by_shift"]
-    log("decoded frames line up with the preview: mean difference "
-        + ", ".join(f"{s:+d}: {v:.3f}" for s, v in shifts.items()))
+    with watch.step("checking frames"):
+        clip = ClipFrames(args.video, frames[0], len(frames))
+        alignment = check_frames(clip, rows, frames)
+        shifts = alignment["mean_difference_by_shift"]
+        log("decoded frames line up with the preview: mean difference "
+            + ", ".join(f"{s:+d}: {v:.3f}" for s, v in shifts.items()))
     boxes = np.array([track.boxes[f] for f in frames], dtype=np.float32)
-    result, keypoints, xys = run_gemx(clip, boxes, K, R, clip.fps, args.models, args.device, log)
+    result, keypoints, xys = run_gemx(clip, boxes, K, R, clip.fps, args.models, args.device, watch)
 
-    log("Reconstructing joints (SOMA body model)")
-    from gem.motion.frontend.joint_sets import SOMA77_JOINT_NAMES
-    from gem.motion.postprocess.contact import SOMA_CONTACT_JOINT_IDS
-    import torch
-    names = list(SOMA77_JOINT_NAMES)
-    # The joint each contact output describes: "planted" means that joint is
-    # still, as GEM-X was trained to predict.
-    contact_joints = [names[i] for i in SOMA_CONTACT_JOINT_IDS]
-    if len(contact_joints) != len(CONTACT_NAMES):
-        raise Refusal("this GEM-X version reports a different set of contacts")
-    _, soma = gemx_paths(args.models)
-    joints, rest_joints, vertices = body_geometry(result, soma)
-    standing, above_sole = rest_measurements(rest_joints, vertices, names)
-    contacts = torch.sigmoid(result["static_conf_logits"][0]).numpy()
+    with watch.step("joints", "Reconstructing joints (SOMA body model)"):
+        from gem.motion.frontend.joint_sets import SOMA77_JOINT_NAMES
+        from gem.motion.postprocess.contact import SOMA_CONTACT_JOINT_IDS
+        import torch
+        names = list(SOMA77_JOINT_NAMES)
+        # The joint each contact output describes: "planted" means that joint is
+        # still, as GEM-X was trained to predict.
+        contact_joints = [names[i] for i in SOMA_CONTACT_JOINT_IDS]
+        if len(contact_joints) != len(CONTACT_NAMES):
+            raise Refusal("this GEM-X version reports a different set of contacts")
+        _, soma = gemx_paths(args.models)
+        joints, rest_joints, vertices = body_geometry(result, soma)
+        standing, above_sole = rest_measurements(rest_joints, vertices, names)
+        contacts = torch.sigmoid(result["static_conf_logits"][0]).numpy()
 
     # How well GEM-X's 3D joints land on its own 2D observations.
     projected = joints[..., :2] / joints[..., 2:3] * K[:, None, [0, 1], [0, 1]] + K[:, None, [0, 1], [2, 2]]
@@ -585,6 +626,7 @@ def main(argv=None) -> int:
     d = out["diagnostics"]
     log(f"wrote {args.output}: {len(frames)} frames, rest height {standing:.2f} m, "
         f"2D fit median {d['reprojection_px_median']:.1f} px (p95 {d['reprojection_px_p95']:.1f})")
+    log(watch.summary())
     return 0
 
 

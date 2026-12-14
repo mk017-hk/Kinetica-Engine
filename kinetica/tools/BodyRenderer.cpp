@@ -1,5 +1,6 @@
 #include "BodyRenderer.h"
 
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -193,7 +194,10 @@ void trace(cv::Mat& panel, const std::vector<Capsule>& parts, const BodyView& vi
 
     const double s = view.pixelsPerMetre;
     constexpr int ss = 2;   // 2x2 samples per pixel
-    for (int py = 0; py < panel.rows; ++py) {
+    // Every pixel is worked out on its own, so the rows are shared out across
+    // all CPU cores. The picture is the same as drawing them one by one.
+    cv::parallel_for_(cv::Range(0, panel.rows), [&](const cv::Range& rows) {
+    for (int py = rows.start; py < rows.end; ++py) {
         auto* row = panel.ptr<cv::Vec3b>(py);
         for (int px = 0; px < panel.cols; ++px) {
             V sum(0, 0, 0);
@@ -254,6 +258,7 @@ void trace(cv::Mat& panel, const std::vector<Capsule>& parts, const BodyView& vi
                                 cv::saturate_cast<uchar>(255 * sum[2]));
         }
     }
+    });
 }
 
 

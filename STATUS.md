@@ -68,13 +68,42 @@ not been validated. A short history estimates speeds, and samples can be
 missing after a gap, implausible move or reset. The two example clips
 cannot establish match-wide continuity or cut detection reliability.
 
+## Speed
+
+Measured 14 December 2026 on the 4-core Linux x86-64 CPU (no GPU) with the
+registered match. Nothing was traded for speed: every output below is
+byte-identical to the code before the speed-up.
+
+| Run | Before | Now |
+|---|---:|---:|
+| Preview, 50 frames from 91513 (two runs each, back to back) | 48.3 s, 48.5 s | 19.1 s, 19.5 s |
+| Preview with `--motion`, frames 91513–91619 | not re-timed | 46.5 s |
+| GEM-X stage, number 42, 107 frames | — | 5 min 4 s |
+
+- The preview does the same work as before but spreads it over all four
+  cores: the person detector and pose model use every core, the pitch
+  camera search and the shaded body are split across cores, and each frame
+  is drawn and encoded while the next is measured. The line finder also
+  stopped repeating work. frames.jsonl and preview.mp4 are byte-identical.
+- Every preview run ends with a time line. Per frame now: reading 3 ms,
+  pitch camera 211–215 ms, people 95–96 ms, joints 49–52 ms, drawing
+  114–122 ms in the background, encoding 13 ms; 370–378 ms in all. The
+  pitch camera is now the largest stage.
+- GEM-X prints the time of each step: 2D keypoints 3 min 7 s, body features
+  1 min 48 s, everything else 11 s. The two networks already keep 3.7–3.8
+  of the 4 cores busy, so a CPU cannot make GEM-X much faster without
+  changing its numbers. A GPU should (`--device cuda`), but no GPU run has
+  been tried. The earlier 10 min 34 s was measured while C++ builds shared
+  the same four cores; motion.json is byte-identical between the two runs.
+- Speeds on Apple Silicon and Windows have not been measured.
+
 ## Build and outstanding work
 
 - Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
   Release suite passed 377 tests with both registered weights present.
   With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 393,
   including 15 for reading and placing GEM-X's body, and the Python stage
-  passes its 10 tests (`python3 -m unittest tools/test_kinetica_gemx.py`).
+  passes its 12 tests (`python3 -m unittest tools/test_kinetica_gemx.py`).
   Tests on Apple Silicon, CoreML and Windows remain outstanding.
 - The preview has four views: broadcast, 3D skeleton, 3D player and overhead
   (1920x1080). The 3D player is a shaded body of rounded segments drawn around
@@ -86,9 +115,9 @@ cannot establish match-wide continuity or cut detection reliability.
   preview for one followed player; see the README section and
   GEMX_HANDOFF.md. The owner has not reviewed it yet. First run: shirt
   number 42, frames 91513–91619 (107 frames, 4.3 s), Linux x86-64 CPU.
-  - The GEM-X stage took 10 min 34 s. It decoded exactly the frames the
-    preview saw: all 107 decoder timestamps are identical, and the
-    thumbnails match best with no frame shift.
+  - The GEM-X stage takes 5 min 4 s on its own (see Speed below). It
+    decoded exactly the frames the preview saw: all 107 decoder timestamps
+    are identical, and the thumbnails match best with no frame shift.
   - GEM-X's 3D joints, projected back into the video, sit on its own 2D
     keypoints to a median 2.5 px (p95 5.5 px) in 1080p.
   - 57 frames had a calibrated camera and were placed on the pitch. The

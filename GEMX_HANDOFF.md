@@ -34,7 +34,7 @@ a single camera. It now runs as one stage of Kinetica's preview path:
 Tests:
 
 - `test_body_motion.cpp` has 15 tests. The full suite passes 393.
-- `tools/test_kinetica_gemx.py` has 10 tests and needs numpy only.
+- `tools/test_kinetica_gemx.py` has 12 tests and needs numpy only.
 - `tools/check_foot_slide.py` compares planted feet with the grass's optical
   flow.
 
@@ -65,8 +65,10 @@ with outputs outside the repository:
 
 The run was on Linux x86-64, CPU only, Python 3.13 and torch 2.10.
 
-- Step 1 took about 2 min for 134 frames. GEM-X took 10 min 34 s for 107
-  frames.
+- Step 1 took about 2 min for 134 frames with the older single-threaded
+  preview. GEM-X takes 5 min 4 s for 107 frames on its own; the first
+  run's 10 min 34 s shared the CPU with C++ builds. STATUS.md, "Speed",
+  has the current timings.
 - The followed range ends at the last calibrated frame (91619).
 - 57 of 107 frames are calibrated. The other 50 get an interpolated camera
   as input only, and they are not placed.

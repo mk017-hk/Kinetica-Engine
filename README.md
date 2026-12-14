@@ -80,6 +80,9 @@ on-device testing. A GPU is optional.
 - The checker uses Python with OpenCV. It decodes the entire output, checks
   timing and continuity and checks that a reliable ankle is on the grass.
   A run with no reliable poses returns an error and retains the refusal log.
+- The preview uses every CPU core and ends by printing where each frame's
+  time went. On a 4-core Linux x86-64 CPU, 50 frames take about 19 s;
+  [STATUS.md](STATUS.md) has the breakdown.
 
 ## Camera and pose measurements
 
@@ -131,6 +134,9 @@ for one followed player at a time, in three steps:
 
 GEM-X needs its own Python environment and about 7 GB of weights. Read the
 licence note in [MODELS.md](MODELS.md) first: one question is still open.
+On a 4-core CPU it takes about 5 minutes for 107 frames (4.3 s of video)
+and prints how long each step took. `--device cuda` runs it on an NVIDIA
+GPU; that has not been tried.
 
 ```sh
 python3 -m venv .venv-gemx

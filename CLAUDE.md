@@ -1,4 +1,6 @@
-# HyperMotion — AI Video-to-Animation Pipeline
+# Kinetica — AI Video-to-Animation Pipeline
+
+Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md) for the current branch, evidence and scope.
 
 ## Project Overview
 - **Purpose**: Convert broadcast sports footage into production-ready skeletal animation
@@ -20,7 +22,7 @@
 - CI pipeline (GitHub Actions)
 
 ### Phase 2: ML Integration
-- Train pose estimation models (YOLOv8 + HRNet) on sports data
+- Use the registered YOLOX and MoveNet models from MODELS.md
 - Train motion classifier (Temporal Conv Net) for 16 motion types
 - Train diffusion model for motion generation (offline batch processing)
 - ONNX export pipeline from Python to C++ inference
@@ -34,9 +36,9 @@
 
 ## Directory Structure
 ```
-hypermotion/
+kinetica/
 ├── CMakeLists.txt
-├── include/HyperMotion/
+├── include/Kinetica/
 │   ├── core/          # Types, MathUtils, Logger
 │   ├── pose/          # Module 1: Multi-Person Pose Estimation
 │   ├── skeleton/      # Module 2: Skeleton Mapping
@@ -62,7 +64,7 @@ hypermotion/
 - `hm::style::` — Module 6: Style Fingerprinting
 - `hm::xport::` — Module 7: Export Pipeline
 
-## Core Types (include/HyperMotion/core/Types.h)
+## Core Types (include/Kinetica/core/Types.h)
 
 ### Joint Enum — 22-joint skeleton
 ```

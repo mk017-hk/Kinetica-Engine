@@ -5,6 +5,17 @@ onnxruntime>=1.16.0
 numpy>=1.24.0
 scipy>=1.11.0
 opencv-python>=4.8.0
-ultralytics>=8.1.0
 faiss-cpu>=1.7.4
 tqdm>=4.65.0
+
+# DELIBERATELY NOT INCLUDED: ultralytics
+#
+# Ultralytics YOLO is AGPL-3.0 and cannot ship in a commercial game.
+# See MODELS.md for the licensing policy and permissive alternatives
+# (RTMDet / YOLOX for detection, RTMPose for 2D pose — all Apache-2.0).
+#
+# The following modules still import it and WILL FAIL until they are
+# rewritten against a permissive detector:
+#   ml/dataset_builder/pose_detector.py
+#   ml/gameplay_learning/pipeline.py
+#   kinetica/training/scripts/setup_models.py

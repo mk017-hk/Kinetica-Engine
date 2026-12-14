@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Decode the preview and check each frame's measurement contract."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+import statistics
+
+import cv2
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def check(directory):
+    cap = cv2.VideoCapture(str(directory / "preview.mp4"))
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    require(cap.isOpened() and fps > 0, "Missing or undecodable preview.mp4")
+    counts = dict(frames=0, calibrated=0, populated=0, lifts=0, speeds=0)
+    cuts, errors, offsets = [], [], []
+    previous = None
+    with (directory / "frames.jsonl").open(encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            frame = row["frame"]
+            ok, image = cap.read()
+            require(ok and image is not None, f"Missing decoded frame {frame}")
+            require(abs(row["time_s"] - frame / fps) < 0.5 / fps,
+                    f"Timestamp mismatch at {frame}")
+            if previous is not None:
+                require(frame == previous["frame"] + 1, f"Frame gap at {frame}")
+            if row["cut"]:
+                cuts.append(frame)
+            if row["continued"]:
+                require(previous and previous["calibrated"] and row["calibrated"]
+                        and not row["cut"] and previous["segment"] == row["segment"],
+                        f"Invalid continuation at {frame}")
+            players = row["players"]
+            if not row["calibrated"]:
+                require(not players and row.get("reason"), f"Invalid refusal at {frame}")
+            ids = {p["id"] for p in players}
+            require(len(ids) == len(players), f"Duplicate local IDs at {frame}")
+            require(row["focus"] is None or row["focus"] in ids, f"Missing focus at {frame}")
+            for p in players:
+                require(p["from_feet"] and 1.30 <= p["span_m"] <= 2.30,
+                        f"Invalid contact or span at {frame}")
+                require(abs(p["x_m"]) <= 52.5 and abs(p["y_m"]) <= 34,
+                        f"Position outside the pitch at {frame}")
+                joints = p["coco17_xyz_m_score"]
+                require(len(joints) == 17 and all(math.isfinite(v) for j in joints if j for v in j),
+                        f"Invalid COCO joints at {frame}")
+                ankles = [j[2] for j in joints[15:] if j]
+                require(ankles and abs(min(ankles)) < 1e-4, f"Ungrounded ankles at {frame}")
+                offsets.append(abs(min(ankles)))
+                error = p["max_reprojection_px"]
+                require(0 <= error <= 6, f"Reprojection outside the gate at {frame}")
+                errors.append(error)
+                if p["speed_m_s"] is not None:
+                    require(row["continued"] and 0 <= p["speed_m_s"] <= 13.001,
+                            f"Unusable speed at {frame}")
+                    counts["speeds"] += 1
+            counts["frames"] += 1
+            counts["calibrated"] += row["calibrated"]
+            counts["populated"] += bool(players)
+            counts["lifts"] += len(players)
+            previous = row
+    require(not cap.read()[0], "More decoded frames than measurements")
+    cap.release()
+    require(errors, "No lifted poses")
+    return dict(**counts, fps=fps, cuts=cuts, max_lower_ankle_offset_m=max(offsets),
+                median_worst_joint_error_px=statistics.median(errors),
+                worst_joint_error_px=max(errors))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    print(json.dumps(check(parser.parse_args().directory), indent=2))

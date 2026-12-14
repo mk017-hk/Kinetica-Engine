@@ -1,6 +1,48 @@
 # Build output
-hypermotion/build/
+kinetica/build/
 build/
+
+# Model weights — NEVER commit these. Use the download/export script instead
+# and record provenance in MODELS.md.
+models/
+*.onnx
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.engine
+*.plan
+*.mlmodel
+*.mlpackage
+*.tflite
+*.caffemodel
+*.weights
+*.ckpt
+
+# Video and footage — NEVER commit these (size + licensing)
+footage/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.m4v
+*.mpg
+*.mpeg
+*.wmv
+*.flv
+
+# Pipeline output
+output/
+*.bvh
+!kinetica/tests/**/*.bvh
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
 
 # IDE
 .vscode/
@@ -11,3 +53,13 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+
+# Milestone 2 evidence (local only, not committed)
+milestone2_evidence/
+
+# Extracted match segments (video, never committed)
+segments/
+survey*.csv
+
+# Local camera comparisons include frames from the source broadcast
+milestone4_evidence/

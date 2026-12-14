@@ -1,13 +1,164 @@
-# HyperMotion
+# Kinetica Engine
 
-**AI-powered video-to-animation pipeline for sports motion capture**
+Kinetica turns football broadcast video into 3D animation of each player. The
+goal is game-ready clips for the UE5 Mannequin with no foot sliding, jitter or
+popping. The engine is C++20, with one Python stage for the 3D body model. It
+runs on a CPU; a GPU is optional. Apple Silicon (with CoreML) and Windows are
+targets that still need on-device testing.
 
-HyperMotion converts broadcast football footage into production-ready skeletal animation data. It detects players, estimates 2D/3D poses, maps them to a 22-joint game skeleton, applies signal processing, classifies motion types, and exports industry-standard BVH and JSON animation files.
+What works today (Milestone 4, awaiting review):
+
+- **Four-view preview.** The measured skeletons drawn over the broadcast; a
+  selected pose from a second angle, as a skeleton and as a shaded body in
+  the player's kit colours; and every accepted position on an overhead
+  pitch. The shaded body is drawn around the measured joints; only the
+  joints are measured.
+- **Camera from the pitch markings.** The broadcast camera's position,
+  rotation and zoom are solved from the lines and the centre circle, so
+  positions come out in pitch metres.
+- **Full 3D body for one followed player.** NVIDIA GEM-X estimates 77 joints,
+  toes included, from the single camera. Kinetica sizes the body so planted
+  feet rest on the grass and places it on the calibrated pitch.
+
+Not solved yet: planted feet still slide, mostly because the camera fit
+wobbles from frame to frame. Following players through a whole match
+(Milestone 3) is unverified, and the Unreal export (Milestone 5) has not
+started.
+[STATUS.md](STATUS.md) records the measurements and limits. The separate
+full-match exporter still requires a depth model.
+
+## Build and run the preview
+
+Use a C++20 compiler, CMake 3.20+, OpenCV with video decoding and MP4 writing,
+Eigen 3.4+, nlohmann/json 3.11+ and the ONNX Runtime C++ distribution for your
+architecture. Its root should contain `include/onnxruntime_cxx_api.h` and
+`lib/`. This run used GCC 14, OpenCV 4.10 and ONNX Runtime 1.20.1 on Linux
+x86-64 CPU. CMake can fetch missing build dependencies. Check that it prints
+`ONNX Runtime found`. The preview refuses to run without it.
+
+Run these commands from the repository root. Replace the runtime path and
+supply a clip you have the right to use. The example range is specific to
+the owner's [registered match](FOOTAGE.md).
+
+```sh
+cmake -S kinetica -B build -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TESTS=ON -DHM_BUILD_TOOLS=ON -DONNXRUNTIME_ROOT=/path/to/onnxruntime
+cmake --build build --config Release --parallel 2
+python3 tools/download_models.py
+python3 tools/download_models.py --verify
+./build/bin/hm_tests
+./build/bin/kinetica_preview match.mp4 milestone4_evidence/play --start 96004 --frames 100
+python3 tools/check_preview.py milestone4_evidence/play
+```
+
+On Windows with Visual Studio use `build\bin\Release\kinetica_preview.exe`
+and the same directory for `hm_tests.exe`. Put the ONNX Runtime DLL on PATH
+or beside the executables. On Apple Silicon use native arm64 dependencies.
+The session tries CoreML when ONNX Runtime reports that provider, with CPU
+available for the same weights. Both target operating systems still need
+on-device testing. A GPU is optional.
+
+- The default download provides YOLOX-s at 640 px and MoveNet SinglePose
+  Thunder at 256 px. Use that profile for the preview. For another directory
+  pass `--output-dir DIR` to the downloader and `--models DIR` to the tool.
+  See [MODELS.md](MODELS.md) for training data, licences and SHA-256 digests.
+- Use a new output directory. Frame indices start at zero. Omit `--start`
+  for the beginning or `--frames` to read to the end. Use a constant-rate
+  source. The preview preserves its frame rate and contains no audio.
+- `preview.mp4` is the four-view render. The highlighted local track appears
+  in amber. Pass `--focus 3` to request a specific local ID. The default
+  keeps a subject while measured and can change when that subject is lost.
+- `frames.jsonl` records each source frame, time, cut flag, calibration,
+  mapping, camera, local IDs, ground positions, speeds and COCO-17 joints
+  in metres with confidence. Joint entries below 0.30 and unavailable
+  speeds are null. Use the segment and local ID together. A rejected
+  calibration has an empty player list and a reason. Every frame also
+  records every person box the detector found (`people_px`), the decoder's
+  timestamp (`pts_ms`) and a small greyscale thumbnail (`fingerprint`), and
+  a calibrated frame records the camera's rotation (`camera.world_to_camera`).
+  The GEM-X stage below uses these to follow one player and to prove it
+  decoded the same frames.
+- The checker uses Python with OpenCV. It decodes the entire output, checks
+  timing and continuity and checks that a reliable ankle is on the grass.
+  A run with no reliable poses returns an error and retains the refusal log.
+
+## Camera and pose measurements
+
+The pitch is 105 × 68 m, centred on the middle spot. X runs along its length,
+Y across its width and Z up. A fresh solve matches straight lines to the
+pitch or uses the halfway line and centre circle. Each following frame must
+pass the marking checks. A cut or lost fit resets camera, IDs and speeds.
+
+GroundLifter intersects each joint ray with a vertical plane facing the
+camera through the measured ground contact. That gives pitch position and
+height estimates. Movement toward the camera within the body is unknown.
+The joint span is the vertical distance between accepted joints. The lower
+ankle is grounded independently each frame. This does not establish a
+slip-free planted foot across frames. The pitch ends can be exchanged by
+a half turn. There is no team or persistent identity assignment.
+
+For the 1.2-second cut example, use `--start 3902 --frames 30`. To inspect the
+single-image solver without models, run `./build/bin/kinetica_pitch frame.png
+--calibrate --out milestone4_evidence/lines`. For the paired comparison, build
+the original `kinetica_pitch` at `a64371b` in a separate checkout. Supply the
+two binaries in that order to the benchmark. Sampling requires a recent
+Python OpenCV with FFmpeg and CAP_PROP_N_THREADS.
+
+```sh
+python3 tools/benchmark_pitch.py match.mp4 /path/to/original/kinetica_pitch ./build/bin/kinetica_pitch milestone4_evidence/paired
+```
+
+Only use private output directories for footage and derived review images.
+Do not commit footage, weights or raw measurements.
+
+## 3D body with GEM-X (one player, work in progress)
+
+GroundLifter above flattens each body onto a plane facing the camera, so it
+cannot see a knee coming towards the lens. NVIDIA GEM-X can: it estimates a
+full 3D body (77 joints, toes included) from a single camera. Kinetica uses it
+for one followed player at a time, in three steps:
+
+1. `kinetica_preview` measures the camera and finds every person (above).
+2. `tools/kinetica_gemx.py` (Python) follows one player from a frame and ID
+   you choose, and gives GEM-X Kinetica's own boxes, focal length, camera
+   rotations and the real 25 fps timing. It writes `motion.json`: the body in
+   the camera's coordinates on every frame, plus GEM-X's planted-foot flags.
+3. `kinetica_preview --motion motion.json` puts that body on the pitch and
+   draws it in all four views. Only frames with a calibrated camera are
+   placed. One body size is chosen for the whole clip so that planted feet
+   rest on the grass; on each frame with a planted foot, the distance from
+   the camera is corrected the same way, and in between the correction is
+   interpolated.
+
+GEM-X needs its own Python environment and about 7 GB of weights. Read the
+licence note in [MODELS.md](MODELS.md) first: one question is still open.
+
+```sh
+python3 -m venv .venv-gemx
+.venv-gemx/bin/pip install -r tools/gemx_requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+python3 tools/download_models.py --profile gemx
+python3 tools/download_models.py --profile gemx --verify
+./build/bin/kinetica_preview match.mp4 out/frames --start 91513 --frames 134
+.venv-gemx/bin/python tools/kinetica_gemx.py match.mp4 out/frames/frames.jsonl out/motion.json --seed 91563:4
+./build/bin/kinetica_preview match.mp4 out/body --motion out/motion.json
+python3 -m unittest tools/test_kinetica_gemx.py
+```
+
+`--seed 91563:4` means "the player shown as P4 at frame 91563". Use
+`--seed-px FRAME:X,Y` to pick by pixel instead. The stage refuses, with a
+reason, when a model file is missing, when it cannot follow the player
+without guessing, when the camera is unknown for longer than
+`--max-camera-gap` frames, or when its decoder does not return exactly the
+frames the preview saw. The last command runs the stage's tests; they need
+only numpy. [STATUS.md](STATUS.md) has the first result and its limits.
 
 ## Architecture
 
+The diagram below describes the intended full pipeline. The working
+preview ends at calibrated positions and poses. Downstream modules have
+separate tests and blockers listed in [STATUS.md](STATUS.md).
+
 ```
-Video Input ──► Player Detection (YOLOv8) ──► Pose Estimation (HRNet)
+Video Input ──► Player Detection (YOLOX) ───► Pose Estimation (MoveNet)
                                                       │
                                                Pose Tracking (Hungarian)
                                                       │
@@ -46,6 +197,7 @@ Video Input ──► Player Detection (YOLOv8) ──► Pose Estimation (HRNet
 |--------|-----------|-------------|
 | Core | `hm::` | Types, MathUtils (FK/IK, 6D rotations), Logger, Config I/O |
 | Pose Estimation | `hm::pose::` | Player detection, single-person pose, batch processor, depth lifting |
+| Pitch | `hm::pitch::` | Camera correspondences, shot cuts, metre-scale ground contacts and lifts |
 | Multi-Player Tracking | `hm::tracking::` | Persistent player IDs across frames, ReID-based re-identification |
 | Skeleton Mapping | `hm::skeleton::` | COCO→22-joint mapping, rotation solver, retargeting |
 | Signal Processing | `hm::signal::` | Outlier, Savitzky-Golay, Butterworth, quaternion smoothing, foot contact |
@@ -61,138 +213,15 @@ Video Input ──► Player Detection (YOLOv8) ──► Pose Estimation (HRNet
 | Export | `hm::xport::` | BVH, JSON, clip utilities (sub-clip, resample, mirror, concatenate) |
 | Streaming | `hm::streaming::` | Async pipeline: concurrent decode, inference, analysis threads |
 
-## Build
+## Other tools
 
-### Requirements
+- `kinetica_overlay` provides the original 2D-only view. Supply
+  `--detector models/yolox_s_coco.onnx --pose models/movenet_thunder.onnx`.
+- `hm_demo` is a synthetic pipeline test. It does not process footage.
+- `kinetica_analyse_match` needs a depth model that is unavailable.
+  Its export path has yet to be verified with real lifted players.
 
-- CMake 3.20+
-- C++20 compiler (GCC 11+, Clang 14+, MSVC 2022+)
-- OpenCV 4.2+ (auto-fetched if not found)
-- Eigen 3.4+ (auto-fetched if not found)
-- nlohmann/json 3.11+ (auto-fetched if not found)
-
-Optional:
-- LibTorch 2.1+ (for training modules)
-- ONNX Runtime 1.16+ (for ML inference)
-- CUDA 12.0+ / TensorRT 8.6+ (for GPU acceleration)
-
-### Linux
-
-```bash
-cd hypermotion
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TOOLS=ON -DHM_BUILD_TESTS=ON
-make -j$(nproc)
-```
-
-### Windows
-
-```cmd
-cd hypermotion
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DHM_BUILD_TOOLS=ON -DHM_BUILD_TESTS=ON
-cmake --build . --config Release
-```
-
-## Analysing a Football Match
-
-The `kinetica_analyse_match` CLI tool processes a full match video and produces a structured animation dataset.
-
-### Quick Start
-
-```bash
-# With ML models (full pipeline)
-./build/bin/kinetica_analyse_match match.mp4 output/ \
-  --detector models/yolov8.onnx \
-  --pose models/hrnet.onnx
-
-# Async streaming mode (overlaps decode/inference/analysis)
-./build/bin/kinetica_analyse_match match.mp4 output/ --streaming \
-  --detector models/yolov8.onnx \
-  --pose models/hrnet.onnx
-```
-
-### What Happens
-
-1. **Decode** — Video frames are read (or streamed in async mode)
-2. **Detect** — YOLOv8 finds player bounding boxes in each frame
-3. **Pose** — HRNet estimates 17 COCO keypoints per person, lifted to 3D
-4. **Track** — Hungarian algorithm + ReID features assign persistent player IDs (up to 22 players)
-5. **Map** — COCO keypoints are mapped to the 22-joint HyperMotion skeleton
-6. **Filter** — 5-stage signal processing: outlier removal, Savitzky-Golay smoothing, Butterworth low-pass, quaternion smoothing, foot contact filtering
-7. **Canonicalise** — Limb lengths are stabilised, root orientation is solved from hip/spine vectors, joints are converted to local space with root motion separated
-8. **Segment** — Motion boundaries are detected from velocity changes, direction changes, foot contact transitions, and pauses. Clips are 0.5-5 seconds.
-9. **Fingerprint** — Each clip gets a feature vector: average velocity, turn rate, stride length, joint angle statistics, duration
-10. **Cluster** — K-means groups similar clips into motion categories
-11. **Export** — BVH + JSON files are written to a structured directory
-
-### Output Structure
-
-```
-output/
-├── walk/
-│   ├── clip_0001.bvh
-│   ├── clip_0001.json
-│   └── clip_0001.meta.json
-├── jog/
-│   └── ...
-├── sprint/
-│   └── ...
-└── database_summary.json
-```
-
-### CLI Options
-
-```
-kinetica_analyse_match <input_video> <output_dir> [options]
-
-Options:
-  --config <path>         Pipeline config JSON file
-  --detector <path>       YOLOv8 detection model (.onnx)
-  --pose <path>           HRNet pose estimation model (.onnx)
-  --depth <path>          Depth lifting model (.onnx)
-  --segmenter <path>      Motion segmenter TCN model (.onnx)
-  --classifier <path>     Motion classifier model (.onnx)
-  --fps <value>           Target FPS (default: 30)
-  --no-bvh               Skip BVH export
-  --no-json              Skip JSON export
-  --streaming            Use async streaming pipeline
-  --stats <path>          Write timing stats to JSON file
-  --quiet                 Suppress progress output
-  --dry-run              Validate inputs and config, then exit
-  --version               Show version and backend info
-```
-
-## Run
-
-### Demo (no ML models required)
-
-```bash
-./build/bin/hm_demo
-```
-
-Generates a synthetic 90-frame walking animation and exports `demo_clip.json` and `demo_clip.bvh`. This exercises the full pipeline: skeleton construction, signal processing, motion segmentation, and export.
-
-### Full Pipeline (requires ONNX models)
-
-```bash
-./build/bin/hm_extract \
-  --detector yolov8l.onnx \
-  --pose hrnet_w48.onnx \
-  --input match.mp4 \
-  --output anims/ \
-  --format both
-```
-
-### Tests
-
-```bash
-cd hypermotion/build && ctest --output-on-failure
-```
-
-Test suite (222+ tests) covers: core types, math utilities, signal processing, skeleton mapping, canonical motion (round-trip stability, limb stabilisation, root orientation smoothness), motion segmentation (boundary detection, coverage, minimum lengths), tracking persistence (occlusion recovery, duplicate prevention), clip quality filtering (missing joints, jitter, duration), animation database (export structure, metadata serialisation, schema versioning), motion fingerprinting (determinism, similarity), pipeline stats serialisation completeness, config round-trips, and multiple synthetic end-to-end integration tests that exercise the complete pipeline path from skeleton frames through canonical motion to database export.
-
-## New Modules
+## Module notes
 
 ### Pose Estimator (`hm::pose::PoseEstimator`)
 
@@ -267,10 +296,11 @@ K-means clustering by velocity, turn rate, stride frequency, joint angles, and v
 ## Project Structure
 
 ```
-hypermotion/
+kinetica/
 ├── CMakeLists.txt          # Build configuration
-├── include/HyperMotion/
+├── include/Kinetica/
 │   ├── core/               # Types, MathUtils, Logger, Config
+│   ├── pitch/              # Pitch geometry, calibration, shot cuts, GroundLifter, GEM-X body placement
 │   ├── pose/               # PoseEstimator, PoseBatchProcessor, detection, tracking
 │   ├── tracking/           # MultiPlayerTracker, PlayerIDManager
 │   ├── skeleton/           # SkeletonMapper, RotationSolver, Retargeter
@@ -286,6 +316,8 @@ hypermotion/
 ├── src/                    # Implementations matching include/
 ├── tests/                  # GoogleTest suite
 ├── tools/                  # CLI executables
+│   ├── kinetica_preview    # Four-view measurement video and JSONL
+│   ├── kinetica_pitch      # Single-frame camera diagnostics
 │   ├── hm_extract          # Video → animation clips
 │   ├── hm_demo             # Synthetic demo (no models needed)
 │   ├── hm_batch            # Batch process multiple videos
@@ -308,50 +340,6 @@ Every downstream module — segmentation, fingerprinting, dataset export, ML tra
 5. **Reproducibility**: The canonical form is deterministic given the same input, making dataset versioning and comparison straightforward
 
 The `CanonicalMotionBuilder` sits at the centre of the pipeline: tracked pose sequences enter, and all subsequent processing (segmentation, quality filtering, fingerprinting, export) operates exclusively on the canonical representation.
-
-## Module Implementation Status
-
-| Module | Status | Notes |
-|--------|--------|-------|
-| Core Types & MathUtils | **Complete** | 22-joint skeleton, FK/IK, 6D rotations, quaternion ops |
-| Signal Processing | **Complete** | 5-stage pipeline: outlier, Savitzky-Golay, Butterworth, quat smoothing, foot contact |
-| Skeleton Mapper | **Complete** | COCO→22-joint with confidence propagation and timestamp-based velocity |
-| Canonical Motion Builder | **Complete** | Limb stabilisation, root orientation solve, local-space conversion |
-| Motion Segmenter | **Complete** | Heuristic fallback when TCN model unavailable; ONNX TCN inference when model loaded |
-| Clip Extraction & QA | **Complete** | Quality scoring with confidence, smoothness, velocity, temporal coverage |
-| Motion Fingerprinting | **Complete** | 18D feature vectors per clip |
-| Animation Database | **Complete** | Structured export with BVH + JSON + metadata per clip |
-| BVH / JSON Export | **Complete** | Schema-versioned output, standard BVH format |
-| Multi-Player Tracking | **Complete** | Hungarian assignment + ReID, persistent player IDs |
-| Motion Clustering | **Complete** | K-means++ with feature normalisation |
-| Streaming Pipeline | **Complete** | Async 3-stage pipeline (decode→inference→analysis) |
-| Pose Estimation | **Requires models** | ONNX inference stubs clean; needs YOLOv8 + HRNet weights |
-| ML Motion Generation | **Requires models** | Diffusion model infrastructure present; needs trained weights |
-| Style Fingerprinting | **Requires models** | Style encoder + contrastive loss implemented; needs training |
-| Studio GUI | **Scaffolded** | Dear ImGui integration exists but incomplete |
-
-## Current Limitations
-
-- **No trained models shipped**: The repository includes ML infrastructure (ONNX Runtime inference, TCN classifiers, diffusion model) but does not bundle pre-trained weights. Without models, the pipeline uses heuristic fallbacks for detection, pose estimation, motion classification, and style encoding
-- **Heuristic pose estimation**: Without YOLO/HRNet ONNX models, the pose pipeline cannot process real video. Demo mode and integration tests generate synthetic data to exercise the full pipeline path
-- **Single-camera assumption**: The 2D→3D lifting uses monocular depth estimation. Multi-camera triangulation is not yet supported
-- **No real-time GUI**: The Studio GUI (`HM_BUILD_GUI`) is scaffolded but incomplete
-- **CPU-only default**: GPU acceleration requires CUDA 12.0+ and TensorRT, which are off by default
-- **Optional dependency stubs**: When ONNX Runtime or LibTorch are not available, all ML modules compile with clean stubs that return empty results and log warnings
-
-## Roadmap
-
-- **Phase 1** (complete): Core pipeline with all foundational algorithms, multi-player tracking, canonical motion, segmentation, fingerprinting, animation database, streaming pipeline, 7 CLI tools, demo mode, BVH/JSON export, 222+ unit/integration tests, CI pipeline, hardening pass
-- **Phase 2** (next): Train and integrate ML models (YOLOv8 + HRNet pose, TCN motion classifier, diffusion generator), ONNX export from Python training scripts
-- **Phase 3**: Studio GUI with timeline and 3D viewport, real-time streaming, style transfer, TensorRT optimisation
-
-### Immediate Next Steps
-
-1. Train YOLOv8 player detector on football broadcast data and export to ONNX
-2. Train HRNet pose estimator fine-tuned on sports poses and export to ONNX
-3. Train TCN motion classifier on labelled football motion segments
-4. Validate end-to-end pipeline on real match footage with trained models
-5. Complete Studio GUI with 3D viewport and timeline editing
 
 ## Licence
 

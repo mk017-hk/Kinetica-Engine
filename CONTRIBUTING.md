@@ -1,4 +1,4 @@
-# Contributing to HyperMotion
+# Contributing to Kinetica
 
 ## Build Requirements
 
@@ -14,7 +14,7 @@ Dependencies (auto-fetched by CMake if not installed):
 ## Building
 
 ```bash
-cd hypermotion
+cd kinetica
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DHM_BUILD_TESTS=ON -DHM_BUILD_TOOLS=ON
 make -j$(nproc)
@@ -23,7 +23,7 @@ make -j$(nproc)
 ## Running Tests
 
 ```bash
-cd hypermotion/build
+cd kinetica/build
 ctest --output-on-failure
 ```
 
@@ -46,14 +46,14 @@ This generates `demo_clip.json` and `demo_clip.bvh` in the current directory.
 - **Naming**: PascalCase for types, camelCase for functions and variables, UPPER_CASE for constants
 - **Namespaces**: All code under `hm::` with sub-namespaces per module
 - **Headers**: One header per class, with matching .cpp file
-- **Includes**: Use `#include "HyperMotion/module/File.h"` for project headers
+- **Includes**: Use `#include "Kinetica/module/File.h"` for project headers
 - **Logging**: Use `HM_LOG_INFO(tag, message)` macros, not `std::cout`
 - **Error handling**: Return bool or optional for fallible operations, log errors
 - **Optional deps**: Guard with `#ifdef HM_HAS_TORCH` / `#ifdef HM_HAS_ONNXRUNTIME`
 
 ## Adding a New Module
 
-1. Create headers in `include/HyperMotion/newmodule/`
+1. Create headers in `include/Kinetica/newmodule/`
 2. Create implementations in `src/newmodule/`
 3. Add source files to the appropriate CMake source list in `CMakeLists.txt`
 4. Add tests in `tests/test_newmodule.cpp`

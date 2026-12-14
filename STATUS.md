@@ -1,55 +1,183 @@
-# HyperMotion Module Status
+# Kinetica Engine status
 
-Last updated: 2026-03-07
+Updated 14 December 2026. Milestone 4 is ready for owner review. The owner
+selected this work before Milestone 3. Stop at the review.
 
-## Module Status
+## Milestone 4 measurements
 
-| Module | Namespace | Headers | Implementation | Tests | Status |
-|--------|-----------|---------|---------------|-------|--------|
-| **Core Types** | `hm::` | Types.h | (header-only) | test_types.cpp | Complete |
-| **MathUtils** | `hm::` | MathUtils.h | MathUtils.cpp | test_mathutils.cpp | Complete |
-| **Logger** | `hm::` | Logger.h | Logger.cpp | — | Complete |
-| **Config I/O** | `hm::` | PipelineConfigIO.h | PipelineConfigIO.cpp | test_config.cpp | Complete |
-| **Pipeline** | `hm::` | Pipeline.h | Pipeline.cpp | test_integration.cpp | Complete |
-| **M1: Pose Estimation** | `hm::pose::` | 8 headers | 8 .cpp files | — | Requires ONNX models |
-| **M2: Skeleton Mapping** | `hm::skeleton::` | 3 headers | 3 .cpp files | test_skeleton.cpp | Complete |
-| **M3: Signal Processing** | `hm::signal::` | 6 headers | 6 .cpp files | test_signal.cpp | Complete |
-| **M4: Segmentation** | `hm::segmenter::` | 3 headers | 3 .cpp files | test_segmentation.cpp | Complete (heuristic fallback) |
-| **M5: ML Generation** | `hm::ml::` | 6 headers | 6 .cpp files | test_noise_scheduler.cpp | Requires trained models |
-| **M6: Style** | `hm::style::` | 4 headers | 4 .cpp files | — | Requires trained models |
-| **M7: Export** | `hm::xport::` | 3 headers | 3 .cpp files | test_export.cpp | Complete |
-| **Tracking** | `hm::tracking::` | 2 headers | 2 .cpp files | test_tracking.cpp, test_hardening.cpp | Complete |
-| **Canonical Motion** | `hm::motion::` | 3 headers | 3 .cpp files | test_canonical_motion.cpp, test_hardening.cpp | Complete |
-| **Analysis** | `hm::analysis::` | 4 headers | 4 .cpp files | test_fingerprint.cpp, test_hardening.cpp | Complete |
-| **Dataset** | `hm::dataset::` | 6 headers | 6 .cpp files | test_clip_quality.cpp, test_integration.cpp, test_hardening.cpp | Complete |
-| **Streaming** | `hm::streaming::` | 1 header | 1 .cpp file | — | Complete (limited pipeline) |
-| **CLI Tools** | — | — | 7 tools + hm_demo | — | Complete |
-| **Training (Python)** | — | — | 13 .py files | — | In Progress |
-| **Studio GUI** | — | 1 header | 2 .cpp files | — | Scaffolded |
+The same 150 full-resolution frames from the registered 25 fps broadcast
+went through both solvers, one frame at a time, with no previous camera.
+Frame indices are `floor(i × 145462 / 150)` for i from 0 through 149.
+The original build came from `a64371b`. The new solver uses line
+correspondences and a halfway-line and circle fit. It tries up to four
+distinct refined assignments in score order. Both use the same acceptance
+thresholds, supported line merges, two-direction scoring and trimmed error.
 
-## What "Complete" means
-- Header and .cpp files exist with real logic (not stubs)
-- Compiles without optional dependencies (ONNX, LibTorch, CUDA)
-- Has graceful fallback when optional dependencies are missing
-- Used by at least one CLI tool or test
-- Tested via unit tests or integration tests
+| Measure | Original | Correspondences |
+|---|---:|---:|
+| Match frames accepted | 3/150 (2.0%) | 14/150 (9.3%) |
+| Simulated pan and zoom views accepted | 12/18 | 18/18 |
+| Simulated views within 2 m at every visible grid point | 11/18 | 18/18 |
+| Worst visible grid error among accepted simulated views | 3.00 m | 1.01 m |
 
-## What "Requires trained models" means
-- Code exists, compiles, and has clean stubs
-- Full functionality requires ONNX/LibTorch models that are not shipped
-- Has compile-time guards for optional deps (`#ifdef HM_HAS_TORCH`, `#ifdef HM_HAS_ONNXRUNTIME`)
+The match result is a net gain of 11 frames. The two sets of acceptances
+do not overlap. The new solver refused frames 8727 and 74670 for leaving
+35% and 43% of detected markings unexplained. On frame 41699 it found
+117 visible model samples against a minimum of 120. Inspection showed
+offsets on arcs in two of the original overlays. The new overlays follow
+the major markings with some residual offsets. Frame 11636 includes a
+replay graphic. No surveyed positions are available for the match.
+These are development samples, including close-ups. They measure solver
+acceptance, not absolute accuracy or the fraction of playable seconds.
+The earlier 8/150 in HANDOFF.md did not specify frame indices.
 
-## What "Scaffolded" means
-- Architecture is designed and initial implementation exists
-- Not feature-complete or production-ready
+The simulation uses the 1280×720 renderer from test_pitch_calibration.cpp,
+nine panning angles, two focal lengths and a visible pitch grid. The
+measurement permits a half-turn because the pitch markings are symmetric.
+The regression requires at least 15 of 18 within 2 m. The previously
+refused 1760 px focal-length example now has a measured worst grid error of
+0.83 m. It has an accuracy test plus a separate refusal test at 2640 px.
 
-## Streaming Pipeline Limitations
-The streaming pipeline (`--streaming`) runs decode, inference, and analysis concurrently
-but produces per-player clips without the full dataset pipeline. It does NOT currently run:
-- Clip extraction from segments
-- Clip quality filtering
-- Motion classification
-- Motion clustering
-- Database export with structured folders
+## Measured footage
 
-Use standard (non-streaming) mode via `kinetica_analyse_match` for the complete pipeline.
+The selected wide shot starts on a successful full solve, then follows
+the camera across 99 additional frames. The second clip includes a cut.
+Both are from the owner-supplied match in [FOOTAGE.md](FOOTAGE.md).
+Commands to reproduce the runs are in [README.md](README.md).
+
+| Measurement | Wide shot | Cut example |
+|---|---:|---:|
+| Zero-based inclusive frames | 96004–96103 | 3902–3931 |
+| Frames with camera and poses | 100/100 | 16/30 |
+| Person poses accepted | 990 | 177 |
+| Speed samples in m/s | 925 | 160 |
+| Maximum lower ankle distance above grass | 0 m | 0 m |
+| Median of worst joint reprojection error per accepted pose | 0.434 px | 0.039 px |
+
+Local ID P3 appears in all 100 frames of the wide shot. Between 8 and 11
+people were lifted per frame. At frame 3918 the cut detector discarded
+the previous camera, tracklets and speeds. No poses were drawn during
+the 14 uncalibrated frames that followed, including the cut frame.
+
+GroundLifter places the body in a vertical plane facing the camera.
+Reprojection checks consistency with the input keypoints. It cannot
+establish the accuracy of the original keypoints, limb depth, ground
+scale or speed. Grass contact is a constraint applied independently to
+each frame. Sliding, jitter, airborne motion and identity switches have
+not been validated. A short history estimates speeds, and samples can be
+missing after a gap, implausible move or reset. The two example clips
+cannot establish match-wide continuity or cut detection reliability.
+
+## Build and outstanding work
+
+- Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
+  Release suite passed 377 tests with both registered weights present.
+  With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 393,
+  including 15 for reading and placing GEM-X's body, and the Python stage
+  passes its 10 tests (`python3 -m unittest tools/test_kinetica_gemx.py`).
+  Tests on Apple Silicon, CoreML and Windows remain outstanding.
+- The preview has four views: broadcast, 3D skeleton, 3D player and overhead
+  (1920x1080). The 3D player is a shaded body of rounded segments drawn around
+  the lifted joints, with shirt, shorts and sock colours sampled from the frame.
+  Its thickness, head size and boots are display choices, not measurements;
+  boots point straight down because COCO-17 has no toe point. A limb appears
+  only where the skeleton view also draws it.
+- NVIDIA GEM-X (single-camera 3D body, 77 joints) is now wired into the
+  preview for one followed player; see the README section and
+  GEMX_HANDOFF.md. The owner has not reviewed it yet. First run: shirt
+  number 42, frames 91513–91619 (107 frames, 4.3 s), Linux x86-64 CPU.
+  - The GEM-X stage took 10 min 34 s. It decoded exactly the frames the
+    preview saw: all 107 decoder timestamps are identical, and the
+    thumbnails match best with no frame shift.
+  - GEM-X's 3D joints, projected back into the video, sit on its own 2D
+    keypoints to a median 2.5 px (p95 5.5 px) in 1080p.
+  - 57 frames had a calibrated camera and were placed on the pitch. The
+    other 50 are left off the pitch; GEM-X still sees them, with a camera
+    interpolated from the neighbours.
+  - 22 placed frames have a planted foot. Each one on its own gives a
+    height between 1.81 and 1.90 m; the single body chosen is 1.86 m.
+    Placing moves the joints by at most 2.1 px (median 0.7 px) from GEM-X's
+    own picture, so the pose is not bent to fit.
+  - Where a foot is planted, GEM-X's foot and the older GroundLifter's
+    ankle agree across the pitch (within 0.1 m on 14 of 17 frames). Along
+    the camera's line of sight they differ by 0.3–0.8 m (median 0.5 m).
+    About 0.3 m of that is expected, because GroundLifter puts the ankle
+    itself on the grass, while a real ankle sits about 7 cm above it.
+  - **Not solved: foot sliding.** A planted foot slides at a median
+    2.3 m/s (p95 3.8 m/s, 15 samples); it should be near zero.
+    `tools/check_foot_slide.py` compares the motion with the grass in the
+    video. GEM-X's foot moves with the grass to a median 1.4 px, but the
+    camera fit disagrees with the grass by a median 2.1 px (worst 4.4 px).
+    At this distance 1 px is 1–4.5 cm on the grass. The fitted camera
+    position also jumps between 41 and 52 m behind the halfway line within
+    this one shot, trading distance for zoom. The camera fit is the larger
+    cause.
+  - **Not solved: distance wobble.** Without a planted foot, GEM-X's own
+    distance estimate wobbles by about ±1 m at 45–50 m, so the hips jump.
+    Their frame-to-frame speed has a median of 7.5 m/s (worst 29.5 m/s),
+    while the player jogs at 2.5–3.6 m/s overall. Between frames that both
+    have a planted foot it is a median 3.1 m/s.
+  - One licence question is open for the owner (see MODELS.md). The GEM-X
+    stage has not been run on a Mac or on Windows.
+- The preview uses YOLOX-s and MoveNet SinglePose Thunder. See
+  [MODELS.md](MODELS.md) for Apache-2.0 sources, training data, limits and
+  pinned hashes. No research-only body7 weights or Ultralytics are used.
+  Legacy training scripts with incompatible dependencies remain off limits.
+- Keep the original MIT copyright notice. Never commit media or weights.
+- Milestone 3 remains unverified. The separate PlayerIDManager still
+  has a 22-identity cap. This preview uses only short-lived PoseTracker
+  associations within each continuous calibration.
+- Milestones 5 and 6 have not started. UE5 Mannequin mapping, FBX export
+  and the full analysis and quality report are missing. The full tool
+  still lacks the required depth model. The old fake depth path was removed.
+- Embedding, classifier, style and generation weights are absent. The
+  separate MotionEmbedder can return hand-built features. Streaming lacks
+  clip filtering, classification, clustering and structured database export.
+  These modules play no part in the preview.
+
+## Historical Milestone 2 measurements
+
+The following numbers are from the earlier 40-second CC0 school clip
+on Linux x86-64 with four CPU cores. That run used RTMPose body7,
+which is excluded from every current download profile. The figures
+cannot be applied to the new model pair.
+
+| Profile | Detector | Pose | Detections/frame | Detect ms | Pose ms | **FPS** |
+|---------|----------|------|-----------------|-----------|---------|---------|
+| fast | YOLOX-tiny 416 | RTMPose-t | 12.6 | 40.6 | 114.3 | **5.66** |
+| default | YOLOX-s 640 | RTMPose-s | 16.5 | 118.9 | 194.8 | **2.97** |
+| accurate | YOLOX-m 640 | RTMPose-m | 14.8 | 229.4 | 307.3 | **1.79** |
+
+## Audit evidence (2026-12-13)
+
+Measured on an **x86_64 Linux** container (4 cores, GCC 13.3, CMake 3.28,
+OpenCV 4.6.0, Eigen 3.4.0, nlohmann/json 3.11.3). **Not** verified on Apple
+Silicon macOS or Windows.
+
+| Check | Result |
+|-------|--------|
+| CMake configure | Pass (3.7 s, system deps) |
+| Build (Release, tools + tests + demo) | Pass, 0 errors |
+| `hm_tests` | **229 / 229 pass** |
+| `hm_demo -v` | Pass — 195 frames → 5 segments → 3 clips → 3 exported (40 ms) |
+| `kinetica_analyse_match <video>` with no models | **Exits 1 with a clear error** (correct) |
+
+The original audit predates real ONNX inference and removal of the
+synthetic depth fallback. The demo exercises synthetic inputs only.
+
+### Modules covered by the original audit
+
+| Module | Namespace | Tests | Notes |
+|--------|-----------|-------|-------|
+| Core Types | `hm::` | 33 | 22-joint skeleton, 6D rotation |
+| MathUtils | `hm::` | 26 | Euler/quat/6D round-trips, FK |
+| Config I/O | `hm::` | 12 | Full round-trip incl. feature flags |
+| M2: Skeleton Mapping | `hm::skeleton::` | 12 | COCO-17 → 22-joint |
+| M3: Signal Processing | `hm::signal::` | 16 | Outlier, Sav-Gol, Butterworth, quat smoothing |
+| M4: Segmentation (heuristic) | `hm::segmenter::` | 15 | Velocity/angular heuristics only |
+| M7: Export (BVH + JSON) | `hm::xport::` | 22 | BVH verified to load in Blender |
+| Tracking | `hm::tracking::` | 8 | Hungarian + ReID, persistent identities unverified |
+| Canonical Motion | `hm::motion::` | 9 | Limb stabilisation, local-space |
+| Analysis / Fingerprint | `hm::analysis::` | 8 | 18D feature vectors |
+| Dataset / Clip extraction | `hm::dataset::` | 11 + integration | Quality filter, DB export |
+| Logger | `hm::` | — | Untested but trivial |

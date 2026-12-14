@@ -212,4 +212,15 @@ std::optional<Vec2> projectPoint(const CameraPose& pose, const Vec3& world) {
     return Vec2{static_cast<float>(u), static_cast<float>(v)};
 }
 
+std::optional<std::array<double, 9>> worldToCameraRotation(const CameraPose& pose) {
+    if (!pose.isFinite()) return std::nullopt;
+    const Eigen::Matrix3d R = rotation(pose);
+    if (R.isZero(0.0)) return std::nullopt;
+    std::array<double, 9> out{};
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            out[r * 3 + c] = R(r, c);
+    return out;
+}
+
 } // namespace hm::pitch

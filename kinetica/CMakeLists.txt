@@ -327,6 +327,8 @@ set(HM_PITCH_SOURCES
     src/pitch/LineCorrespondences.cpp
     src/pitch/PlayerPositions.cpp
     src/pitch/GroundLifter.cpp
+    src/pitch/BodyMotion.cpp
+    src/pitch/BodyMotionLifter.cpp
 )
 
 set(HM_PIPELINE_SOURCES
@@ -505,6 +507,7 @@ if(HM_BUILD_TESTS)
         tests/test_pitch_calibration.cpp
         tests/test_player_positions.cpp
     tests/test_ground_lifter.cpp
+    tests/test_body_motion.cpp
     )
     target_link_libraries(hm_tests PRIVATE kinetica GTest::gtest_main)
     target_include_directories(hm_tests PRIVATE ${HM_INCLUDE_DIR})

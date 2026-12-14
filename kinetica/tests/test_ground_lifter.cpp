@@ -169,6 +169,39 @@ TEST(CameraRays, TheRayThroughAGroundPixelAgreesWithTheHomography) {
     EXPECT_NEAR(viaRay.y, viaHomography->y, 0.01f);
 }
 
+TEST(CameraRays, ThePublishedRotationProjectsExactlyLikeTheCamera) {
+    // Other tools receive the camera as this matrix, so it must be the same
+    // camera: a rolled, panned view to make any transposition visible.
+    CameraPose cam = broadcastCamera();
+    cam.pan = 0.31f;
+    cam.roll = 0.04f;
+    const auto R = worldToCameraRotation(cam);
+    ASSERT_TRUE(R.has_value());
+
+    for (const Vec3 world : {Vec3{12.0f, 8.0f, 1.8f}, Vec3{-20.0f, 25.0f, 0.0f}}) {
+        const double d[3] = {world.x - cam.x, world.y - cam.y, world.z - cam.z};
+        double c[3];
+        for (int r = 0; r < 3; ++r)
+            c[r] = (*R)[r * 3] * d[0] + (*R)[r * 3 + 1] * d[1] + (*R)[r * 3 + 2] * d[2];
+        const auto pixel = projectPoint(cam, world);
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_NEAR(cam.principalX + cam.focalPx * c[0] / c[2], pixel->x, 1e-3);
+        EXPECT_NEAR(cam.principalY + cam.focalPx * c[1] / c[2], pixel->y, 1e-3);
+    }
+
+    // A proper rotation: orthonormal rows and no mirror (determinant +1).
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) {
+            double dot = 0;
+            for (int k = 0; k < 3; ++k) dot += (*R)[a * 3 + k] * (*R)[b * 3 + k];
+            EXPECT_NEAR(dot, a == b ? 1.0 : 0.0, 1e-9);
+        }
+    const auto& m = *R;
+    const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                       m[2] * (m[3] * m[7] - m[4] * m[6]);
+    EXPECT_NEAR(det, 1.0, 1e-9);
+}
+
 TEST(CameraRays, APointBehindTheCameraHasNoImage) {
     const CameraPose cam = broadcastCamera();
     // The camera is at y = -48 looking towards +y, so this is behind it.

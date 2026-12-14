@@ -1,0 +1,401 @@
+// Tests for BodyMotion (reading the 3D body model's output) and
+// BodyMotionLifter (putting that body on the pitch).
+//
+// The lifter is tested the same way as GroundLifter: a player whose every
+// joint is at a known place in metres, a camera whose parameters are known
+// exactly, and a body model that sees the player wrongly in the ways a real
+// one does — too small and too close, or right in size but wrong in distance
+// by a different amount every frame. The lifter gets only what the model
+// would give it, and must hand back the metres we started from.
+
+#include <gtest/gtest.h>
+
+#include "Kinetica/pitch/BodyMotion.h"
+#include "Kinetica/pitch/BodyMotionLifter.h"
+#include "Kinetica/pitch/CameraPose.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+using namespace hm;
+using namespace hm::pitch;
+
+namespace {
+
+CameraPose broadcastCamera() {
+    CameraPose p;
+    p.x = 0.0f;
+    p.y = -45.0f;
+    p.z = 13.0f;
+    p.pan = 0.2f;
+    p.tilt = std::atan2(13.0f, 50.0f);
+    p.roll = 0.01f;
+    p.focalPx = 3400.0f;
+    p.principalX = 960.0f;
+    p.principalY = 540.0f;
+    return p;
+}
+
+MotionCamera motionCamera(const CameraPose& pose) {
+    MotionCamera c;
+    c.calibrated = true;
+    c.focalPx = pose.focalPx;
+    c.principalX = pose.principalX;
+    c.principalY = pose.principalY;
+    c.centre = {pose.x, pose.y, pose.z};
+    c.worldToCamera = *worldToCameraRotation(pose);
+    return c;
+}
+
+/// A footballer standing on the left foot with the right leg swinging
+/// through, as offsets across and along the pitch and heights, in metres.
+struct BodyJoint {
+    const char* name;
+    double across, along, height;
+};
+const std::vector<BodyJoint> kBody = {
+    {"Hips", 0.0, 0.0, 1.00},          {"Spine1", 0.0, 0.0, 1.10},
+    {"Spine2", 0.0, 0.0, 1.22},        {"Chest", 0.0, 0.0, 1.36},
+    {"Neck1", 0.0, 0.0, 1.52},         {"Head", 0.0, 0.0, 1.66},
+    {"LeftShoulder", -0.06, 0.0, 1.46}, {"LeftArm", -0.19, 0.0, 1.44},
+    {"LeftForeArm", -0.22, 0.05, 1.16}, {"LeftHand", -0.22, 0.15, 0.94},
+    {"RightShoulder", 0.06, 0.0, 1.46}, {"RightArm", 0.19, 0.0, 1.44},
+    {"RightForeArm", 0.22, -0.05, 1.16}, {"RightHand", 0.22, -0.12, 0.94},
+    {"LeftLeg", -0.10, 0.0, 0.95},     {"LeftShin", -0.11, 0.02, 0.52},
+    {"LeftFoot", -0.11, 0.0, 0.09},    {"LeftToeBase", -0.11, 0.14, 0.03},
+    {"RightLeg", 0.10, 0.0, 0.95},     {"RightShin", 0.11, -0.15, 0.55},
+    {"RightFoot", 0.12, -0.32, 0.22},  {"RightToeBase", 0.12, -0.42, 0.18},
+};
+constexpr double kTrueHeight = 1.85;
+constexpr double kAnkleAboveSole = 0.09;
+constexpr double kToeAboveSole = 0.03;
+
+using Point = std::array<double, 3>;
+
+/// The true body on frame t: planted on the left foot at (10, 5), the upper
+/// body leaning a little further forward every frame, and `lift` metres off
+/// the ground.
+std::vector<Point> trueBody(int t, double lift = 0.0) {
+    std::vector<Point> out;
+    for (const auto& j : kBody) {
+        const bool upper = j.height > 0.6 && std::string(j.name) != "LeftShin";
+        out.push_back({10.0 + j.across, 5.0 + j.along + (upper ? 0.02 * t : 0.0), j.height + lift});
+    }
+    return out;
+}
+
+Point toCamera(const MotionCamera& c, const Point& x) {
+    const auto& m = c.worldToCamera;
+    const double d[3] = {x[0] - c.centre[0], x[1] - c.centre[1], x[2] - c.centre[2]};
+    return {m[0] * d[0] + m[1] * d[1] + m[2] * d[2], m[3] * d[0] + m[4] * d[1] + m[5] * d[2],
+            m[6] * d[0] + m[7] * d[1] + m[8] * d[2]};
+}
+
+/// What a body model reports for the true body: everything `smaller` times
+/// too small and too close, and the hips a further `depthError` too far.
+std::vector<Point> modelView(const MotionCamera& c, const std::vector<Point>& body, double smaller,
+                             double depthError = 0.0) {
+    const Point hips = toCamera(c, body[0]);
+    std::vector<Point> out;
+    for (const auto& x : body) {
+        const Point p = toCamera(c, x);
+        Point q;
+        for (int i = 0; i < 3; ++i) q[i] = ((1.0 + depthError) * hips[i] + (p[i] - hips[i])) / smaller;
+        out.push_back(q);
+    }
+    return out;
+}
+
+BodyMotion emptyMotion(double smaller) {
+    BodyMotion m;
+    m.fps = 25.0;
+    m.width = 1920;
+    m.height = 1080;
+    for (const auto& j : kBody) m.jointNames.emplace_back(j.name);
+    m.contactJoints = {"LeftFoot", "LeftToeBase", "RightFoot", "RightToeBase", "LeftHand", "RightHand"};
+    m.restStandingHeight = kTrueHeight / smaller;
+    m.restHeightAboveSole = {{"LeftFoot", kAnkleAboveSole / smaller},
+                             {"LeftToeBase", kToeAboveSole / smaller},
+                             {"RightFoot", kAnkleAboveSole / smaller},
+                             {"RightToeBase", kToeAboveSole / smaller}};
+    return m;
+}
+
+void addFrame(BodyMotion& m, int t, const MotionCamera& camera, const std::vector<Point>& joints,
+              bool leftPlanted) {
+    BodyMotionFrame f;
+    f.frame = 1000 + t;
+    f.box = BBox{900.0f, 400.0f, 60.0f, 160.0f, 1.0f};
+    f.camera = camera;
+    f.jointsCamera = joints;
+    const float p = leftPlanted ? 0.95f : 0.02f;
+    f.contact = {p, p, 0.02f, 0.02f, 0.0f, 0.0f};
+    m.frames.push_back(f);
+}
+
+double distance(const Vec3& a, const Point& b) {
+    return std::sqrt((a.x - b[0]) * (a.x - b[0]) + (a.y - b[1]) * (a.y - b[1]) +
+                     (a.z - b[2]) * (a.z - b[2]));
+}
+
+} // namespace
+
+TEST(BodyMotionLifter, PlacesAPlayerTheModelThoughtWasSmallerAndCloser) {
+    // The commonest error: the model's player is too small, and so too close
+    // to make the same picture. Only the grass can tell.
+    const double smaller = 1.12;
+    const auto camera = motionCamera(broadcastCamera());
+    auto motion = emptyMotion(smaller);
+    for (int t = 0; t < 5; ++t) addFrame(motion, t, camera, modelView(camera, trueBody(t), smaller), true);
+
+    std::string why;
+    const auto placed = BodyMotionLifter().place(motion, &why);
+    ASSERT_TRUE(placed.has_value()) << why;
+    EXPECT_NEAR(placed->bodyScale, smaller, 1e-6);
+    EXPECT_NEAR(placed->standingHeight, kTrueHeight, 1e-6);
+    EXPECT_EQ(placed->placedFrames, 5);
+    EXPECT_EQ(placed->contactFrames, 5);
+    for (int t = 0; t < 5; ++t) {
+        const auto& frame = placed->frames[static_cast<std::size_t>(t)];
+        ASSERT_TRUE(frame.placed);
+        EXPECT_NEAR(frame.depthCorrection, 1.0, 1e-6);
+        const auto truth = trueBody(t);
+        for (std::size_t j = 0; j < truth.size(); ++j) {
+            EXPECT_LT(distance(frame.joints[j], truth[j]), 2e-4) << kBody[j].name << " frame " << t;
+            // Every joint still lands on the pixel the model saw it at.
+            const auto seen = projectThrough(camera, truth[j]);
+            const auto got = projectThrough(camera, {frame.joints[j].x, frame.joints[j].y, frame.joints[j].z});
+            ASSERT_TRUE(seen && got);
+            EXPECT_NEAR(got->x, seen->x, 0.02);
+            EXPECT_NEAR(got->y, seen->y, 0.02);
+        }
+    }
+    // The planted foot does not move, and the measurement says so.
+    ASSERT_EQ(placed->plantedSlideSpeeds.size(), 8u);  // 2 foot joints x 4 frame pairs
+    for (double speed : placed->plantedSlideSpeeds) EXPECT_LT(speed, 0.01);
+}
+
+TEST(BodyMotionLifter, FixesTheModelsDistanceWithoutChangingTheBodysSize) {
+    // The model has the size right on average but misjudges the distance by a
+    // different amount on every frame. Scaling each frame on its own would
+    // make the player grow and shrink; the lifter must keep one size and move
+    // the body along its line of sight instead.
+    const double smaller = 1.08;
+    const double errors[] = {0.03, -0.02, 0.0, 0.01, -0.01};
+    const auto camera = motionCamera(broadcastCamera());
+    auto motion = emptyMotion(smaller);
+    for (int t = 0; t < 5; ++t)
+        addFrame(motion, t, camera, modelView(camera, trueBody(t), smaller, errors[t]), true);
+
+    std::string why;
+    const auto placed = BodyMotionLifter().place(motion, &why);
+    ASSERT_TRUE(placed.has_value()) << why;
+    EXPECT_NEAR(placed->bodyScale, smaller, 1e-6);
+    for (int t = 0; t < 5; ++t) {
+        const auto& frame = placed->frames[static_cast<std::size_t>(t)];
+        EXPECT_NEAR(frame.depthCorrection, 1.0 / (1.0 + errors[t]), 1e-6);
+        const auto truth = trueBody(t);
+        for (std::size_t j = 0; j < truth.size(); ++j)
+            EXPECT_LT(distance(frame.joints[j], truth[j]), 2e-4) << kBody[j].name << " frame " << t;
+    }
+}
+
+TEST(BodyMotionLifter, KeepsAJumpOffTheGround) {
+    // In the air no foot is planted, so nothing on those frames says where the
+    // grass is. The lifter must not pull the body down to it: it carries the
+    // distance correction across from the frames either side.
+    const double smaller = 1.1;
+    const auto camera = motionCamera(broadcastCamera());
+    auto motion = emptyMotion(smaller);
+    for (int t = 0; t < 9; ++t) {
+        const bool inAir = t >= 3 && t <= 5;
+        addFrame(motion, t, camera, modelView(camera, trueBody(t, inAir ? 0.4 : 0.0), smaller), !inAir);
+    }
+    std::string why;
+    const auto placed = BodyMotionLifter().place(motion, &why);
+    ASSERT_TRUE(placed.has_value()) << why;
+    EXPECT_EQ(placed->contactFrames, 6);
+    const auto& top = placed->frames[4];
+    ASSERT_TRUE(top.placed);
+    EXPECT_FALSE(top.depthFromContact);
+    const auto truth = trueBody(4, 0.4);
+    for (std::size_t j = 0; j < truth.size(); ++j)
+        EXPECT_LT(distance(top.joints[j], truth[j]), 2e-4) << kBody[j].name;
+    EXPECT_NEAR(top.joints[0].z, 1.40, 2e-4);  // hips 40 cm higher than standing
+}
+
+TEST(BodyMotionLifter, LeavesFramesWithoutACalibratedCameraOffThePitch) {
+    const double smaller = 1.1;
+    const auto camera = motionCamera(broadcastCamera());
+    auto motion = emptyMotion(smaller);
+    for (int t = 0; t < 5; ++t) addFrame(motion, t, camera, modelView(camera, trueBody(t), smaller), true);
+    motion.frames[2].camera.calibrated = false;
+
+    std::string why;
+    const auto placed = BodyMotionLifter().place(motion, &why);
+    ASSERT_TRUE(placed.has_value()) << why;
+    EXPECT_EQ(placed->placedFrames, 4);
+    EXPECT_FALSE(placed->frames[2].placed);
+    EXPECT_TRUE(placed->frames[2].joints.empty());
+    EXPECT_FALSE(kineticaJoints(motion, placed->frames[2]).has_value());
+    // Sliding is only measured between frames that are both on the pitch.
+    EXPECT_EQ(placed->plantedSlideSpeeds.size(), 4u);  // pairs 0-1 and 3-4, two joints each
+}
+
+TEST(BodyMotionLifter, RefusesWhenNoFootIsEverPlanted) {
+    const auto camera = motionCamera(broadcastCamera());
+    auto motion = emptyMotion(1.1);
+    for (int t = 0; t < 3; ++t) addFrame(motion, t, camera, modelView(camera, trueBody(t), 1.1), false);
+    std::string why;
+    EXPECT_FALSE(BodyMotionLifter().place(motion, &why).has_value());
+    EXPECT_NE(why.find("planted foot"), std::string::npos) << why;
+}
+
+TEST(BodyMotionLifter, RefusesASizeNoFootballerHas) {
+    // A model body that would have to be 2.3 m tall to touch the grass means
+    // something upstream is wrong; it must not become an animation.
+    const double smaller = 1.1;
+    const auto camera = motionCamera(broadcastCamera());
+    auto motion = emptyMotion(smaller);
+    motion.restStandingHeight = 2.3 / smaller;
+    for (int t = 0; t < 3; ++t) addFrame(motion, t, camera, modelView(camera, trueBody(t), smaller), true);
+    std::string why;
+    EXPECT_FALSE(BodyMotionLifter().place(motion, &why).has_value());
+    EXPECT_NE(why.find("2.30 m tall"), std::string::npos) << why;
+}
+
+TEST(BodyMotionLifter, MapsTheBodyModelsJointsOntoKineticasSkeleton) {
+    const auto camera = motionCamera(broadcastCamera());
+    auto motion = emptyMotion(1.0);
+    addFrame(motion, 0, camera, modelView(camera, trueBody(0), 1.0), true);
+    const auto placed = BodyMotionLifter().place(motion);
+    ASSERT_TRUE(placed.has_value());
+    const auto joints = kineticaJoints(motion, placed->frames[0]);
+    ASSERT_TRUE(joints.has_value());
+    const auto& f = placed->frames[0];
+    // Kinetica's Spine is the model's Spine1; its LeftUpLeg (the hip joint)
+    // is the model's LeftLeg; its LeftLeg (the knee) is the model's LeftShin.
+    const auto at = [&](const char* name) { return f.joints[static_cast<std::size_t>(motion.jointIndex(name))]; };
+    EXPECT_EQ((*joints)[static_cast<int>(Joint::Spine)].z, at("Spine1").z);
+    EXPECT_EQ((*joints)[static_cast<int>(Joint::LeftUpLeg)].z, at("LeftLeg").z);
+    EXPECT_EQ((*joints)[static_cast<int>(Joint::LeftLeg)].z, at("LeftShin").z);
+    EXPECT_EQ((*joints)[static_cast<int>(Joint::RightToeBase)].y, at("RightToeBase").y);
+}
+
+TEST(BodyMotionCamera, ProjectsExactlyLikeTheCalibratedCamera) {
+    const auto pose = broadcastCamera();
+    const auto camera = motionCamera(pose);
+    for (const Vec3 world : {Vec3{10.0f, 5.0f, 1.0f}, Vec3{-30.0f, 20.0f, 0.0f}}) {
+        const auto expected = projectPoint(pose, world);
+        const auto got = projectThrough(camera, {world.x, world.y, world.z});
+        ASSERT_TRUE(expected && got);
+        EXPECT_NEAR(got->x, expected->x, 1e-3);
+        EXPECT_NEAR(got->y, expected->y, 1e-3);
+    }
+    EXPECT_FALSE(projectThrough(camera, {0.0, -80.0, 2.0}).has_value());  // behind the camera
+}
+
+// ---------------------------------------------------------------------------
+// Reading the file tools/kinetica_gemx.py writes
+
+namespace {
+
+nlohmann::json validFile() {
+    using nlohmann::json;
+    const auto camera = motionCamera(broadcastCamera());
+    json file = {{"schema", BODY_MOTION_SCHEMA},
+                 {"video", {{"file", "clip.mp4"}, {"fps", 25.0}, {"width", 1920}, {"height", 1080}}},
+                 {"joint_names", json::array()},
+                 {"contact_joints", {"LeftFoot", "LeftToeBase", "RightFoot", "RightToeBase", "LeftHand", "RightHand"}},
+                 {"rest_standing_height_m", 1.8},
+                 {"rest_height_above_sole_m", {{"LeftFoot", 0.09}, {"LeftToeBase", 0.03}}},
+                 {"frames", json::array()}};
+    for (const auto& j : kBody) file["joint_names"].push_back(j.name);
+    for (int t = 0; t < 2; ++t) {
+        json joints = json::array();
+        for (const auto& p : modelView(camera, trueBody(t), 1.0)) joints.push_back({p[0], p[1], p[2]});
+        file["frames"].push_back({{"frame", 500 + t},
+                                  {"box_px", {900.0, 400.0, 960.0, 560.0}},
+                                  {"box_source", t == 0 ? "detected" : "interpolated"},
+                                  {"camera",
+                                   {{"calibrated", t == 0},
+                                    {"focal_px", camera.focalPx},
+                                    {"principal_px", {camera.principalX, camera.principalY}},
+                                    {"xyz_m", camera.centre},
+                                    {"world_to_camera", camera.worldToCamera}}},
+                                  {"contact_prob", {0.9, 0.8, 0.1, 0.1, 0.0, 0.0}},
+                                  {"joints_cam_m", joints}});
+    }
+    return file;
+}
+
+} // namespace
+
+TEST(BodyMotionFile, ReadsWhatTheGemxStageWrites) {
+    std::string why;
+    const auto motion = parseBodyMotion(validFile().dump(), &why);
+    ASSERT_TRUE(motion.has_value()) << why;
+    EXPECT_EQ(motion->fps, 25.0);
+    EXPECT_EQ(motion->jointNames.size(), kBody.size());
+    EXPECT_EQ(motion->jointIndex("LeftToeBase"), 17);
+    EXPECT_EQ(motion->jointIndex("NoSuchJoint"), -1);
+    EXPECT_EQ(motion->heightAboveSole("LeftFoot").value_or(-1.0), 0.09);
+    EXPECT_FALSE(motion->heightAboveSole("RightFoot").has_value());
+    ASSERT_EQ(motion->frames.size(), 2u);
+    EXPECT_EQ(motion->frames[0].frame, 500);
+    EXPECT_TRUE(motion->frames[0].boxDetected);
+    EXPECT_FALSE(motion->frames[1].boxDetected);
+    EXPECT_TRUE(motion->frames[0].camera.calibrated);
+    EXPECT_FALSE(motion->frames[1].camera.calibrated);
+    EXPECT_FLOAT_EQ(motion->frames[0].box.width, 60.0f);
+    EXPECT_FLOAT_EQ(motion->frames[0].contact[1], 0.8f);
+}
+
+TEST(BodyMotionFile, RefusesAnotherFormat) {
+    auto file = validFile();
+    file["schema"] = "kinetica.body_motion/2";
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("schema"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, RefusesAFrameWithTheWrongNumberOfJoints) {
+    auto file = validFile();
+    file["frames"][1]["joints_cam_m"].erase(0);
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("joints, expected"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, RefusesACameraThatIsNotARotation) {
+    auto file = validFile();
+    for (auto& v : file["frames"][0]["camera"]["world_to_camera"]) v = v.get<double>() * 2.0;
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("not a rotation"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, RefusesAJointBehindTheCamera) {
+    auto file = validFile();
+    file["frames"][0]["joints_cam_m"][3][2] = -1.0;
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("behind the camera"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, RefusesFramesOutOfOrder) {
+    auto file = validFile();
+    file["frames"][1]["frame"] = 500;
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("out of order"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, SaysWhichFileIsMissing) {
+    std::string why;
+    EXPECT_FALSE(loadBodyMotion("/no/such/motion.json", &why).has_value());
+    EXPECT_NE(why.find("/no/such/motion.json"), std::string::npos) << why;
+}

@@ -3,6 +3,7 @@
 #include "Kinetica/core/Types.h"
 #include "Kinetica/pitch/Homography.h"
 
+#include <array>
 #include <optional>
 #include <string>
 
@@ -116,5 +117,13 @@ std::optional<CameraRay> rayThroughPixel(const CameraPose& pose, const Vec2& ima
 /// Returns nothing when the point is behind the camera or the pose is
 /// degenerate.
 std::optional<Vec2> projectPoint(const CameraPose& pose, const Vec3& world);
+
+/// The rotation taking pitch axes to camera axes, row-major. Its rows are the
+/// camera's right, down and forward directions in pitch coordinates, so a
+/// world point X has camera coordinates R (X - C), with C the camera centre.
+/// Those camera axes (x right, y down, z forward) are the convention most
+/// vision models use, which is what lets a model's camera-space output be
+/// carried onto the pitch. Returns nothing for a degenerate pose.
+std::optional<std::array<double, 9>> worldToCameraRotation(const CameraPose& pose);
 
 } // namespace hm::pitch

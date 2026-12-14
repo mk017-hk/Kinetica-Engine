@@ -788,20 +788,21 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
     if (seeds.empty()) seeds.push_back(candidates.front());
 
     // --- Polish each seed ---------------------------------------------------
-    CameraPose best = seeds.front().pose;
-    float bestCost = std::numeric_limits<float>::max();
-
-    for (const auto& seed : seeds) {
-        const CameraPose polished =
-            impl_->refine(seed.pose, field, frameSize, cfg.refineIterations);
-        const float cost = impl_->score(polished, field).cost();
-        if (cost < bestCost) {
-            bestCost = cost;
-            best = polished;
-        }
+    for (auto& seed : seeds) {
+        seed.pose = impl_->refine(seed.pose, field, frameSize, cfg.refineIterations);
+        seed.cost = impl_->score(seed.pose, field).cost();
     }
+    std::stable_sort(seeds.begin(), seeds.end(),
+                     [](const Candidate& a, const Candidate& b) { return a.cost < b.cost; });
 
-    return impl_->finish(best, field, frameSize);
+    // A low distance does not guarantee enough independent evidence. Try
+    // the remaining distinct assignments before declaring this view lost.
+    result = impl_->finish(seeds.front().pose, field, frameSize);
+    for (size_t i = 1; !result.ok && i < seeds.size(); ++i) {
+        auto other = impl_->finish(seeds[i].pose, field, frameSize);
+        if (other.ok) return other;
+    }
+    return result;
 }
 
 CalibrationResult PitchCalibrator::track(const LineDetectionResult& lines,

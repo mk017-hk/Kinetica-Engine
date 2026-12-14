@@ -323,6 +323,7 @@ set(HM_PITCH_SOURCES
     src/pitch/PitchLineDetector.cpp
     src/pitch/CameraPose.cpp
     src/pitch/PitchCalibrator.cpp
+    src/pitch/PlayerPositions.cpp
 )
 
 set(HM_PIPELINE_SOURCES
@@ -496,6 +497,7 @@ if(HM_BUILD_TESTS)
         tests/test_pitch.cpp
         tests/test_pitch_lines.cpp
         tests/test_pitch_calibration.cpp
+        tests/test_player_positions.cpp
     )
     target_link_libraries(hm_tests PRIVATE hypermotion GTest::gtest_main)
     target_include_directories(hm_tests PRIVATE ${HM_INCLUDE_DIR})

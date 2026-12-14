@@ -30,7 +30,7 @@ public:
     bool load(const std::string& modelPath, bool useGPU = true);
     bool isLoaded() const;
 
-    /// Name of the execution provider actually in use ("CPU", "CUDA", or "").
+    /// Preferred session provider (CPU, CUDA or CoreML). Individual ops may use CPU.
     const std::string& activeProvider() const;
 
     /// Path of the currently loaded model (empty if none).

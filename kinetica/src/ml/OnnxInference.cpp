@@ -30,7 +30,7 @@ struct OnnxInference::Impl {
 
     bool loaded = false;
     int requestedThreads = -1;     // -1 = use default
-    std::string provider;          // "CPU" or "CUDA"
+    std::string provider;
     std::string loadedModelPath;
 };
 
@@ -44,6 +44,11 @@ void OnnxInference::setIntraOpThreads(int threads) {
 }
 
 bool OnnxInference::load(const std::string& modelPath, bool useGPU) {
+    impl_->loaded = false;
+    impl_->loadedModelPath.clear();
+    impl_->inputNames.clear();
+    impl_->outputNames.clear();
+    impl_->inputShapes.clear();
     try {
         // Thread count: 0 = ORT decides, -1 = half hw concurrency
         int threads = impl_->requestedThreads;
@@ -55,30 +60,38 @@ bool OnnxInference::load(const std::string& modelPath, bool useGPU) {
         impl_->sessionOpts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
         impl_->provider = "CPU";
+        const std::filesystem::path path(modelPath);
+        auto open = [&](const Ort::SessionOptions& options) {
+            return std::make_unique<Ort::Session>(impl_->env, path.c_str(), options);
+        };
 
-#ifdef HM_USE_CUDA
+        // Keep an unmodified CPU configuration. A provider can be present
+        // but fail to compile part of a particular model during session setup.
+        impl_->session.reset();
         if (useGPU) {
             try {
+                auto options = impl_->sessionOpts.Clone();
+#ifdef HM_USE_CUDA
                 OrtCUDAProviderOptions cudaOpts{};
                 cudaOpts.device_id = 0;
-                impl_->sessionOpts.AppendExecutionProvider_CUDA(cudaOpts);
+                options.AppendExecutionProvider_CUDA(cudaOpts);
+                impl_->session = open(options);
                 impl_->provider = "CUDA";
+#else
+                const auto providers = Ort::GetAvailableProviders();
+                if (std::find(providers.begin(), providers.end(), "CoreMLExecutionProvider")
+                    != providers.end()) {
+                    options.AppendExecutionProvider("CoreML");
+                    impl_->session = open(options);
+                    impl_->provider = "CoreML";
+                }
+#endif
             } catch (const Ort::Exception& e) {
-                HM_LOG_WARN("OnnxInference",
-                    "CUDA provider unavailable for " + modelPath +
-                    ", falling back to CPU: " + std::string(e.what()));
-                impl_->provider = "CPU";
+                HM_LOG_WARN("OnnxInference", "Acceleration unavailable for " + modelPath +
+                    ", trying the same model on CPU: " + std::string(e.what()));
             }
         }
-#else
-        if (useGPU) {
-            HM_LOG_WARN("OnnxInference",
-                "GPU requested but HM_USE_CUDA not enabled at build time; using CPU for: " + modelPath);
-        }
-#endif
-
-        impl_->session = std::make_unique<Ort::Session>(
-            impl_->env, std::filesystem::path(modelPath).c_str(), impl_->sessionOpts);
+        if (!impl_->session) impl_->session = open(impl_->sessionOpts);
 
         Ort::AllocatorWithDefaultOptions alloc;
         for (size_t i = 0; i < impl_->session->GetInputCount(); ++i) {

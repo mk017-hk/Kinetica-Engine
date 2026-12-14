@@ -193,67 +193,112 @@ void trace(cv::Mat& panel, const std::vector<Capsule>& parts, const BodyView& vi
 
     const double s = view.pixelsPerMetre;
     constexpr int ss = 2;   // 2x2 samples per pixel
-    for (int py = 0; py < panel.rows; ++py) {
-        auto* row = panel.ptr<cv::Vec3b>(py);
-        for (int px = 0; px < panel.cols; ++px) {
-            V sum(0, 0, 0);
-            for (int sy = 0; sy < ss; ++sy)
-                for (int sx = 0; sx < ss; ++sx) {
-                    const double X = (px + (sx + 0.5) / ss - view.origin.x) / s;
-                    const double Y = (view.origin.y - (py + (sy + 0.5) / ss)) / s;
-                    const V ro = R * X + U * Y - into * 20.0;
-
-                    double best = 1e30;
-                    const Capsule* part = nullptr;
-                    for (const auto& c : parts)
-                        if (auto t = hit(ro, into, c); t && *t < best) best = *t, part = &c;
-
-                    V colour;
-                    if (part) {
-                        const V p = ro + into * best;
-                        const V n = normalAt(p, *part);
-                        const double diffuse = std::max(0.0, dot(n, light));
-                        const double rim = std::pow(1.0 - std::max(0.0, -dot(n, into)), 3.0);
-                        const double spec = std::pow(std::max(0.0, dot(n, half)), 40.0);
-                        // A little shadowing from the rest of the body.
-                        bool shadowed = false;
-                        for (const auto& c : parts)
-                            if (&c != part)
-                                if (auto t = hit(p + n * 1e-3, light, c); t) { shadowed = true; break; }
-                        const double key = shadowed ? 0.25 * diffuse : diffuse;
-                        colour = part->albedo * (0.30 + 0.78 * key) + V(1, 1, 1) * (0.18 * spec + 0.16 * rim);
-                    } else {
-                        // The grass plane, z = 0.
-                        const double t = -ro[2] / into[2];
-                        const V g = ro + into * t;
-                        const bool onFloor = std::abs(g[0]) <= 2.5 && std::abs(g[1]) <= 2.5;
-                        colour = onFloor ? floor : ground;
-                        if (onFloor) {
-                            auto line = [&](double v) {
-                                const double d = std::abs(v * 2.0 - std::round(v * 2.0)) / 2.0;
-                                return d < 0.6 / s;
-                            };
-                            if (std::abs(g[0]) < 0.6 / s || std::abs(g[1]) < 0.6 / s) colour = gridMajor;
-                            else if (line(g[0]) || line(g[1])) colour = gridMinor;
-                        }
-                        // Cast shadow, plus a soft darkening where a limb
-                        // comes close to the grass (contact).
-                        double shade = 1.0;
-                        for (const auto& c : parts)
-                            if (hit(g + V(0, 0, 1e-3), light, c)) { shade = 0.55; break; }
-                        double contact = 1.0;
-                        for (const auto& c : parts)
-                            contact = std::min(contact, 0.45 + 0.55 * std::min(1.0, std::max(0.0, segmentDistance(g, c)) / 0.12));
-                        colour = colour * (shade * contact);
-                    }
-                    sum += colour;
-                }
-            sum /= double(ss * ss);
-            row[px] = cv::Vec3b(cv::saturate_cast<uchar>(255 * sum[0]),
-                                cv::saturate_cast<uchar>(255 * sum[1]),
-                                cv::saturate_cast<uchar>(255 * sum[2]));
-        }
+    // Bin capsules conservatively before tracing. For each orthographic
+    // projection, the extrema are at the two endpoints plus the projected
+    // radius. Keep insertion order so ties use exactly the same part.
+    struct Tile {
+        std::vector<const Capsule*> visible, shadow, contact;
+    };
+    constexpr int tileSize = 16;
+    const int cols = (panel.cols + tileSize - 1) / tileSize;
+    const int rows = (panel.rows + tileSize - 1) / tileSize;
+    std::vector<Tile> tiles(cols * rows);
+    // Dual basis also handles slightly non-orthogonal view axes.
+    const double cross = dot(R, U);
+    const V dx = (R - U * cross) * (s / (1 - cross * cross));
+    const V dy = (U - R * cross) * (-s / (1 - cross * cross));
+    const auto bin = [&](const Capsule& c, V x, V y, double radius, auto list) {
+        const auto bounds = [&](V axis, double origin, int limit) {
+            const double a = dot(axis, c.a) + origin, b = dot(axis, c.b) + origin;
+            const double margin = cv::norm(axis) * radius + 1;
+            auto tile = [&](double pixel) {
+                return int(std::clamp(pixel / tileSize, 0., double(limit)));
+            };
+            return std::pair{tile(std::min(a, b) - margin), tile(std::max(a, b) + margin)};
+        };
+        auto [x0, x1] = bounds(x, view.origin.x, cols - 1);
+        auto [y0, y1] = bounds(y, view.origin.y, rows - 1);
+        for (int j = y0; j <= y1; ++j)
+            for (int i = x0; i <= x1; ++i)
+                (tiles[j * cols + i].*list).push_back(&c);
+    };
+    // A shadow ray starts 1 mm above the floor. Include that offset
+    // in the radius of its projection along the light onto z = 0.
+    auto shadowAxis = [&](V axis) { return axis - V(0, 0, dot(axis, light) / light[2]); };
+    if (rows == 0 || cols == 0) return;
+    for (const auto& c : parts) {
+        bin(c, dx, dy, c.r, &Tile::visible);
+        if (std::abs(light[2]) > 1e-8)
+            bin(c, shadowAxis(dx), shadowAxis(dy), c.r + .001, &Tile::shadow);
+        else
+            for (auto& tile : tiles) tile.shadow.push_back(&c);
+        if (std::min(c.a[2], c.b[2]) <= c.r + .12)
+            bin(c, dx, dy, c.r + .12, &Tile::contact);
     }
+    cv::parallel_for_(cv::Range(0, panel.rows), [&](const cv::Range& range) {
+        for (int py = range.start; py < range.end; ++py) {
+            auto* row = panel.ptr<cv::Vec3b>(py);
+            for (int px = 0; px < panel.cols; ++px) {
+                const auto& tile = tiles[(py / tileSize) * cols + px / tileSize];
+                V sum(0, 0, 0);
+                for (int sy = 0; sy < ss; ++sy)
+                    for (int sx = 0; sx < ss; ++sx) {
+                        const double X = (px + (sx + 0.5) / ss - view.origin.x) / s;
+                        const double Y = (view.origin.y - (py + (sy + 0.5) / ss)) / s;
+                        const V ro = R * X + U * Y - into * 20.0;
+
+                        double best = 1e30;
+                        const Capsule* part = nullptr;
+                        for (const auto* c : tile.visible)
+                            if (auto t = hit(ro, into, *c); t && *t < best) best = *t, part = c;
+
+                        V colour;
+                        if (part) {
+                            const V p = ro + into * best;
+                            const V n = normalAt(p, *part);
+                            const double diffuse = std::max(0.0, dot(n, light));
+                            const double rim = std::pow(1.0 - std::max(0.0, -dot(n, into)), 3.0);
+                            const double spec = std::pow(std::max(0.0, dot(n, half)), 40.0);
+                            // A little shadowing from the rest of the body.
+                            bool shadowed = false;
+                            for (const auto& c : parts)
+                                if (&c != part)
+                                    if (auto t = hit(p + n * 1e-3, light, c); t) { shadowed = true; break; }
+                            const double key = shadowed ? 0.25 * diffuse : diffuse;
+                            colour = part->albedo * (0.30 + 0.78 * key) + V(1, 1, 1) * (0.18 * spec + 0.16 * rim);
+                        } else {
+                            // The grass plane, z = 0.
+                            const double t = -ro[2] / into[2];
+                            const V g = ro + into * t;
+                            const bool onFloor = std::abs(g[0]) <= 2.5 && std::abs(g[1]) <= 2.5;
+                            colour = onFloor ? floor : ground;
+                            if (onFloor) {
+                                auto line = [&](double v) {
+                                    const double d = std::abs(v * 2.0 - std::round(v * 2.0)) / 2.0;
+                                    return d < 0.6 / s;
+                                };
+                                if (std::abs(g[0]) < 0.6 / s || std::abs(g[1]) < 0.6 / s) colour = gridMajor;
+                                else if (line(g[0]) || line(g[1])) colour = gridMinor;
+                            }
+                            // Cast shadow, plus a soft darkening where a limb
+                            // comes close to the grass (contact).
+                            double shade = 1.0;
+                            for (const auto* c : tile.shadow)
+                                if (hit(g + V(0, 0, 1e-3), light, *c)) { shade = 0.55; break; }
+                            double contact = 1.0;
+                            for (const auto* c : tile.contact)
+                                contact = std::min(contact, 0.45 + 0.55 * std::min(1.0, std::max(0.0, segmentDistance(g, *c)) / 0.12));
+                            colour = colour * (shade * contact);
+                        }
+                        sum += colour;
+                    }
+                sum /= double(ss * ss);
+                row[px] = cv::Vec3b(cv::saturate_cast<uchar>(255 * sum[0]),
+                                    cv::saturate_cast<uchar>(255 * sum[1]),
+                                    cv::saturate_cast<uchar>(255 * sum[2]));
+            }
+        }
+    });
 }
 
 

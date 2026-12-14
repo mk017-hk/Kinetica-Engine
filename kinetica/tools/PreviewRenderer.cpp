@@ -89,18 +89,67 @@ void detail(cv::Mat& m, const Player& player) {
     text(m, "0.5 m grid", {14, 448}, .48, muted);
 }
 
+/// Bones of Kinetica's 22-joint skeleton plus the model's end points.
+template <class Map>
+void fullSkeleton(cv::Mat& panel, const MotionHero& hero, Map project, bool large) {
+    const int thickness = large ? 6 : 3;
+    auto bone = [&](Point a, Point b, Scalar colour) {
+        cv::line(panel, a, b, ink, thickness + 2, cv::LINE_AA);
+        cv::line(panel, a, b, colour, thickness, cv::LINE_AA);
+    };
+    for (int j = 1; j < JOINT_COUNT; ++j) {
+        const std::string name = JOINT_NAMES[j];
+        const bool left = name.rfind("Left", 0) == 0, right = name.rfind("Right", 0) == 0;
+        bone(project(JOINT_PARENT[j]), project(j), large ? (left ? mint : right ? sky : light) : amber);
+    }
+    if (auto top = project.headTop()) bone(project(static_cast<int>(Joint::Head)), *top, large ? light : amber);
+    if (auto toe = project.leftToe()) bone(project(static_cast<int>(Joint::LeftToeBase)), *toe, large ? mint : amber);
+    if (auto toe = project.rightToe()) bone(project(static_cast<int>(Joint::RightToeBase)), *toe, large ? sky : amber);
+    // Planted feet: the joints the model says are still on this frame.
+    const int feet[4] = {static_cast<int>(Joint::LeftFoot), static_cast<int>(Joint::LeftToeBase),
+                         static_cast<int>(Joint::RightFoot), static_cast<int>(Joint::RightToeBase)};
+    for (int j = 0; j < JOINT_COUNT; ++j) {
+        const int r = large ? (j == 0 ? 9 : 5) : 3;
+        cv::circle(panel, project(j), r + 1, ink, -1, cv::LINE_AA);
+        cv::circle(panel, project(j), r, large ? light : amber, -1, cv::LINE_AA);
+    }
+    for (int k = 0; k < 4; ++k)
+        if (hero.planted[k]) {
+            cv::circle(panel, project(feet[k]), large ? 10 : 6, mint, 2, cv::LINE_AA);
+        }
+}
+
+/// The 22 joints as COCO-17 pixels, for sampling the kit colours.
+std::array<Keypoint2D, COCO_KEYPOINTS> cocoPixels(const MotionHero& hero, const cv::Mat& video) {
+    std::array<Keypoint2D, COCO_KEYPOINTS> out{};
+    const std::pair<int, Joint> map[] = {
+        {5, Joint::LeftArm},      {6, Joint::RightArm},    {7, Joint::LeftForeArm},
+        {8, Joint::RightForeArm}, {9, Joint::LeftHand},    {10, Joint::RightHand},
+        {11, Joint::LeftUpLeg},   {12, Joint::RightUpLeg}, {13, Joint::LeftLeg},
+        {14, Joint::RightLeg},    {15, Joint::LeftFoot},   {16, Joint::RightFoot}};
+    for (const auto& [coco, joint] : map) {
+        const auto& p = hero.pixels[static_cast<int>(joint)];
+        out[coco].position = Vec2(static_cast<float>(p.x / video.cols), static_cast<float>(p.y / video.rows));
+        out[coco].confidence = 1.0f;
+    }
+    return out;
+}
+
 } // namespace
 
 cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraFrame& camera,
-               const pitch::PitchModel& pitch, const std::vector<Player>& players, int focus) {
+               const pitch::PitchModel& pitch, const std::vector<Player>& players, int focus,
+               const MotionHero* motion) {
     cv::Mat out(height, width, CV_8UC3, ink);
     const auto& fit = camera.fit;
     const Player* hero = nullptr;
-    for (const auto& p : players)
-        if (p.id == focus) hero = &p;
-    const std::string subject = hero ? "P" + std::to_string(focus) : "No pose";
+    if (!motion)
+        for (const auto& p : players)
+            if (p.id == focus) hero = &p;
+    const std::string subject =
+        motion ? "Followed" : hero ? "P" + std::to_string(focus) : "No pose";
     text(out, "KINETICA", {24, 54}, 1.17, mint, 2);
-    text(out, "Pitch & pose", {254, 53}, .89, light, 2);
+    text(out, motion ? "Pitch & 3D body" : "Pitch & pose", {254, 53}, .89, light, 2);
     text(out, "FRAME  " + std::to_string(frame), {900, 50}, .62, muted);
     text(out, fixed(frame / fps) + " s   /   " + fixed(fps, 2) + " fps", {1135, 50}, .62, muted);
     const std::string state = !fit.ok ? "NO CAMERA" : camera.continued ? "TRACKED" : "NEW SOLVE";
@@ -134,25 +183,60 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
             const auto& q = p.pixels[i].position;
             return Point(cvRound(q.x * w), cvRound(q.y * h));
         };
-        skeleton(view, p, pixel, false, p.id == focus);
-        if (p.id == focus) {
+        skeleton(view, p, pixel, false, !motion && p.id == focus);
+        if (!motion && p.id == focus) {
             const Point tag = pixel(0) + Point(-18, -19);
             cv::rectangle(view, tag - Point(5, 17), tag + Point(43, 5), amber, -1);
             text(view, subject, tag, .46, ink, 1);
         }
     }
+    if (motion) {
+        struct {
+            const MotionHero& m;
+            double s;
+            Point operator()(int j) const { return at(m.pixels[j]); }
+            Point at(const cv::Point2d& p) const { return Point(cvRound(p.x * s), cvRound(p.y * s)); }
+            std::optional<Point> headTop() const { return m.headTopPixel ? std::optional(at(*m.headTopPixel)) : std::nullopt; }
+            std::optional<Point> leftToe() const { return m.leftToePixel ? std::optional(at(*m.leftToePixel)) : std::nullopt; }
+            std::optional<Point> rightToe() const { return m.rightToePixel ? std::optional(at(*m.rightToePixel)) : std::nullopt; }
+        } pixel{*motion, scale};
+        fullSkeleton(view, *motion, pixel, false);
+        const Point tag = pixel(static_cast<int>(Joint::Head)) + Point(-36, -34);
+        cv::rectangle(view, tag - Point(5, 17), tag + Point(78, 5), amber, -1);
+        text(view, subject, tag, .46, ink, 1);
+    }
 
     const std::string waiting = fit.ok ? "No reliable pose" : "No pitch markings";
     cv::Mat close = out(cv::Rect(1248, 128, 312, 460));
     close.setTo(panel);
-    if (hero)
+    if (motion) {
+        for (int i = -5; i <= 5; ++i) {
+            const float a = i * 0.5f;
+            const Scalar c = i == 0 ? Scalar(108, 88, 66) : Scalar(72, 55, 41);
+            cv::line(close, bodyPoint({a, -2.5, 0}), bodyPoint({a, 2.5, 0}), c, 1, cv::LINE_AA);
+            cv::line(close, bodyPoint({-2.5, a, 0}), bodyPoint({2.5, a, 0}), c, 1, cv::LINE_AA);
+        }
+        struct {
+            const MotionHero& m;
+            Point operator()(int j) const { return bodyPoint(m.body.joints[j]); }
+            std::optional<Point> headTop() const { return m.body.headTop ? std::optional(bodyPoint(*m.body.headTop)) : std::nullopt; }
+            std::optional<Point> leftToe() const { return m.body.leftToeEnd ? std::optional(bodyPoint(*m.body.leftToeEnd)) : std::nullopt; }
+            std::optional<Point> rightToe() const { return m.body.rightToeEnd ? std::optional(bodyPoint(*m.body.rightToeEnd)) : std::nullopt; }
+        } joint{*motion};
+        fullSkeleton(close, *motion, joint, true);
+        text(close, "0.5 m grid   o planted", {14, 448}, .48, muted);
+    } else if (hero)
         detail(close, *hero);
     else
         text(close, waiting, {58, 230}, .62, muted);
 
     cv::Mat body = out(cv::Rect(1584, 128, 312, 460));
     body.setTo(panel);
-    if (hero) {
+    if (motion) {
+        const Kit kit = sampleKit(video, cocoPixels(*motion, video));
+        renderBody(body, motion->body, kit, kBodyView);
+        text(body, kit.sampled ? "Kit colour from frame" : "Kit not visible", {14, 448}, .48, muted);
+    } else if (hero) {
         // Kit colours come from the full-resolution frame, not the letterbox.
         const Kit kit = sampleKit(video, hero->pixels);
         renderBody(body, hero->body, kit, kBodyView);
@@ -163,7 +247,7 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     }
 
     text(out, "04    OVERHEAD", {1248, 624}, .56, light, 2);
-    text(out, std::to_string(players.size()) + " lifted", {1790, 624}, .56, mint, 2);
+    text(out, std::to_string(players.size() + (motion ? 1 : 0)) + " lifted", {1790, 624}, .56, mint, 2);
     cv::Mat plan = out(cv::Rect(1248, 640, 648, 416));
     plan.setTo(Scalar(58, 65, 24));
     const auto& d = pitch.dimensions();
@@ -176,8 +260,8 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
         cv::circle(plan, pt, 7, ink, -1, cv::LINE_AA);
         cv::circle(plan, pt, 5, mint, -1, cv::LINE_AA);
     }
-    if (hero) {
-        auto pt = top(hero->body.groundMetres);
+    if (hero || motion) {
+        auto pt = top(motion ? motion->ground : hero->body.groundMetres);
         cv::circle(plan, pt, 7, amber, -1, cv::LINE_AA);
         cv::circle(plan, pt, 11, amber, 1, cv::LINE_AA);
     }
@@ -185,6 +269,21 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
         text(out, label, {x, 852}, .54, muted);
         text(out, value, {x, 898}, .92, light, 2);
     };
+    if (motion) {
+        metric(24, "FOLLOWED    /    X, Y",
+               fixed(motion->ground.x, 1) + ",  " + fixed(motion->ground.y, 1) + " m");
+        metric(395, "SPEED", motion->speed ? fixed(*motion->speed, 1) + " m/s" : "--");
+        metric(640, "HEIGHT", fixed(motion->standingHeight) + " m");
+        metric(905, "MARKINGS MATCHED", fit.ok ? fixed(100 * fit.markingsExplained, 0) + "%" : "--");
+        cv::line(out, {24, 930}, {1224, 930}, Scalar(79, 64, 50));
+        text(out, "GEM-X 3D body   /   Size and distance set by planted feet on the calibrated pitch.",
+             {24, 972}, .66, muted);
+        text(out, motion->depthFromContact
+                      ? "This frame: a planted foot fixes the distance. Body shape and boots are drawn."
+                      : "This frame: no foot planted; distance carried from nearby frames. Shape is drawn.",
+             {24, 1010}, .66, muted);
+        return out;
+    }
     metric(24, "FOCUS    /    X, Y",
            hero ? fixed(hero->body.groundMetres.x, 1) + ",  " +
                       fixed(hero->body.groundMetres.y, 1) + " m"

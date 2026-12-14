@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <tuple>
 #include <vector>
 
 namespace preview {
@@ -175,73 +176,9 @@ double segmentDistance(const V& p, const Capsule& c) {
 
 V albedo(const cv::Vec3b& c) { return V(c[0], c[1], c[2]) / 255.0; }
 
-} // namespace
-
-void renderBody(cv::Mat& panel, const hm::pitch::GroundedPose& body, const Kit& kit,
-                const BodyView& view) {
-    const auto& J = body.joints;
-    auto good = [&](int i) { return J[i].confidence >= kConfident; };
-    auto at = [&](int i) {
-        const auto& v = J[i].position;
-        return V(v.x - body.groundMetres.x, v.y - body.groundMetres.y, v.z);
-    };
-    auto mid = [](const V& a, const V& b) { return (a + b) * 0.5; };
-    auto lerp = [](const V& a, const V& b, double t) { return a + (b - a) * t; };
-
-    // Neutral "mould" grey for anything that is not kit: head, forearms,
-    // knees. No skin tone or hair is invented.
-    const V mould(0.70, 0.70, 0.68), boot(0.13, 0.13, 0.14);
-    const V shirt = albedo(kit.shirt), shorts = albedo(kit.shorts), socks = albedo(kit.socks);
-
-    std::vector<Capsule> parts;
-    auto add = [&](const V& a, const V& b, double r, const V& colour) { parts.push_back({a, b, r, colour}); };
-
-    const bool torso = good(LShoulder) && good(RShoulder) && good(LHip) && good(RHip);
-    if (torso) {
-        const V ls = at(LShoulder), rs = at(RShoulder), lh = at(LHip), rh = at(RHip);
-        const V sm = mid(ls, rs), hm = mid(lh, rh);
-        add(lerp(sm, hm, 0.08), lerp(hm, sm, 0.05), 0.13, shirt);   // trunk
-        add(lerp(ls, rs, 0.08), lerp(rs, ls, 0.08), 0.075, shirt);   // shoulder line
-        add(lerp(ls, lh, 0.1), lerp(lh, ls, 0.15), 0.09, shirt);     // left flank
-        add(lerp(rs, rh, 0.1), lerp(rh, rs, 0.15), 0.09, shirt);     // right flank
-        add(lh, rh, 0.10, shorts);                                    // pelvis
-        // Neck and head, above the shoulders. The head sits where the face
-        // keypoints put it; the neck joins it to the shoulder line.
-        std::optional<V> head;
-        if (good(LEar) && good(REar)) head = mid(at(LEar), at(REar));
-        else if (good(Nose)) head = at(Nose);
-        else if (good(LEye) && good(REye)) head = mid(at(LEye), at(REye));
-        if (head) {
-            add(sm, lerp(sm, *head, 0.55), 0.05, mould);
-            add(*head, *head, 0.105, mould);
-        }
-    }
-    for (auto [s, e, w] : {std::tuple{LShoulder, LElbow, LWrist}, std::tuple{RShoulder, RElbow, RWrist}}) {
-        if (!good(s) || !good(e)) continue;
-        const V S = at(s), E = at(e);
-        add(S, lerp(S, E, 0.5), 0.058, shirt);        // sleeve
-        add(lerp(S, E, 0.5), E, 0.048, mould);
-        if (good(w)) {
-            const V W = at(w);
-            add(E, W, 0.040, mould);
-            add(W, W, 0.045, mould);
-        }
-    }
-    for (auto [h, k, a] : {std::tuple{LHip, LKnee, LAnkle}, std::tuple{RHip, RKnee, RAnkle}}) {
-        if (!good(h) || !good(k)) continue;
-        const V H = at(h), K = at(k);
-        add(H, lerp(H, K, 0.45), 0.088, shorts);
-        add(lerp(H, K, 0.45), K, 0.068, mould);
-        if (good(a)) {
-            const V A = at(a);
-            add(K, lerp(K, A, 0.2), 0.058, mould);
-            add(lerp(K, A, 0.2), A, 0.052, socks);
-            // Boot: straight down from the ankle to the grass. COCO-17 has no
-            // toe point, so its direction is not known and is not guessed.
-            add(A, V(A[0], A[1], 0.045), 0.05, boot);
-        }
-    }
-
+/// Ray-trace capsules over a grass plane with a 5 m grid, lit from above
+/// the viewer's left, into `panel`.
+void trace(cv::Mat& panel, const std::vector<Capsule>& parts, const BodyView& view) {
     // View basis. `right` and `up` span the screen; `into` points away from
     // the viewer, down towards the grass.
     const V R = unit(view.right), U = unit(view.up);
@@ -317,6 +254,138 @@ void renderBody(cv::Mat& panel, const hm::pitch::GroundedPose& body, const Kit& 
                                 cv::saturate_cast<uchar>(255 * sum[2]));
         }
     }
+}
+
+
+} // namespace
+
+void renderBody(cv::Mat& panel, const hm::pitch::GroundedPose& body, const Kit& kit,
+                const BodyView& view) {
+    const auto& J = body.joints;
+    auto good = [&](int i) { return J[i].confidence >= kConfident; };
+    auto at = [&](int i) {
+        const auto& v = J[i].position;
+        return V(v.x - body.groundMetres.x, v.y - body.groundMetres.y, v.z);
+    };
+    auto mid = [](const V& a, const V& b) { return (a + b) * 0.5; };
+    auto lerp = [](const V& a, const V& b, double t) { return a + (b - a) * t; };
+
+    // Neutral "mould" grey for anything that is not kit: head, forearms,
+    // knees. No skin tone or hair is invented.
+    const V mould(0.70, 0.70, 0.68), boot(0.13, 0.13, 0.14);
+    const V shirt = albedo(kit.shirt), shorts = albedo(kit.shorts), socks = albedo(kit.socks);
+
+    std::vector<Capsule> parts;
+    auto add = [&](const V& a, const V& b, double r, const V& colour) { parts.push_back({a, b, r, colour}); };
+
+    const bool torso = good(LShoulder) && good(RShoulder) && good(LHip) && good(RHip);
+    if (torso) {
+        const V ls = at(LShoulder), rs = at(RShoulder), lh = at(LHip), rh = at(RHip);
+        const V sm = mid(ls, rs), hm = mid(lh, rh);
+        add(lerp(sm, hm, 0.08), lerp(hm, sm, 0.05), 0.13, shirt);   // trunk
+        add(lerp(ls, rs, 0.08), lerp(rs, ls, 0.08), 0.075, shirt);   // shoulder line
+        add(lerp(ls, lh, 0.1), lerp(lh, ls, 0.15), 0.09, shirt);     // left flank
+        add(lerp(rs, rh, 0.1), lerp(rh, rs, 0.15), 0.09, shirt);     // right flank
+        add(lh, rh, 0.10, shorts);                                    // pelvis
+        // Neck and head, above the shoulders. The head sits where the face
+        // keypoints put it; the neck joins it to the shoulder line.
+        std::optional<V> head;
+        if (good(LEar) && good(REar)) head = mid(at(LEar), at(REar));
+        else if (good(Nose)) head = at(Nose);
+        else if (good(LEye) && good(REye)) head = mid(at(LEye), at(REye));
+        if (head) {
+            add(sm, lerp(sm, *head, 0.55), 0.05, mould);
+            add(*head, *head, 0.105, mould);
+        }
+    }
+    for (auto [s, e, w] : {std::tuple{LShoulder, LElbow, LWrist}, std::tuple{RShoulder, RElbow, RWrist}}) {
+        if (!good(s) || !good(e)) continue;
+        const V S = at(s), E = at(e);
+        add(S, lerp(S, E, 0.5), 0.058, shirt);        // sleeve
+        add(lerp(S, E, 0.5), E, 0.048, mould);
+        if (good(w)) {
+            const V W = at(w);
+            add(E, W, 0.040, mould);
+            add(W, W, 0.045, mould);
+        }
+    }
+    for (auto [h, k, a] : {std::tuple{LHip, LKnee, LAnkle}, std::tuple{RHip, RKnee, RAnkle}}) {
+        if (!good(h) || !good(k)) continue;
+        const V H = at(h), K = at(k);
+        add(H, lerp(H, K, 0.45), 0.088, shorts);
+        add(lerp(H, K, 0.45), K, 0.068, mould);
+        if (good(a)) {
+            const V A = at(a);
+            add(K, lerp(K, A, 0.2), 0.058, mould);
+            add(lerp(K, A, 0.2), A, 0.052, socks);
+            // Boot: straight down from the ankle to the grass. COCO-17 has no
+            // toe point, so its direction is not known and is not guessed.
+            add(A, V(A[0], A[1], 0.045), 0.05, boot);
+        }
+    }
+
+    trace(panel, parts, view);
+}
+
+void renderBody(cv::Mat& panel, const SkeletonBody& body, const Kit& kit, const BodyView& view) {
+    using hm::Joint;
+    auto at = [&](Joint j) {
+        const auto& v = body.joints[static_cast<std::size_t>(j)];
+        return V(v.x, v.y, v.z);
+    };
+    auto vec = [](const hm::Vec3& v) { return V(v.x, v.y, v.z); };
+    auto lerp = [](const V& a, const V& b, double t) { return a + (b - a) * t; };
+    const V mould(0.70, 0.70, 0.68), boot(0.13, 0.13, 0.14);
+    const V shirt = albedo(kit.shirt), shorts = albedo(kit.shorts), socks = albedo(kit.socks);
+    std::vector<Capsule> parts;
+    auto add = [&](const V& a, const V& b, double r, const V& colour) { parts.push_back({a, b, r, colour}); };
+
+    // Trunk: up the spine, with the shirt filled out between the shoulder
+    // joints and the hip joints.
+    const V hips = at(Joint::Hips), chest = at(Joint::Spine2), neck = at(Joint::Neck);
+    const V ls = at(Joint::LeftArm), rs = at(Joint::RightArm);
+    const V lh = at(Joint::LeftUpLeg), rh = at(Joint::RightUpLeg);
+    add(lerp(hips, chest, 0.05), at(Joint::Spine1), 0.125, shirt);
+    add(at(Joint::Spine1), lerp(chest, neck, 0.2), 0.13, shirt);
+    add(lerp(ls, rs, 0.08), lerp(rs, ls, 0.08), 0.075, shirt);   // shoulder line
+    add(lerp(ls, lh, 0.1), lerp(lh, ls, 0.15), 0.09, shirt);     // flanks
+    add(lerp(rs, rh, 0.1), lerp(rh, rs, 0.15), 0.09, shirt);
+    add(at(Joint::LeftShoulder), ls, 0.065, shirt);              // collarbones
+    add(at(Joint::RightShoulder), rs, 0.065, shirt);
+    add(lh, rh, 0.10, shorts);                                    // pelvis
+    // Neck and head. The model's head joint is at the base of the skull; the
+    // head is centred halfway to the top of the head when that is known.
+    const V head = at(Joint::Head);
+    const V centre = body.headTop ? lerp(head, vec(*body.headTop), 0.45) : head + V(0, 0, 0.09);
+    add(neck, head, 0.052, mould);
+    add(centre, centre, 0.105, mould);
+
+    for (auto [s, e, w] : {std::tuple{Joint::LeftArm, Joint::LeftForeArm, Joint::LeftHand},
+                           std::tuple{Joint::RightArm, Joint::RightForeArm, Joint::RightHand}}) {
+        const V S = at(s), E = at(e), W = at(w);
+        add(S, lerp(S, E, 0.5), 0.058, shirt);   // sleeve
+        add(lerp(S, E, 0.5), E, 0.048, mould);
+        add(E, W, 0.040, mould);
+        add(W, W, 0.045, mould);
+    }
+    for (auto [h, k, a, t, end] :
+         {std::tuple{Joint::LeftUpLeg, Joint::LeftLeg, Joint::LeftFoot, Joint::LeftToeBase, body.leftToeEnd},
+          std::tuple{Joint::RightUpLeg, Joint::RightLeg, Joint::RightFoot, Joint::RightToeBase, body.rightToeEnd}}) {
+        const V H = at(h), K = at(k), A = at(a), T = at(t);
+        add(H, lerp(H, K, 0.45), 0.088, shorts);
+        add(lerp(H, K, 0.45), K, 0.068, mould);
+        add(K, lerp(K, A, 0.2), 0.058, mould);
+        add(lerp(K, A, 0.2), A, 0.052, socks);
+        // Boot along the measured foot: heel below the ankle, then ankle to
+        // the ball of the foot, then on to the toe tip.
+        const V along = unit(T - A);
+        V down = V(0, 0, -1) - along * dot(V(0, 0, -1), along);
+        down = dot(down, down) > 1e-9 ? unit(down) : V(0, 0, -1);
+        add(A + down * 0.045 - along * 0.03, A, 0.05, boot);
+        add(A, T, 0.048, boot);
+        if (end) add(T, vec(*end), 0.038, boot);
+    }
+    trace(panel, parts, view);
 }
 
 } // namespace preview

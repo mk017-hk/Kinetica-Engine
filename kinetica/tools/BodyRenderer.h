@@ -5,6 +5,7 @@
 #include <opencv2/core.hpp>
 
 #include <array>
+#include <optional>
 
 namespace preview {
 
@@ -47,5 +48,19 @@ struct BodyView {
 /// in real metres, and depth within the body is not measured.
 void renderBody(cv::Mat& panel, const hm::pitch::GroundedPose& body, const Kit& kit,
                 const BodyView& view = {});
+
+/// A full skeleton from the 3D body model: Kinetica's 22 joints plus the end
+/// points the model also gives (top of the head, tips of the toes), in pitch
+/// metres relative to the point on the grass below the hips.
+struct SkeletonBody {
+    std::array<hm::Vec3, hm::JOINT_COUNT> joints{};
+    std::optional<hm::Vec3> headTop, leftToeEnd, rightToeEnd;
+};
+
+/// The same shaded mannequin over a full skeleton. Every joint is placed by
+/// the body model, so every limb is drawn, and the boots point along the
+/// measured foot (ankle to toe) instead of straight down. Limb thickness is
+/// still a display choice.
+void renderBody(cv::Mat& panel, const SkeletonBody& body, const Kit& kit, const BodyView& view = {});
 
 } // namespace preview

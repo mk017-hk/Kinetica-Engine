@@ -20,6 +20,7 @@
 #include <thread>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -71,6 +72,10 @@ struct Args {
     std::string poseModel;
     float  confidence   = 0.35f;
     int    maxFrames    = 0;        // 0 = all
+    int    stride       = 1;        // process every Nth frame
+    int    startFrame   = 0;        // skip this many frames first
+    std::string csvPath;            // per-sample stats for segment picking
+    bool   writeVideo   = true;
     int    detSize      = 640;
     int    maxDetections = 30;
     bool   drawPose     = true;
@@ -93,7 +98,13 @@ Required:
 
 Options:
   --conf <float>        Detection confidence threshold (default 0.35)
-  --max-frames <n>      Stop after n frames (default: whole video)
+  --max-frames <n>      Stop after n PROCESSED frames (default: whole video)
+  --stride <n>          Only process every nth frame; others are skipped
+                        cheaply without decoding. Use for surveying long
+                        footage (e.g. --stride 150 = one sample per 5s @30fps)
+  --start <n>           Skip n frames before starting
+  --csv <path>          Write per-sample stats (frame,time,detections,tracked)
+  --no-video            Do not write an output video (survey mode)
   --det-size <n>        Detector input square size (default 640)
   --max-det <n>         Max detections kept per frame (default 30)
   --no-pose             Detection and tracking only, skip pose
@@ -123,6 +134,10 @@ bool parseArgs(int argc, char** argv, Args& a) {
         else if (s == "--pose")              { a.poseModel = next("--pose"); }
         else if (s == "--conf")              { a.confidence = std::stof(next("--conf")); }
         else if (s == "--max-frames")        { a.maxFrames = std::stoi(next("--max-frames")); }
+        else if (s == "--stride")            { a.stride = std::max(1, std::stoi(next("--stride"))); }
+        else if (s == "--start")             { a.startFrame = std::stoi(next("--start")); }
+        else if (s == "--csv")               { a.csvPath = next("--csv"); }
+        else if (s == "--no-video")          { a.writeVideo = false; }
         else if (s == "--det-size")          { a.detSize = std::stoi(next("--det-size")); }
         else if (s == "--max-det")           { a.maxDetections = std::stoi(next("--max-det")); }
         else if (s == "--no-pose")           { a.drawPose = false; }
@@ -236,18 +251,40 @@ int main(int argc, char** argv) {
     hm::tracking::MultiPlayerTracker tracker;
 
     // ---- Open the writer --------------------------------------------------
-    cv::VideoWriter writer(args.output,
-                           cv::VideoWriter::fourcc('m', 'p', '4', 'v'),
-                           fpsIn, cv::Size(width, height));
-    if (!writer.isOpened()) {
-        std::cerr << "Error: could not open output video for writing: " << args.output << "\n";
-        return 1;
+    cv::VideoWriter writer;
+    if (args.writeVideo) {
+        // When striding, the output plays back at the sampled rate so the
+        // result stays in sync with real time.
+        const double outFps = std::max(1.0, fpsIn / args.stride);
+        writer.open(args.output, cv::VideoWriter::fourcc('m', 'p', '4', 'v'),
+                    outFps, cv::Size(width, height));
+        if (!writer.isOpened()) {
+            std::cerr << "Error: could not open output video for writing: "
+                      << args.output << "\n";
+            return 1;
+        }
+    }
+
+    std::ofstream csv;
+    if (!args.csvPath.empty()) {
+        csv.open(args.csvPath);
+        if (!csv) {
+            std::cerr << "Error: could not open CSV for writing: " << args.csvPath << "\n";
+            return 1;
+        }
+        csv << "frame,seconds,detections,tracked\n";
+    }
+
+    // Seek past the lead-in without decoding it fully.
+    for (int i = 0; i < args.startFrame; ++i) {
+        if (!cap.grab()) break;
     }
 
     // ---- Main loop --------------------------------------------------------
     double detMs = 0.0, poseMs = 0.0, trackMs = 0.0, drawMs = 0.0, ioMs = 0.0;
     long   totalDetections = 0, totalPoses = 0;
-    int    frameIdx = 0;
+    int    frameIdx = 0;      // samples actually processed
+    int    srcIdx   = 0;      // frames read from the source
     int    maxConcurrent = 0;
 
     const auto wallStart = Clock::now();
@@ -257,6 +294,12 @@ int main(int argc, char** argv) {
         auto t = Clock::now();
         if (!cap.read(frame) || frame.empty()) break;
         ioMs += msSince(t);
+
+        const int sourceFrame = args.startFrame + srcIdx;
+        ++srcIdx;
+
+        // Skip the frames between samples without running any inference.
+        if (args.stride > 1 && (srcIdx - 1) % args.stride != 0) continue;
 
         if (args.maxFrames > 0 && frameIdx >= args.maxFrames) break;
 
@@ -292,7 +335,7 @@ int main(int argc, char** argv) {
         // Tracking → persistent IDs
         t = Clock::now();
         auto tracked = tracker.processFrame(players, poses, frameIdx,
-                                            frameIdx / fpsIn);
+                                            sourceFrame / fpsIn);
         trackMs += msSince(t);
 
         // Draw
@@ -344,7 +387,7 @@ int main(int argc, char** argv) {
         // HUD
         {
             std::ostringstream hud;
-            hud << "frame " << frameIdx
+            hud << "frame " << sourceFrame
                 << "   players " << tracked.players.size()
                 << "   ids " << tracker.totalPlayersTracked();
             cv::rectangle(frame, cv::Rect(0, 0, width, 28), cv::Scalar(0, 0, 0), cv::FILLED);
@@ -353,8 +396,13 @@ int main(int argc, char** argv) {
         }
         drawMs += msSince(t);
 
+        if (csv) {
+            csv << sourceFrame << ',' << (sourceFrame / fpsIn) << ','
+                << players.size() << ',' << tracked.players.size() << '\n';
+        }
+
         t = Clock::now();
-        writer.write(frame);
+        if (args.writeVideo) writer.write(frame);
         ioMs += msSince(t);
 
         ++frameIdx;
@@ -364,7 +412,8 @@ int main(int argc, char** argv) {
     }
 
     const double wallMs = msSince(wallStart);
-    writer.release();
+    if (args.writeVideo) writer.release();
+    if (csv) { csv.flush(); csv.close(); }
     cap.release();
 
     if (frameIdx == 0) {
@@ -376,7 +425,7 @@ int main(int argc, char** argv) {
     auto per = [&](double total) { return total / frameIdx; };
     std::cout << "\r" << std::string(40, ' ') << "\r";
     std::cout << std::fixed << std::setprecision(1);
-    std::cout << "\n  Frames processed      : " << frameIdx << "\n"
+    std::cout << "\n  Samples processed     : " << frameIdx << "\n"
               << "  Player detections     : " << totalDetections
               << "  (avg " << std::setprecision(2)
               << (static_cast<double>(totalDetections) / frameIdx) << "/frame, max "

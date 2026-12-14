@@ -3,6 +3,7 @@
 #include "Kinetica/core/Logger.h"
 #include "LineCorrespondences.h"
 
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -745,11 +746,20 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
         CameraPose pose;
         float cost;
     };
+    // Every candidate camera is scored on its own, so they are scored in
+    // parallel. Each result goes into its own slot and the list is rebuilt in
+    // the original order, so the outcome is exactly that of a plain loop.
+    const auto cameras = detail::correspondenceCameras(lines, frameSize, cfg);
+    std::vector<std::optional<float>> costs(cameras.size());
+    cv::parallel_for_(cv::Range(0, static_cast<int>(cameras.size())), [&](const cv::Range& range) {
+        for (int i = range.start; i < range.end; ++i) {
+            const auto score = impl_->score(cameras[static_cast<size_t>(i)], field);
+            if (score.valid()) costs[static_cast<size_t>(i)] = score.cost();
+        }
+    });
     std::vector<Candidate> candidates;
-    for (const auto& pose : detail::correspondenceCameras(lines, frameSize, cfg)) {
-        const auto score = impl_->score(pose, field);
-        if (score.valid()) candidates.push_back({pose, score.cost()});
-    }
+    for (size_t i = 0; i < cameras.size(); ++i)
+        if (costs[i]) candidates.push_back({cameras[i], *costs[i]});
 
     if (candidates.empty()) {
         result.failureReason = "insufficient matching pitch lines or circle for a plausible camera";
@@ -788,10 +798,15 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
     if (seeds.empty()) seeds.push_back(candidates.front());
 
     // --- Polish each seed ---------------------------------------------------
-    for (auto& seed : seeds) {
-        seed.pose = impl_->refine(seed.pose, field, frameSize, cfg.refineIterations);
-        seed.cost = impl_->score(seed.pose, field).cost();
-    }
+    // The seeds are independent searches, so they run in parallel; each one
+    // only touches its own entry.
+    cv::parallel_for_(cv::Range(0, static_cast<int>(seeds.size())), [&](const cv::Range& range) {
+        for (int i = range.start; i < range.end; ++i) {
+            auto& seed = seeds[static_cast<size_t>(i)];
+            seed.pose = impl_->refine(seed.pose, field, frameSize, cfg.refineIterations);
+            seed.cost = impl_->score(seed.pose, field).cost();
+        }
+    });
     std::stable_sort(seeds.begin(), seeds.end(),
                      [](const Candidate& a, const Candidate& b) { return a.cost < b.cost; });
 

@@ -36,20 +36,45 @@ Full match is 88 minutes, available as 854×480 h.264 and 1920×1080 MPEG2-TS.
 The 1080p source is ~13 GB, so segments are extracted by byte range rather
 than downloaded whole.
 
-### Full match (supplied under written permission)
+### Manchester United vs Manchester City — Premier League broadcast
 
 | | |
 |---|---|
+| Content | Televised Premier League match, Old Trafford. Broadcast feed with league and broadcaster graphics |
 | Source | Supplied by the project owner |
-| Licence | Written permission from the rights holder |
+| Licence | Written permission, held privately by the project owner |
 | R&D use | Yes |
-| Derived-data use | **Yes** — permission covers animation data derived from the footage |
-| Document | Held privately by the project owner, not in this repository |
-| Used for | *(to be filled in when registered)* |
+| Derived-data use | Yes, per the project owner |
+| Document | **Not in this repository.** Held privately by the project owner |
+| Format | 1920×1080, **25 fps**, h264, 145,462 frames, 97 min, 2.7 GB |
+| Used for | Full-match survey; segment extraction for Milestones 3–6 |
 
-> Details of this entry — the match, the rights holder and the terms — are to
-> be completed when the footage is registered. Do not paste the permission
-> document or any personal contact details into this file.
+> This is broadcast footage, not a fixed-camera recording. Anyone picking this
+> up should confirm the scope of the permission with the project owner before
+> relying on it for a shipped dataset — broadcast sport is licensed by the
+> competition and its broadcasters, and the terms are specific to this project.
+
+**Note the frame rate.** This match is 25 fps, while the CC0 clip is 30 fps.
+Clip timings, velocity calculations and any FPS target must use the source
+rate, not an assumed 30.
+
+## Which footage to use for what
+
+The two registered clips are complementary, and the broadcast is the *harder*
+of the two for the geometry work:
+
+| | CC0 school match | Premier League broadcast |
+|---|---|---|
+| Camera | Fixed, wide | Cuts, pans, zooms, replays |
+| Players in frame | 12–16 | Often 3–6 on tight shots |
+| Tracking | Continuous | Cuts break tracks by design |
+| Pitch calibration | One homography | Must be re-estimated per frame |
+
+Develop tracking and pitch calibration against the fixed-camera clip, where
+the geometry is stable, then prove it on the broadcast. Shot-boundary
+detection is a prerequisite for using broadcast footage at all: a track must
+not be carried across a camera cut, and replays and crowd shots should be
+skipped rather than analysed.
 
 ## Working with a full match
 

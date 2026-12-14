@@ -292,14 +292,22 @@ int main(int argc, char** argv) {
 
     while (true) {
         auto t = Clock::now();
+
+        // Only fully decode the frames we are going to use. grab() advances
+        // the demuxer without the colour conversion and copy that read()
+        // performs, which is most of the per-frame cost at 1080p.
+        if (args.stride > 1 && (srcIdx % args.stride) != 0) {
+            if (!cap.grab()) break;
+            ioMs += msSince(t);
+            ++srcIdx;
+            continue;
+        }
+
         if (!cap.read(frame) || frame.empty()) break;
         ioMs += msSince(t);
 
         const int sourceFrame = args.startFrame + srcIdx;
         ++srcIdx;
-
-        // Skip the frames between samples without running any inference.
-        if (args.stride > 1 && (srcIdx - 1) % args.stride != 0) continue;
 
         if (args.maxFrames > 0 && frameIdx >= args.maxFrames) break;
 
@@ -399,6 +407,7 @@ int main(int argc, char** argv) {
         if (csv) {
             csv << sourceFrame << ',' << (sourceFrame / fpsIn) << ','
                 << players.size() << ',' << tracked.players.size() << '\n';
+            csv.flush();   // a long survey must survive being interrupted
         }
 
         t = Clock::now();

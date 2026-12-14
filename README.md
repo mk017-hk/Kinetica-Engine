@@ -1,12 +1,31 @@
 # Kinetica Engine
 
-Kinetica turns football video into a preview of how players move on the pitch.
-The current Milestone 4 tool draws the measured skeletons over the broadcast,
-shows a selected pose from a second angle, both as a skeleton and as a shaded
-body wearing the player's kit colours, and puts all accepted positions on an
-overhead pitch. The body's shape is drawn around the measured joints; only the
-joints are measured. [STATUS.md](STATUS.md) records the measurements and limits.
-The separate full-match exporter still requires a missing depth model.
+Kinetica turns football broadcast video into 3D animation of each player. The
+goal is game-ready clips for the UE5 Mannequin with no foot sliding, jitter or
+popping. The engine is C++20, with one Python stage for the 3D body model. It
+runs on a CPU; a GPU is optional. Apple Silicon (with CoreML) and Windows are
+targets that still need on-device testing.
+
+What works today (Milestone 4, awaiting review):
+
+- **Four-view preview.** The measured skeletons drawn over the broadcast; a
+  selected pose from a second angle, as a skeleton and as a shaded body in
+  the player's kit colours; and every accepted position on an overhead
+  pitch. The shaded body is drawn around the measured joints; only the
+  joints are measured.
+- **Camera from the pitch markings.** The broadcast camera's position,
+  rotation and zoom are solved from the lines and the centre circle, so
+  positions come out in pitch metres.
+- **Full 3D body for one followed player.** NVIDIA GEM-X estimates 77 joints,
+  toes included, from the single camera. Kinetica sizes the body so planted
+  feet rest on the grass and places it on the calibrated pitch.
+
+Not solved yet: planted feet still slide, mostly because the camera fit
+wobbles from frame to frame. Following players through a whole match
+(Milestone 3) is unverified, and the Unreal export (Milestone 5) has not
+started.
+[STATUS.md](STATUS.md) records the measurements and limits. The separate
+full-match exporter still requires a depth model.
 
 ## Build and run the preview
 

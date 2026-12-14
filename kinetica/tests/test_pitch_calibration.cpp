@@ -443,25 +443,42 @@ TEST_F(Calibration, TrackingAcrossACutFailsRatherThanDrifting) {
     }
 }
 
-// A full search recovers panned views that tracking cannot follow — which is
-// what makes recovery after a cut possible — but it does so unreliably, and
-// this test is written to say so rather than to hide it.
-//
-// Measured across this sweep on noise-free renders, the search finds the
-// camera for roughly two thirds of them. Which two thirds is not a question of
-// how far the camera has panned: 6 degrees succeeds, 11 fails, 14 succeeds, 20
-// fails, 26 succeeds. The search is a grid of camera parameters followed by a
-// local descent from the best few, so whether a view is solved comes down to
-// whether a grid point happens to fall in the right basin, and a slightly
-// different view shifts the basins. It is a lottery with good odds, not a
-// capability with an edge.
-//
-// So the test asserts the two things that are actually true and actually
-// matter. Soundness: whenever the search reports success, the answer is right,
-// because a confidently wrong camera is far worse downstream than a refusal.
-// And a floor on the hit rate, so that a change which quietly stops the search
-// working is caught. Pinning a single pan angle would only record which
-// lottery tickets today's grid happens to hold.
+// Four straight lines alone must seed the physical solve. Suppress all
+// circle evidence and feed perfect but unlabelled penalty box segments.
+TEST_F(Calibration, FourBoxSidesDetermineAnOffCentreRolledCamera) {
+    CameraPose truth = mainCamera();
+    truth.pan = 0.60f;
+    truth.x = 5;
+    truth.roll = 0.03f;
+    const auto H = pitchToImage(truth);
+    ASSERT_TRUE(H);
+    LineDetectionResult lines;
+    lines.pitchVisible = true;
+    lines.markingMask = cv::Mat::zeros(kH, kW, CV_8U);
+    for (const auto& s : pitch_.segments()) {
+        auto a = H->map(s.a), b = H->map(s.b);
+        if (!a || !b) continue;
+        cv::line(lines.markingMask, {cvRound(a->x),cvRound(a->y)},
+                 {cvRound(b->x),cvRound(b->y)}, cv::Scalar(255), 3);
+        const bool side = s.a.y == s.b.y && std::abs(s.a.y) > 20 && std::abs(s.a.y) < 21;
+        if ((s.a.x == s.b.x && (s.a.x == 36 || s.a.x == 52.5f)) ||
+            (side && std::min(s.a.x,s.b.x) > 0))
+            lines.segments.push_back({*b,*a});
+    }
+    ASSERT_EQ(lines.segments.size(), 4u);
+    const auto r = calibrator_.calibrate(lines, {kW,kH});
+    ASSERT_TRUE(r.ok) << r.failureReason;
+    EXPECT_NEAR(r.pose.focalPx, truth.focalPx, 25);
+    EXPECT_NEAR(r.pose.roll, truth.roll, 0.01);
+    for (Vec2 point : {Vec2{36,12}, Vec2{46,-12}, Vec2{31,3}}) {
+        auto back = r.imageToPitch.map(*H->map(point));
+        ASSERT_TRUE(back);
+        EXPECT_LT((*back-point).length(), 0.5);
+    }
+}
+
+// A high hit rate is useful only if each accepted camera also puts the
+// visible grid points back in the right place. Exercise both conditions.
 TEST_F(Calibration, AFullSearchRecoversPannedViewsAndNeverLiesWhenItFails) {
     const float pans[] = {0.0f, 0.05f, 0.10f, 0.15f, 0.20f, 0.25f, 0.30f, 0.35f, 0.45f};
     const float zooms[] = {1.0f, 1.15f};
@@ -519,9 +536,7 @@ TEST_F(Calibration, AFullSearchRecoversPannedViewsAndNeverLiesWhenItFails) {
         }
     }
 
-    // Half of the sweep, against a measured rate of about two thirds. Below
-    // this the search has stopped doing its job rather than been unlucky.
-    EXPECT_GE(solved * 2, attempts)
+    EXPECT_GE(solved, 15)
         << "only " << solved << " of " << attempts << " panned views were recovered";
 }
 

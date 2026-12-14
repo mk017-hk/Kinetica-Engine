@@ -134,31 +134,10 @@ struct CalibratorConfig {
     int minVisibleModelPoints = 120;
 
     // --- Search ---
-    /// Camera positions to try, as (distance outside the touchline, height) in
-    /// metres. A broadcast main camera is typically 10-30 m back and 15-25 m up.
-    std::vector<std::pair<float, float>> seedPositions = {
-        {12.0f, 14.0f}, {20.0f, 20.0f}, {30.0f, 26.0f}, {45.0f, 34.0f}};
-
-    /// Pan values to try in the coarse sweep, in degrees.
-    float panSweepDegrees = 55.0f;
-    int panSteps = 15;
-    /// Focal lengths to try, as a geometric sweep between these bounds.
-    float minFocalPx = 700.0f;
-    float maxFocalPx = 6000.0f;
-    int focalSteps = 14;
-    /// Tilt values to try, swept between aiming at the far touchline and
-    /// aiming at the near one. Tilt, focal length and height are strongly
-    /// coupled, so this needs real resolution.
-    int tiltSteps = 9;
-
     /// How many of the best coarse candidates to polish.
-    int refineCandidates = 24;
+    int refineCandidates = 4;
     /// Iterations of the local search applied to each.
     int refineIterations = 220;
-
-    /// Try the camera on both sides of the pitch. Broadcast main cameras are
-    /// almost always on one side, but which side is a property of the ground.
-    bool searchBothSides = true;
 
     /// Scale the marking mask to this height before scoring, or 0 to score on
     /// the mask exactly as the detector produced it.

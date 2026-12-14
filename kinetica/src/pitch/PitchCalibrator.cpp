@@ -1,6 +1,7 @@
 #include "Kinetica/pitch/PitchCalibrator.h"
 
 #include "Kinetica/core/Logger.h"
+#include "LineCorrespondences.h"
 
 #include <opencv2/imgproc.hpp>
 
@@ -16,8 +17,6 @@ namespace hm::pitch {
 
 namespace {
 
-constexpr const char* TAG = "PitchCalibrator";
-constexpr float kPi = 3.14159265358979323846f;
 
 /// Score of a candidate camera against one frame's markings.
 ///
@@ -497,7 +496,7 @@ struct PitchCalibrator::Impl {
         // quarter leaves a number that means what it claims to: how closely
         // the lines that are genuinely pitch markings sit on the model.
         const auto keep = std::max<std::size_t>(1, (n * 3) / 4);
-        std::partial_sort(distances.begin(),
+        std::nth_element(distances.begin(),
                           distances.begin() + static_cast<std::ptrdiff_t>(keep),
                           distances.end());
         const double sum =
@@ -742,85 +741,18 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
     }
 
     const auto& cfg = impl_->config;
-    const float halfWidth = impl_->pitch.dimensions().halfWidth();
-
-    // --- Coarse sweep -------------------------------------------------------
-    // Enumerate plausible cameras and score each. This is the expensive part
-    // and only runs for the first frame of a shot.
     struct Candidate {
         CameraPose pose;
-        float cost = std::numeric_limits<float>::max();
+        float cost;
     };
     std::vector<Candidate> candidates;
-
-    std::vector<float> sides;
-    sides.push_back(-1.0f);
-    if (cfg.searchBothSides) sides.push_back(1.0f);
-
-    for (float side : sides) {
-        for (const auto& [offset, height] : cfg.seedPositions) {
-            const float camY = side * (halfWidth + offset);
-            // Tilt is swept directly rather than derived from an aim point.
-            // Tilt, focal length and height are strongly coupled — a higher,
-            // more steeply angled camera looks much like a longer lens — so
-            // the sweep has to cover tilt properly or the polish step starts
-            // in the wrong basin and converges on a plausible-looking camera
-            // with the pitch at the wrong scale.
-            //
-            // The useful range runs from aiming at the far touchline (the
-            // shallowest sensible angle) to aiming at the near one.
-            const float toFar = std::abs(camY) + halfWidth;
-            const float toNear = std::max(1.0f, std::abs(camY) - halfWidth);
-            const float tiltMin = std::atan2(height, toFar);
-            const float tiltMax = std::atan2(height, toNear);
-
-            for (int ti = 0; ti < std::max(1, cfg.tiltSteps); ++ti) {
-                const float tt = cfg.tiltSteps <= 1
-                                     ? 0.5f
-                                     : static_cast<float>(ti) / (cfg.tiltSteps - 1);
-                const float tilt = tiltMin + (tiltMax - tiltMin) * tt;
-
-                for (int pi = 0; pi < std::max(1, cfg.panSteps); ++pi) {
-                    const float panDeg =
-                        cfg.panSteps <= 1
-                            ? 0.0f
-                            : -cfg.panSweepDegrees +
-                                  2.0f * cfg.panSweepDegrees * pi / (cfg.panSteps - 1);
-
-                    for (int fi = 0; fi < std::max(1, cfg.focalSteps); ++fi) {
-                        const float t = cfg.focalSteps <= 1
-                                            ? 0.0f
-                                            : static_cast<float>(fi) / (cfg.focalSteps - 1);
-                        const float focal =
-                            cfg.minFocalPx * std::pow(cfg.maxFocalPx / cfg.minFocalPx, t);
-
-                        CameraPose pose;
-                        pose.x = 0.0f;
-                        pose.y = camY;
-                        pose.z = height;
-                        pose.tilt = tilt;
-                        pose.roll = 0.0f;
-                        pose.focalPx = focal;
-                        pose.principalX = static_cast<float>(frameSize.width) * 0.5f;
-                        pose.principalY = static_cast<float>(frameSize.height) * 0.5f;
-                        // pan 0 looks across the pitch from this side.
-                        pose.pan = (camY < 0.0f ? 0.0f : kPi) + panDeg * kPi / 180.0f;
-                        while (pose.pan > kPi) pose.pan -= 2.0f * kPi;
-                        while (pose.pan < -kPi) pose.pan += 2.0f * kPi;
-
-                        if (!cfg.bounds.contains(pose, halfWidth)) continue;
-
-                        const float cost = impl_->score(pose, field).cost();
-                        if (!std::isfinite(cost)) continue;
-                        candidates.push_back({pose, cost});
-                    }
-                }
-            }
-        }
+    for (const auto& pose : detail::correspondenceCameras(lines, frameSize, cfg)) {
+        const auto score = impl_->score(pose, field);
+        if (score.valid()) candidates.push_back({pose, score.cost()});
     }
 
     if (candidates.empty()) {
-        result.failureReason = "no plausible camera could be formed for this frame";
+        result.failureReason = "insufficient matching pitch lines or circle for a plausible camera";
         return result;
     }
 
@@ -828,7 +760,7 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
               [](const Candidate& a, const Candidate& b) { return a.cost < b.cost; });
 
     // Pick a *diverse* set to polish. Taking the top N by cost alone returns N
-    // near-identical cameras from the same cell of the sweep, so every polish
+    // near-identical cameras from overlapping line fragments, so every polish
     // runs down into the same minimum and the extra work buys nothing. Keeping
     // candidates that differ meaningfully gives the polish several basins to
     // try, which is what actually raises the success rate.
@@ -837,11 +769,12 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
     for (const auto& c : candidates) {
         bool tooSimilar = false;
         for (const auto& s : seeds) {
-            const bool closeAngles = std::abs(c.pose.pan - s.pose.pan) < 0.12f &&
+            const bool closeAngles = std::abs(c.pose.x - s.pose.x) < 2.0f &&
+                                     std::abs(c.pose.pan - s.pose.pan) < 0.04f &&
                                      std::abs(c.pose.tilt - s.pose.tilt) < 0.08f;
             const bool closeFocal =
                 std::abs(c.pose.focalPx - s.pose.focalPx) < s.pose.focalPx * 0.18f;
-            const bool closePosition = std::abs(c.pose.y - s.pose.y) < 8.0f &&
+            const bool closePosition = std::abs(c.pose.y - s.pose.y) < 3.0f &&
                                        std::abs(c.pose.z - s.pose.z) < 6.0f;
             if (closeAngles && closeFocal && closePosition) {
                 tooSimilar = true;

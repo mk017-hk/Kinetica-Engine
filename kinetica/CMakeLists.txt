@@ -323,6 +323,7 @@ set(HM_PITCH_SOURCES
     src/pitch/PitchLineDetector.cpp
     src/pitch/CameraPose.cpp
     src/pitch/PitchCalibrator.cpp
+    src/pitch/LineCorrespondences.cpp
     src/pitch/PlayerPositions.cpp
     src/pitch/GroundLifter.cpp
 )

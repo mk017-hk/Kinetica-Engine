@@ -457,7 +457,10 @@ struct PitchCalibrator::Impl {
         const float tol = config.matchTolerancePx;
         const float cap = config.maxErrorPx;
 
-        std::vector<float> distances;
+        // This inner loop runs thousands of times per solve. Retain one
+        // workspace per worker, never share it between candidate searches.
+        thread_local std::vector<float> distances;
+        distances.clear();
         distances.reserve(field.markingPixels.size());
         int explained = 0;
 
@@ -788,10 +791,15 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
     if (seeds.empty()) seeds.push_back(candidates.front());
 
     // --- Polish each seed ---------------------------------------------------
-    for (auto& seed : seeds) {
-        seed.pose = impl_->refine(seed.pose, field, frameSize, cfg.refineIterations);
-        seed.cost = impl_->score(seed.pose, field).cost();
-    }
+    // Candidate refinements share only immutable distance fields. Preserve
+    // the original seed order for deterministic tie breaking.
+    cv::parallel_for_(cv::Range(0, static_cast<int>(seeds.size())), [&](const cv::Range& range) {
+        for (int i = range.start; i < range.end; ++i) {
+            auto& seed = seeds[i];
+            seed.pose = impl_->refine(seed.pose, field, frameSize, cfg.refineIterations);
+            seed.cost = impl_->score(seed.pose, field).cost();
+        }
+    });
     std::stable_sort(seeds.begin(), seeds.end(),
                      [](const Candidate& a, const Candidate& b) { return a.cost < b.cost; });
 

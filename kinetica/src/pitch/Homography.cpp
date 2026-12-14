@@ -270,20 +270,6 @@ std::optional<HomographyFit> fitHomographyRansac(const std::vector<Vec2>& src,
     return result;
 }
 
-std::optional<Vec2> Homography::map(const Vec2& p) const {
-    const double x = static_cast<double>(p.x);
-    const double y = static_cast<double>(p.y);
-
-    const double w = m_[6] * x + m_[7] * y + m_[8];
-    if (!std::isfinite(w) || w <= 1e-12) return std::nullopt;
-
-    const double u = (m_[0] * x + m_[1] * y + m_[2]) / w;
-    const double v = (m_[3] * x + m_[4] * y + m_[5]) / w;
-    if (!std::isfinite(u) || !std::isfinite(v)) return std::nullopt;
-
-    return Vec2{static_cast<float>(u), static_cast<float>(v)};
-}
-
 Vec2 Homography::mapOr(const Vec2& p, const Vec2& fallback) const {
     if (auto r = map(p)) return *r;
     return fallback;
@@ -347,28 +333,6 @@ double Homography::rmsTransferError(const std::vector<Vec2>& src, const std::vec
         sum += dx * dx + dy * dy;
     }
     return std::sqrt(sum / static_cast<double>(src.size()));
-}
-
-std::optional<double> Homography::localScale(const Vec2& p) const {
-    const double x = static_cast<double>(p.x);
-    const double y = static_cast<double>(p.y);
-
-    const double w = m_[6] * x + m_[7] * y + m_[8];
-    if (!std::isfinite(w) || std::abs(w) <= 1e-12) return std::nullopt;
-
-    const double u = m_[0] * x + m_[1] * y + m_[2];
-    const double v = m_[3] * x + m_[4] * y + m_[5];
-
-    // d(u/w)/dx etc., by the quotient rule.
-    const double w2 = w * w;
-    const double dudx = (m_[0] * w - u * m_[6]) / w2;
-    const double dudy = (m_[1] * w - u * m_[7]) / w2;
-    const double dvdx = (m_[3] * w - v * m_[6]) / w2;
-    const double dvdy = (m_[4] * w - v * m_[7]) / w2;
-
-    const double jac = std::abs(dudx * dvdy - dudy * dvdx);
-    if (!std::isfinite(jac)) return std::nullopt;
-    return std::sqrt(jac);
 }
 
 std::optional<Homography> Homography::normalized() const {

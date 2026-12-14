@@ -107,6 +107,9 @@ int run(const Args& args) {
     if (args.start && !input.set(cv::CAP_PROP_POS_FRAMES, args.start))
         throw std::runtime_error("Could not seek to requested frame");
 
+    if (args.start && std::abs(input.get(cv::CAP_PROP_POS_FRAMES) - args.start) > 0.5)
+        throw std::runtime_error("Video decoder did not reach the requested start frame");
+
     std::filesystem::create_directories(args.output);
     auto mp4 = args.output / "preview.mp4", measurements = args.output / "frames.jsonl";
     if (std::filesystem::exists(mp4) || std::filesystem::exists(measurements))
@@ -183,7 +186,14 @@ int run(const Args& args) {
                 }
                 const auto error =
                     lifter.reprojectionErrorPx(*pose, t.lastPose, frame.cols, frame.rows, p);
+                // GroundLifter grounds the lowest confident joint. Reject
+                // crouches or bad poses where that joint is not an ankle.
+                const auto grounded = [&](int ankle) {
+                    const auto& j = pose->joints[ankle];
+                    return j.confidence >= 0.3f && std::abs(j.position.z) < 1e-4f;
+                };
                 if (!camera.pitch().containsPoint(pose->groundMetres) || !pose->fromFeet ||
+                    !(grounded(15) || grounded(16)) ||
                     !error || *error > 6) {
                     record["rejections"].push_back(
                         "off pitch, unreliable feet or reprojection over 6 px");

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <stdexcept>
 
 namespace hm::pose {
 
@@ -515,14 +516,9 @@ std::vector<Detection> PlayerDetector::detect(const cv::Mat& frame) {
             static_cast<size_t>(blob.total()),
             shape.data(), shape.size()));
 
-        std::vector<Ort::Value> ortOut;
-        try {
-            ortOut = impl_->onnx.run(inputs);
-        } catch (const Ort::Exception& e) {
-            HM_LOG_ERROR(TAG, std::string("ONNX Runtime inference failed: ") + e.what());
-            return {};
-        }
-        if (ortOut.empty()) return {};
+        // An inference failure is different from a valid empty scene.
+        auto ortOut = impl_->onnx.run(inputs);
+        if (ortOut.empty()) throw std::runtime_error("Detector produced no output tensors");
 
         // Wrap each output in a cv::Mat header so the decoders are shared
         // between backends. `ortOut` must outlive these views.
@@ -557,7 +553,7 @@ std::vector<Detection> PlayerDetector::detect(const cv::Mat& frame) {
     std::vector<cv::Mat> outputs;
     impl_->net.forward(outputs, impl_->net.getUnconnectedOutLayersNames());
 
-    if (outputs.empty()) return {};
+    if (outputs.empty()) throw std::runtime_error("Detector produced no output tensors");
 
     return impl_->postprocess(outputs, tf);
 }

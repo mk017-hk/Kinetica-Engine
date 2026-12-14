@@ -457,7 +457,12 @@ int main(int argc, char** argv) {
         std::cout << "  Pose cost per player  : "
                   << (poseMs / static_cast<double>(totalPoses)) << " ms\n";
     }
-    std::cout << "\n  Overlay written to: " << args.output << "\n";
+    if (args.writeVideo) {
+        std::cout << "\n  Overlay written to: " << args.output << "\n";
+    }
+    if (!args.csvPath.empty()) {
+        std::cout << "  Per-frame CSV     : " << args.csvPath << "\n";
+    }
 
     if (totalDetections == 0) {
         std::cerr << "\nWarning: zero players detected across the whole clip.\n"

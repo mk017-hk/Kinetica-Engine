@@ -317,6 +317,11 @@ set(HM_STREAMING_SOURCES
     src/streaming/StreamingPipeline.cpp
 )
 
+set(HM_PITCH_SOURCES
+    src/pitch/PitchModel.cpp
+    src/pitch/Homography.cpp
+)
+
 set(HM_PIPELINE_SOURCES
     src/Pipeline.cpp
 )
@@ -335,6 +340,7 @@ add_library(hypermotion STATIC
     ${HM_MOTION_SOURCES}
     ${HM_DATASET_SOURCES}
     ${HM_STREAMING_SOURCES}
+    ${HM_PITCH_SOURCES}
     ${HM_PIPELINE_SOURCES}
 )
 
@@ -481,6 +487,7 @@ if(HM_BUILD_TESTS)
         tests/test_fingerprint.cpp
         tests/test_integration.cpp
         tests/test_hardening.cpp
+        tests/test_pitch.cpp
     )
     target_link_libraries(hm_tests PRIVATE hypermotion GTest::gtest_main)
     target_include_directories(hm_tests PRIVATE ${HM_INCLUDE_DIR})

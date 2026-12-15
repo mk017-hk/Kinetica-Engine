@@ -594,3 +594,36 @@ MoveNet order starting at the shoulders, with x and y in source pixels
 and confidence last. Samples 3 through 7 of the target are ignored.
 The return value is five estimated positions or None if context is
 unreliable. The preview does not load experimental weights.
+
+### Generate a player's joint data from the original video
+
+When a close shot has no reliable pitch markings, use the body-only
+workflow. Supply a pixel near the player on one frame of the original
+video. No pose file or rendered skeleton is required. Use the GEM-X
+environment and registered models described above.
+
+```sh
+python3 tools/fast_preview.py "$VIDEO" "$NEW_PRIVATE_FOLDER" \
+  --preview build/bin/kinetica_preview --device cpu --workers 2 \
+  --start 2073 --frames 97 --seed-px 2073:840,580 \
+  --body-only --player-model "$PLAYER_GLB"
+```
+
+This example selects the featured midfielder on AFC-MF-03. Use a
+different frame range and seed for another shot. Omit the player model
+to preview the skeleton with the built-in mannequin.
+
+- The detector pass uses `--measure body --video off`. It accepts
+  usable detections when no pitch lift exists. An empty detection pass
+  or short video still fails. Ordinary pitch preview rules are unchanged.
+- Kinetica follows the player, checks decoded frame timestamps and pixel
+  fingerprints and generates `motion.json` from the original RGB frames.
+  It preserves the 77 named camera-space and upright positions, image
+  observations and scores, SOMA rotations and contact probabilities.
+- The wrapper requires the whole requested motion interval. A short
+  track stops before rendering. The checked replay is under `result/`.
+  With a GLB, `frames.jsonl` includes the 22 C2 rig positions separately.
+
+A moving camera can bias the estimated pose and floor. This mode gives no
+calibrated pitch position, speed or jump height. The automatic character
+pass does not estimate ball depth.

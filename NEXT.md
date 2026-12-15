@@ -2,7 +2,20 @@
 
 **Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
-## Current handoff • C2 and the private training run
+## Direct video reconstruction • current work
+
+Owner correction: generate joint data with Kinetica from the source video.
+Do not use the earlier hand-traced Arsenal preview as joint input.
+The AFC-MF-03 target is the featured No. 8 in frames 2073–2169, 25 fps.
+The original first pass wrote 97 person-box frames, 0 calibrated cameras
+and failed at the pitch-lift requirement. The explicit body measurement
+pass reproduced all 97 rows byte for byte and succeeded. See README.md
+for the new one-command workflow. The first 30 Python checks passed.
+Private CPU job and logs in /workspace/Kinetica-Direct. The workspace
+stages the two registered large checkpoints sequentially for space.
+Do not assume a completed pose until motion.json and replay checks exist.
+
+## Earlier handoff • C2 and the private training run
 
 The owner asked for training after C2. Integration bbb3d1c, constraints
 590fba0 and training scripts 7e88829 are on the working branch. Training

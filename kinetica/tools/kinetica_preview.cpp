@@ -31,7 +31,7 @@ struct Args {
     preview::RigMode rig = preview::RigMode::Constrained;
     int start = 0, count = 0, focus = -1;
     int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
-    bool render = true, requireCuda = false, useGrass = true;
+    bool render = true, requireCuda = false, useGrass = true, bodyInput = false;
 };
 
 Args parse(int argc, char** argv) {
@@ -45,6 +45,8 @@ Args parse(int argc, char** argv) {
         std::string value = argv[i + 1];
         if (flag == "--device" && (value == "auto" || value == "cuda"))
             args.requireCuda = value == "cuda";
+        else if (flag == "--measure" && value == "body")
+            args.bodyInput = true;
         else if (flag == "--video" && (value == "on" || value == "off"))
             args.render = value == "on";
         else if (flag == "--camera" && (value == "grass" || value == "lines"))
@@ -76,6 +78,8 @@ Args parse(int argc, char** argv) {
                 throw std::invalid_argument("Invalid option or value for " + flag);
         }
     }
+    if (args.bodyInput && (args.render || !args.motion.empty() || !args.reuse.empty()))
+        throw std::invalid_argument("--measure body needs --video off and a fresh detection pass");
     return args;
 }
 
@@ -489,6 +493,7 @@ int run(const Args& args) {
     tc.oksWeight = 0.2f;
     tc.reidWeight = 0;
     pose::PoseTracker tracker(tc);
+    int detectedFrames = 0;
     int frames = 0, solved = 0, populated = 0, poses = 0, cuts = 0, segment = 0;
     int focus = -1;
     cv::Mat frame;
@@ -532,6 +537,7 @@ int run(const Args& args) {
             // Every person box, calibrated or not: a stage that follows one player
             // needs the box on every frame, even where the camera is unknown.
             const auto detections = detected.get();
+            if (!detections.empty()) ++detectedFrames;
             record["people_px"] = json::array();
             for (const auto& d : detections) {
                 auto b = box(d.bbox);
@@ -744,6 +750,11 @@ int run(const Args& args) {
               << " frames/s, workers=" << args.workers << ")\n";
     if (!frames || (range.count && frames < range.count))
         throw std::runtime_error("Input ended before the requested frames were decoded");
+    if (args.bodyInput) {
+        if (!detectedFrames) throw std::runtime_error("No player detections for body reconstruction");
+        std::cout << detectedFrames << " frames with person boxes for GEM-X\n";
+        return 0;
+    }
     if (!poses) throw std::runtime_error("No accepted lifts. See frames.jsonl for refusals.");
     if (motion) writeMotionRecord(*motion, args.output / "motion_record.json");
     return 0;
@@ -754,7 +765,7 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {

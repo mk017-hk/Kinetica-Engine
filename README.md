@@ -86,7 +86,49 @@ on-device testing. A GPU is optional.
 The pitch is 105 × 68 m, centred on the middle spot. X runs along its length,
 Y across its width and Z up. A fresh solve matches straight lines to the
 pitch or uses the halfway line and centre circle. Each following frame must
-pass the marking checks. A cut or lost fit resets camera, IDs and speeds.
+pass the marking checks. A cut resets the camera, IDs and speeds. A
+rejected estimate clears IDs and speeds immediately.
+
+### Stage B camera checks
+
+The preview defaults to `--camera grass`. This needs the OpenCV video module.
+After the first valid line solve it tries to align the physical camera to
+the paint before fixing the tripod centre. It follows grass patches in
+both directions to estimate pan, tilt, roll and zoom. Each accepted frame
+must still pass the same pitch checks. After a refusal a prediction can
+seed the next solve for up to eight rejected frames. It is never published
+as a camera. A fresh solve is required after the gap expires. Where texture
+is insufficient, the existing line search remains available.
+
+`camera_source` in frames.jsonl is direct, grass_tracked, line_tracked or
+refused. Grass flow records the number of agreeing patches, mean inlier
+error in pixels and gap length. These describe tracking support. They
+cannot prove absolute camera accuracy. The older `--camera lines` mode
+remains available for playback of saved motion from the earlier solver.
+When reusing a log, its recorded cameras take precedence. Recompute GEM-X
+for a changed camera. Never silently replace the cameras inside motion.json.
+
+To repeat the private comparison on the registered No. 42 extract, run
+
+```sh
+P=../private-42
+O=../out/stage-b
+for mode in lines grass; do
+  build/bin/kinetica_preview "$P/no42-source.mp4" "$O/$mode" --camera "$mode" --start 113 --frames 134 --workers 2
+  python3 tools/check_preview.py "$O/$mode"
+done
+python3 tools/compare_cameras.py "$P/no42-source.mp4" "$O/lines/frames.jsonl" "$O/grass/frames.jsonl" "$O/paired.json"
+python3 tools/review_camera.py "$P/no42-source.mp4" "$O/lines/frames.jsonl" "$O/grass/frames.jsonl" "$O/paired.json" "$O/review.mp4" --motion "$P/motion.json" --track "$P/reference/track.json"
+python3 tools/check_foot_slide.py "$P/no42-source.mp4" "$O/grass/frames.jsonl" "$P/motion.json"
+python3 tools/check_foot_slide.py "$P/no42-source.mp4" "$O/grass/frames.jsonl" "$P/motion.json" --use-preview-cameras
+```
+
+The camera comparison checks the two decoded image sequences and uses a
+separate grid of turf templates at whole-pixel precision. It reports the
+median displacement error per frame pair. The foot comparison holds the
+original 2D foot pixels and contact pairs fixed, then compares each camera
+against local dense flow. Both are image checks. Neither measures 3D
+sliding after new motion inference.
 
 GroundLifter intersects each joint ray with a vertical plane facing the
 camera through the measured ground contact. That gives pitch position and

@@ -1,7 +1,58 @@
 # Kinetica Engine status
 
-Updated 15 December 2026. Milestone 4 is in progress. Stage A of the
-motion upgrade is ready for independent review. Milestones 3 and 5 remain on hold.
+Updated 15 December 2026. Milestone 4 is in progress. Stages A and B are
+ready for independent review. Milestones 3 and 5 remain on hold.
+
+## Stage B • No. 42 camera
+
+The revised camera follows the grass as the shot pans and zooms. It checks
+the pitch markings before accepting a frame. No thresholds were loosened.
+The comparison uses the same 134 decoded images, local frames 113–246
+(match 91513–91646). All frame fingerprints matched.
+
+| Check | Previous | Stage B |
+|---|---:|---:|
+| Accepted frames | 57/134 (42.5%) | 121/134 (90.3%) |
+| Direct / tracked / interpolated / refused | 9 / 48 / 0 / 77 | 1 / 120 / 0 / 13 |
+| Median marking error on accepted frames | 1.94 px | 1.75 px |
+| Median camera movement error against grass, same 50 pairs | 3.17 px | 0.46 px |
+| 95th percentile / worst on those pairs | 5.86 / 13.31 px | 0.61 / 1.20 px |
+| Median / worst camera error at 15 original planted-foot steps | 2.1 / 4.4 px | 0.3 / 1.4 px |
+| GroundLifter poses across all players | 427 | 1,090 |
+| Poses on the same 57 accepted frames | 427 | 499 |
+
+All 57 old frames survived. The kick at 210 (91610) now has a camera,
+with 229 agreeing patches and 76.7% of markings explained. Across all
+119 adjacent accepted pairs, median grass error was 0.47 px and worst
+was 1.85 px. A separate template matcher checks camera displacement.
+It cannot establish absolute 3D position or rule out every false fit.
+
+Coverage missed the proposed 95% target. Frame 140 and frames 235–246
+were refused. The original body interval has camera support on 106/107
+frames. On the 57 shared frames, median worst-joint projection error per
+pose rose from 0.78 to 1.49 px. The 95th percentile fell from 4.85 to
+4.42 px. The populations differ because more poses passed. There was no
+new GEM-X run. The saved foot movement still differs from local grass by
+1.4 px at the median. Physical slide, joint accuracy and ball contact
+remain open. The video uses the previous assisted ball track.
+
+### Other checks
+
+- On a synthetic pan, tilt and zoom with known pitch coordinates, the
+  worst grid error fell from 671 mm in the first Stage B fit to 156 mm
+  after fitting the physical camera jointly. This is a synthetic result.
+- Resetting the camera at 150 evenly spaced match frames accepted the
+  same 14 frames in both versions. Median marking error fell from
+  1.63 to 1.44 px. Isolated frames cannot benefit from grass tracking.
+- Both versions accepted 100/100 on match frames 96004–96103, one
+  direct and 99 tracked. Median marking error rose from 1.411 to 1.415 px.
+- Both detected the cut at 3918 on frames 3902–3931. Each accepted one
+  direct and 15 tracked frames, refused 14 and interpolated none.
+  Median marking error rose from 0.68 to 0.74 px.
+- All 400 C++ tests and 21 motion Python tests passed on Linux.
+  The 134-frame preview passed the checker. A 16-frame legacy replay
+  using `--camera lines` matched the Stage A preview video byte for byte.
+  See [README.md](README.md#stage-b-camera-checks) for the comparison.
 
 ## Stage A • No. 42 replay
 

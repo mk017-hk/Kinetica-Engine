@@ -11,7 +11,9 @@
 - The interim camera accepted 122 frames but lost one old frame and reduced the number of player poses on shared frames. Jointly fitting the physical camera to pitch markings before tracking recovered all 57 old frames and added 64. The final camera accepted 121/134 including the kick. The worst synthetic grid error fell from 0.671 to 0.156 m.
 - The preview defaults to `--camera grass`. Use `--camera lines` for old motion files whose cameras must match exactly. The JSONL marks each source and gap.
 - Linux passed 400 C++ tests and 21 Python tests. Evidence is private under `/workspace/Kinetica-B`. Use `final/`, not the superseded `preview/`.
-- **Next action** — document the video and paired camera checks for independent review. No changes to foot locks, body estimates or ball fits.
+- Camera code is at `8861365`. The review script and measurements follow in this checkpoint. No jobs are running. Codex checked the video and numbers. Independent review is pending.
+- Run `source /tmp/env` on the original Linux host. Use OpenCV 4.10 with video support. Both `build/bin/hm_tests` and `python3 -m unittest tools/test_kinetica_gemx.py tools/test_native_motion.py` exited 0. See the [camera commands](README.md#stage-b-camera-checks) for the private rerun. The kit here is `/workspace/Kinetica-Relay/private-42`.
+- **Next action for Claude Code** — reproduce the 50 common pairs in `paired.json` and review `No42-Stage-B.mp4` at 140, 210 and 235. Expect median grass movement error to fall from 3.17 to 0.46 px. Check the higher median joint projection error and the two holdout marking regressions in STATUS.md. Stop for owner review before Stage C. Do not combine the old GEM-X estimates with new cameras as fresh motion.
 - Stop before charges, logins or missing data. No new weights. The existing licence questions in MODELS.md remain open. Keep all private files outside Git. Milestone 4 awaits review. Leave tracking across players, Unreal, Blender and later milestones alone.
 
 ## Which data to trust

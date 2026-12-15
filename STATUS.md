@@ -1,7 +1,39 @@
 # Kinetica Engine status
 
-Updated 15 December 2026. Milestone 4 is ready for owner review. The owner
-selected this work before Milestone 3. Stop at the review.
+Updated 15 December 2026. Milestone 4 is in progress. Stage A of the
+motion upgrade is ready for independent review. Milestones 3 and 5 remain on hold.
+
+## Stage A • No. 42 replay
+
+The saved 107-frame source matches the new record field for field. The
+solver kept all 8,239 camera joint positions and produced 4,389 pitch
+positions on the 57 calibrated frames. The other 50 have no pitch
+placement. The largest change from the source projection was 2.189 px
+at RightToeEnd on local frame 174. This is a change due to placement.
+True 3D error is unknown.
+
+The red rig used a historical manual scale of 1.06587. The matching
+solver returned 1.09006847 (1.861 m). With that scale, median ball error
+against its own fitted image samples changed from 0.714 to 0.685 px.
+The largest correction increased from 13.72 to 14.91 cm at local frame
+169. The four touch hints are manual. Local kick frame 210 has an
+interpolated camera. Foot slide and depth ambiguity remain unresolved.
+
+The 107-frame file predates the raw rotations and observation scores.
+Verified the new writer's channel conversion using a separate saved
+161-frame GEM-X result from the earlier crop trial. The five parameter
+arrays and 2D observations survived JSON conversion exactly. Checked
+joint names and parents against the local SOMA asset. No fresh GEM-X
+inference was run. These two clips use different timing and cameras.
+
+Linux checks passed 397 C++ and 20 Python tests. The legacy scale
+regenerated both old GLBs byte for byte. Both new GLBs passed the
+Khronos validator with zero errors or warnings. The rig check recovered
+107 independent ball frames and 22 joints with maximum hip-relative error
+6.71 × 10⁻⁸ m or less. The review decoded to 107 frames at 25 fps with
+all projected joints and ball rings inside the crop. Separately, a full
+CPU preview with saved 16-frame motion on match frames 91563–91578
+passed the frame checks with 15 pitch placements. See NEXT.md to replay.
 
 ## Milestone 4 measurements
 

@@ -210,6 +210,33 @@ and the 22 placed joints. See `out/run1/result/preview.mp4` and
   original measurement and the video file hash. See [STATUS.md](STATUS.md)
   for the CPU results and the limits of this test.
 
+## Preserve and inspect the 77-joint motion
+
+With `--motion`, the preview also writes `motion_record.json`. To produce that
+record from a saved motion file alone, use a new output path and run
+
+```sh
+./build/bin/kinetica_preview --place-only out/run1/motion.json out/placement.json
+```
+
+This uses the supplied cameras and the same C++ pitch solver as the preview.
+It does not decode footage or verify which video supplied the measurements.
+The record embeds the original body_motion/1 document under `source`. In
+`frames`, each calibrated placement contains all pitch positions in metres
+and the change in image position in pixels from the model's projection,
+in source joint order. Interpolated cameras get a null placement. The
+solver still needs a calibrated frame with foot contact. The original
+22-joint preview and its per-frame log stay available.
+
+New GEM-X outputs also store decoder timestamps in ms, parent indices
+(Hips has parent −1), 2D pixel observations with detector scores and
+`soma_incam` model parameters. The latter retain the global camera
+orientation and 76 joint rotations as axis-angle vectors in radians,
+translation, identity coefficients and scale parameters. These are model
+estimates. Contact probabilities describe stillness. A detector score
+does not establish 3D accuracy. Older inputs remain readable with missing
+channels left unavailable. Display rotations are still derived from XYZ.
+
 ## Red footballer and ball
 
 Use the Python environment from the GEM-X instructions. This optional
@@ -217,13 +244,19 @@ Milestone 4 review tool uses NumPy, SciPy and OpenCV. It reads the authored
 red footballer from commit 801ddcf. No Unreal project is required.
 
 ```sh
-python tools/fit_player.py out/run1/motion.json out/red --scale 1.06587 --video match.mp4 --ball ball-labels.json
-python tools/check_rig.py out/run1/motion.json out/red
+python tools/fit_player.py out/placement.json out/red --video match.mp4 --ball ball-labels.json
+python tools/check_rig.py out/placement.json out/red
+python tools/review_motion.py match.mp4 out/placement.json out/red/track.json out/review.mp4
 ```
 
-Use the scale printed by the same preview's BodyMotionLifter. The example
-is specific to the No. 42 trial. The default 1.0 keeps the original GEM-X
-size. Use the exact source video for that motion file. Matching dimensions
+A motion record supplies the exact placement scale automatically. The
+reader checks every pitch transform and projection shift. Legacy motion.json
+inputs still support an explicit `--scale` or default to the model size.
+The review shows projected source joints beside the footage, with the
+fitted ball ring and image match cross. Uncalibrated frames show only
+the camera-space joint estimates. Track data includes each local root,
+original hand seeds and ball positions before and after correction.
+Use the exact source video for that motion file. Matching dimensions
 and frame rate alone cannot establish clip identity. Omit both optional
 inputs for a player-only, hips-centred animation.
 

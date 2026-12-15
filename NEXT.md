@@ -1,6 +1,6 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Stage A authorised.** Codex is working on the motion record. Claude Code is the proposed reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Stage A implemented and self-tested.** Codex has stopped editing. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
 ## Resume here
 
@@ -8,12 +8,8 @@
 - At handoff, GitHub main and `claude/start-claude-md-i15Nu` pointed to `7b093b7`. That history diverges at `69e3979`. The bundle preserves it as `reference/main-7b093b7`. Check `git log --left-right --cherry-mark --oneline 7b093b7...HEAD` before any future integration. Two changes have equivalents on both sides. Compare the other preview, camera, speed and GEM-X changes independently. Keep both histories intact.
 - The older planning bundle starts from the coordination branch. Use the latest audit branch for work. A bundle clone's origin is a file. No automatic push, paid job, new login or background agent is set up. In the original workspace leave the separate untracked `tools/unreal/` directory alone. The kit excludes it.
 - **Audit at 0cb3847.** The Python writer saves all 77 camera positions but drops decoder timestamps, 2D scores and SOMA pose parameters. The C++ reader keeps positions and contacts, ignores model metadata and timestamps and silently labels any unexpected box source as interpolated. The lifter transforms all joints on calibrated frames. The preview logs only the selected 22. The red rig uses all 77 as input and exports 22 by design. Its name check covers only 29. Ball samples omit the position before contact fitting.
-- Before the fix, `build/bin/hm_tests --gtest_filter=BodyMotionFile.*` passed 8 of 10 checks. Reversed timestamps and unknown box sources were accepted. Mirrored camera detection already works. Next fix these failures, retain the native records alongside the gameplay view and replay the private baseline.
-- At 4a15aa3 the two regression tests failed as expected. After the reader fix all 19 body-motion tests passed on Linux. Next export the full input and the pitch result together.
-- `kinetica_preview --place-only` retained the entire 107-frame source with 57 pitch placements. All 397 C++ tests passed. A separate CPU replay of 91563–91578 passed check_preview.py with 15 placements. Next verify the native channels and rig scale.
-- The writer now carries native pose parameters, observations, decoder time and hierarchy. 19 Python tests passed. Saved 161-frame trial parameters survived JSON serialisation separately from the later 107-frame clip. No fresh model inference performed.
-- Passing the new record to fit_player.py uses the measured scale 1.09006847. All 107 ball offsets and root positions now survive in track.json. Both GLBs still matched the old baseline byte for byte when rebuilt with the historical scale 1.06587. The expanded suite passed 20 Python tests.
-- tools/review_motion.py rendered the 107 frames at 25 fps. The first draft cropped out the incoming pass. The final checks keep the projected player and ball in view and mark frames without pitch placement.
+- **Last code commit** `fdaf32b`. The two failing reader tests from `4a15aa3` now pass. The new record, scale check, rig replay and private review are documented in STATUS.md. No active process or rental is required. No independent review yet.
+- **Next action for Claude Code** — check out the audit branch in a clean directory and repeat the commands below. Confirm the new record retains every source value, the wrong-scale override fails, and local kick frame 210 has no pitch placement. Review commit `fdaf32b` and the earlier changes since `0cb3847`. If starting B, use a separate branch from the reviewed SHA. Begin with a regression measuring camera movement against grass flow across the kick. Do not move the ball or lock a foot to hide camera error.
 - Stop before charges, logins or missing data. No new weights. The existing licence questions in MODELS.md remain open. Keep all private files outside Git. Milestone 4 awaits review. Leave tracking across players, Unreal, Blender and later milestones alone.
 
 ## Which data to trust
@@ -48,6 +44,33 @@ cmp ../private-42/reference/Play.glb ../out/red-baseline/Play.glb
 ```
 
 Expected reference check — 13 Python tests, 107 frames, 22 exported joints and 107 ball positions. The saved joint round-trip maximum was about 6.65 × 10⁻⁸ m. If bytes differ on another platform, preserve the outputs and compare decoded data, timestamps and errors before drawing conclusions. This checks repeatability only. Never use a round trip as evidence that the player moved correctly.
+
+## Repeat Stage A
+
+From the checkout with a Release build as in README.md, use a fresh output
+directory. In the original workspace set P to ../Kinetica-Relay/private-42.
+The original host uses `source /tmp/env` for dependencies. The commands
+below assume the portable private folder next to the checkout.
+
+```bash
+set -e
+P=../private-42
+O=../out/stage-a
+mkdir -p "$O"
+cmake --build build --target kinetica_preview hm_tests -j2
+build/bin/hm_tests
+python3 -m unittest tools/test_kinetica_gemx.py tools/test_native_motion.py
+build/bin/kinetica_preview --place-only "$P/motion.json" "$O/motion_record.json"
+python3 tools/fit_player.py "$O/motion_record.json" "$O/new" --video "$P/no42-source.mp4" --ball "$P/ball-labels.json"
+python3 tools/check_rig.py "$O/motion_record.json" "$O/new"
+python3 tools/review_motion.py "$P/no42-source.mp4" "$O/motion_record.json" "$O/new/track.json" "$O/review.mp4"
+```
+
+All commands passed on this Linux host with the two registered preview
+weights already present for the C++ suite. The offline placement and rig
+replay require no models. The earlier private kit still contains the
+original reference only. The latest private review and record are in
+`/workspace/Kinetica-A` on this host. No video or weights belong in Git.
 
 ## Handing over mid-task
 

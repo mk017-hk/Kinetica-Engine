@@ -63,3 +63,8 @@ survey*.csv
 
 # Local camera comparisons include frames from the source broadcast
 milestone4_evidence/
+
+# Private preview measurements, motion and cached image features
+/out/
+vitpose-*.npz
+body-*.npz

@@ -117,5 +117,54 @@ class PreviewFile(unittest.TestCase):
             gx.load_frames(path)
 
 
+class Performance(unittest.TestCase):
+    def test_backend_selection(self):
+        self.assertEqual(gx.backend("auto", False, 0, None), ("cpu", 4))
+        self.assertEqual(gx.backend("auto", True, 92 * 1024**3, None), ("cuda", 32))
+        self.assertEqual(gx.backend("cuda", True, 4 * 1024**3, 1), ("cuda", 1))
+        self.assertEqual(gx.backend("cpu", True, 92 * 1024**3, None), ("cpu", 4))
+        with self.assertRaises(gx.Refusal):
+            gx.backend("cuda", False, 0, None)
+        with self.assertRaises(gx.Refusal):
+            gx.backend("auto", True, 1, 0)
+
+    def test_cache_separates_inputs_and_models(self):
+        import hashlib
+
+        class Clip:
+            width, height = 2, 3
+            digest = hashlib.sha256(b"rgb")
+            def __len__(self):
+                return 1
+
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder) / "checkpoint"
+            model.write_bytes(b"one")
+            clip = Clip()
+            def key(crop=3, focal=2):
+                return gx.feature_key(clip, np.array([crop]), np.array([focal]), ["v1"], model)
+            first = key()
+            self.assertNotEqual(first, key(crop=4))
+            self.assertNotEqual(first, key(focal=5))
+            model.write_bytes(b"two")
+            second = key()
+            self.assertNotEqual(first, second)
+            clip.digest.update(b"different")
+            self.assertNotEqual(second, key())
+
+    def test_cache_validates_hits_and_refuses_invalid_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def load(callback, shape=(2,)):
+                return gx.cached_features(Path(folder), "test", "hash", shape, callback, lambda _: None)
+            data = np.array([1, 2], np.float32)
+            np.testing.assert_array_equal(load(lambda: data), data)
+            np.testing.assert_array_equal(load(lambda: self.fail("cache miss")), data)
+            with self.assertRaises(gx.Refusal):
+                load(lambda: data, (3,))
+            np.savez(Path(folder)/"test-hash.npz", key="hash", data=data*np.nan)
+            with self.assertRaises(gx.Refusal):
+                load(lambda: data)
+
+
 if __name__ == "__main__":
     unittest.main()

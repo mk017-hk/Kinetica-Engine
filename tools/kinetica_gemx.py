@@ -32,7 +32,7 @@ Usage
 -----
   python tools/kinetica_gemx.py VIDEO FRAMES_JSONL OUTPUT_JSON
       (--seed FRAME:LOCAL_ID | --seed-px FRAME:X,Y)
-      [--first FRAME] [--last FRAME] [--models models/gemx] [--device cpu]
+      [--first FRAME] [--last FRAME] [--models models/gemx] [--device auto|cuda|cpu]
 
 FRAMES_JSONL is the frames.jsonl written by kinetica_preview for the same
 video. LOCAL_ID is the P-number shown on the preview at that frame.
@@ -40,6 +40,9 @@ video. LOCAL_ID is the P-number shown on the preview at that frame.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import tempfile
+import time
 import json
 import math
 import subprocess
@@ -245,7 +248,7 @@ def cameras(rows: dict[int, dict], frames: list[int], max_gap: int):
 class ClipFrames(Sequence):
     """RGB frames [first, first+count) of a video, decoded on demand."""
 
-    def __init__(self, path: Path, first: int, count: int):
+    def __init__(self, path: Path, first: int, count: int, cache_mb: int = 0):
         import cv2
         self._cv2 = cv2
         self._capture = cv2.VideoCapture(str(path))
@@ -257,6 +260,12 @@ class ClipFrames(Sequence):
         self.height = int(self._capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         self.fps = float(self._capture.get(cv2.CAP_PROP_FPS))
 
+        # Alignment already visits every frame. Only retain RGB if the entire
+        # interval fits so a streaming decode never thrashes a partial cache.
+        required = self.width * self.height * 3 * count
+        self.rgb = {} if 0 < required <= cache_mb * 1024**2 else None
+        self.digest = hashlib.sha256()
+
     def __len__(self):
         return self.count
 
@@ -267,6 +276,8 @@ class ClipFrames(Sequence):
             index += self.count
         if not 0 <= index < self.count:
             raise IndexError(index)
+        if self.rgb is not None and index in self.rgb:
+            return self.rgb[index]
         cv2 = self._cv2
         if self._next != index:
             # The same seek kinetica_preview uses, so both decode the same frame.
@@ -278,12 +289,17 @@ class ClipFrames(Sequence):
             raise Refusal(f"cannot decode frame {self.first + index}")
         self.pts_ms[index] = float(self._capture.get(cv2.CAP_PROP_POS_MSEC))
         self._next = index + 1
-        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if self.rgb is not None:
+            self.rgb[index] = rgb
+        return rgb
 
     def thumbnail(self, index) -> np.ndarray:
         """The same 32x18 grey thumbnail kinetica_preview records as `fingerprint`."""
         cv2 = self._cv2
-        grey = cv2.cvtColor(self[index], cv2.COLOR_RGB2GRAY)
+        rgb = self[index]
+        self.digest.update(rgb)
+        grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         return cv2.resize(grey, THUMBNAIL, interpolation=cv2.INTER_AREA).astype(np.float64).ravel()
 
 
@@ -358,7 +374,59 @@ def gemx_paths(models: Path) -> tuple[Path, Path]:
     return config, soma
 
 
-def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log):
+def backend(request, cuda_available, vram, batch_size):
+    if request == "cuda" and not cuda_available:
+        raise Refusal("--device cuda requested but PyTorch cannot use CUDA")
+    device = "cuda" if request != "cpu" and cuda_available else "cpu"
+    if batch_size is not None and batch_size < 1:
+        raise Refusal("--batch-size must be positive")
+    # Conservative starting points. ViTPose also runs flipped inputs.
+    return device, batch_size or (32 if device == "cuda" and vram >= 64 * 1024**3 else 4)
+
+
+def feature_key(clip, xys, intrinsics, settings, checkpoint):
+    # Include the full decoded RGB content, not a path, mtime or thumbnail.
+    h = clip.digest.copy()
+    h.update(str((clip.height, clip.width, len(clip))).encode())
+    h.update(np.ascontiguousarray(xys))
+    if intrinsics is not None:
+        h.update(np.ascontiguousarray(intrinsics))
+    h.update(json.dumps(settings, sort_keys=True).encode())
+    with Path(checkpoint).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8*1024**2), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cached_features(folder, name, key, shape, compute, log):
+    """Cache detector/encoder outputs only. Always rerun motion and alignment."""
+    path = folder / f"{name}-{key}.npz" if folder else None
+    if path and path.is_file():
+        with np.load(path, allow_pickle=False) as archive:
+            values = archive["data"]
+            if (values.shape != shape or values.dtype != np.float32 or
+                    not np.isfinite(values).all() or archive["key"].item() != key):
+                raise Refusal(f"invalid {name} cache: {path}")
+        log(f"Reusing verified inputs for {name}")
+        return values
+    values = compute()
+    if values.shape != shape or values.dtype != np.float32 or not np.isfinite(values).all():
+        raise Refusal(f"unexpected {name} output")
+    if path:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            pending = Path(tmp.name)
+        try:
+            with pending.open("wb") as file:
+                np.savez(file, key=key, data=values)
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+    return values
+
+
+def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
+             batch_size=4, feature_cache=None):
     import torch
     from dataclasses import asdict
     from gem.common.detectors.tracks import smooth_boxes, square_crops
@@ -385,23 +453,39 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log):
 
     log("GEM-X 1/4: 2D keypoints (ViTPose, 77 joints)")
     observations = config["observations"]
-    detector = load_native77_detector(observations["checkpoint"], release_id=observations["release_id"],
-                                      device=device, batch_size=observations.get("batch_size", 4))
-    keypoints = detector.predict(clip, xys)
-    detector_release = detector.release_id
-    del detector
+    def key(stage, matrix):
+        if not feature_cache:
+            return None
+        settings = ["kinetica-features-v1", config[stage], torch.__version__, device,
+                    batch_size, asdict(expected)]
+        return feature_key(clip, xys, matrix, settings, config[stage]["checkpoint"])
+
+    def detect():
+        detector = load_native77_detector(observations["checkpoint"],
+                                          release_id=observations["release_id"],
+                                          device=device, batch_size=batch_size)
+        if detector.release_id != expected.observation_source:
+            raise Refusal("GEM-X detector release mismatch")
+        return detector.predict(clip, xys).cpu().numpy()
+
+    keypoints = torch.from_numpy(cached_features(
+        feature_cache, "vitpose", key("observations", None), (len(clip),77,3), detect, log))
 
     log("GEM-X 2/4: camera motion from Kinetica's calibration")
     camera = camera_motion(clip, K, boxes_xyxy, mode="provided", rotations=R)
 
     log("GEM-X 3/4: body features")
-    pose = load_pose_checkpoint(config["pose"]["checkpoint"], release, device=device)
-    features, feature_version = extract_body_features(
-        clip, xys, intrinsics, pose, batch_size=config["pose"].get("batch_size", 4), device=device)
-    del pose
-    actual = MotionConditionSpec(feature_version, detector_release, schema.name)
-    if actual != expected:
-        raise Refusal(f"GEM-X model files do not belong together: {actual} != {expected}")
+    def encode():
+        pose = load_pose_checkpoint(config["pose"]["checkpoint"], release, device=device)
+        tokens, version = extract_body_features(
+            clip, xys, intrinsics, pose, batch_size=batch_size, device=device)
+        if version != expected.pose_release_id:
+            raise Refusal("GEM-X body feature release mismatch")
+        return tokens.cpu().numpy()
+
+    features = torch.from_numpy(cached_features(
+        feature_cache, "body", key("pose", K), (len(clip),1024), encode, log))
+    actual = planned
     count = len(clip)
     sequence = {
         "condition_spec": asdict(actual),
@@ -422,15 +506,30 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log):
     return result, keypoints.numpy(), xys
 
 
-def body_geometry(result, soma: Path):
+def body_geometry(result, soma: Path, device="cpu"):
     """Camera-space joints per frame, and the body's own rest measurements."""
     import torch
     from gem.motion.geometry import MotionGeometry
 
-    geometry = MotionGeometry(str(soma), device="cpu")
+    geometry = MotionGeometry(str(soma), device=device)
     params = result["pred_soma_params_incam"]
     with torch.no_grad():
-        joints = geometry(params)["joints"][0].numpy().astype(np.float64)
+        # Preserve the reference per-frame shape convention. Avoid building,
+        # copying and concatenating a full vertex mesh for every moving pose.
+        parts = []
+        count = params["body_pose"].shape[1]
+        for start in range(0, count, geometry.chunk_size):
+            stop = min(start + geometry.chunk_size, count)
+            values = {}
+            for name in ("global_orient","body_pose","identity_coeffs","scale_params","transl"):
+                a = params[name]
+                if name in ("identity_coeffs","scale_params") and a.ndim == 2:
+                    a = a[:,None].expand(-1,count,-1)
+                values[name] = a[0,start:stop].to(device=device, dtype=torch.float32)
+            chunk = geometry.body_model(**values, pose2rot=True, return_joints_only=True,
+                                        repose_to_bind_pose=True)
+            parts.append(chunk["joints"].cpu())
+        joints = torch.cat(parts).numpy().astype(np.float64)
         rest = {
             "body_pose": torch.zeros_like(params["body_pose"][:, :1]),
             "global_orient": torch.zeros_like(params["global_orient"][:, :1]),
@@ -468,13 +567,17 @@ def main(argv=None) -> int:
     parser.add_argument("--first", type=int, help="first frame to keep (default: as far as followed)")
     parser.add_argument("--last", type=int, help="last frame to keep")
     parser.add_argument("--models", type=Path, default=Path("models/gemx"))
-    parser.add_argument("--device", default="cpu", help="cpu or cuda")
+    parser.add_argument("--device", choices=["auto","cpu","cuda"], default="auto")
+    parser.add_argument("--batch-size", type=int, help="frames per neural network call")
+    parser.add_argument("--frame-cache-mb", type=int, default=1024, help="RGB budget in MiB, 0 streams")
+    parser.add_argument("--feature-cache", type=Path, help="private folder for reusable image features")
     parser.add_argument("--max-camera-gap", type=int, default=25,
                         help="longest run of uncalibrated frames bridged as GEM-X input (default 25)")
     args = parser.parse_args(argv)
 
+    started = time.monotonic()
     def log(message):
-        print(message, flush=True)
+        print(f"[{time.monotonic()-started:.2f}s] {message}", flush=True)
 
     if args.output.exists():
         raise Refusal(f"{args.output} exists; choose a new file")
@@ -499,18 +602,24 @@ def main(argv=None) -> int:
     K, R, C, known = cameras(rows, frames, args.max_camera_gap)
     log(f"GEM-X range {frames[0]}-{frames[-1]}: {len(frames)} frames, {sum(known)} with a calibrated camera")
 
-    clip = ClipFrames(args.video, frames[0], len(frames))
+    import torch
+    cuda = args.device != "cpu" and torch.cuda.is_available()
+    free = torch.cuda.mem_get_info()[0] if cuda else 0
+    device, batch = backend(args.device, cuda, free, args.batch_size)
+    if args.frame_cache_mb < 0:
+        raise Refusal("--frame-cache-mb cannot be negative")
+    clip = ClipFrames(args.video, frames[0], len(frames), args.frame_cache_mb)
+    log(f"Device {device}, batch {batch}, decoded frame cache {clip.rgb is not None}")
     alignment = check_frames(clip, rows, frames)
     shifts = alignment["mean_difference_by_shift"]
     log("decoded frames line up with the preview: mean difference "
         + ", ".join(f"{s:+d}: {v:.3f}" for s, v in shifts.items()))
     boxes = np.array([track.boxes[f] for f in frames], dtype=np.float32)
-    result, keypoints, xys = run_gemx(clip, boxes, K, R, clip.fps, args.models, args.device, log)
+    result, keypoints, xys = run_gemx(clip, boxes, K, R, clip.fps, args.models, device, log, batch, args.feature_cache)
 
     log("Reconstructing joints (SOMA body model)")
     from gem.motion.frontend.joint_sets import SOMA77_JOINT_NAMES
     from gem.motion.postprocess.contact import SOMA_CONTACT_JOINT_IDS
-    import torch
     names = list(SOMA77_JOINT_NAMES)
     # The joint each contact output describes: "planted" means that joint is
     # still, as GEM-X was trained to predict.
@@ -518,7 +627,7 @@ def main(argv=None) -> int:
     if len(contact_joints) != len(CONTACT_NAMES):
         raise Refusal("this GEM-X version reports a different set of contacts")
     _, soma = gemx_paths(args.models)
-    joints, rest_joints, vertices = body_geometry(result, soma)
+    joints, rest_joints, vertices = body_geometry(result, soma, device)
     standing, above_sole = rest_measurements(rest_joints, vertices, names)
     contacts = torch.sigmoid(result["static_conf_logits"][0]).numpy()
 

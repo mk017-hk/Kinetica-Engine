@@ -68,3 +68,8 @@ milestone4_evidence/
 /out/
 vitpose-*.npz
 body-*.npz
+
+# Private motion review outputs
+motion_record.json
+track.json
+Play.glb

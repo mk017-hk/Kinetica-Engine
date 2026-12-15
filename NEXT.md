@@ -7,7 +7,9 @@
 - Codex owns the C1 player and preview files on `codex/m4-fixed-rig` from Stage B `6491a53`. The owner requested continuous handoffs. Fetch this branch for updates. No agent is running automatically.
 - Integrated the rig tool, loader and preview changes from Claude's `45eaaad`, `84f3b66` and `ee323cf`. Kept Stage B camera, log reuse, workers and video flags. Use the owner's test GLB from `c69835b` privately. It cannot ship. No assets were copied into this branch.
 - Linux build passed. Four loader and five Python rig tests passed. Replayed all 107 saved poses at historical scale 1.06587 on the 1.853 m rig. Across the 21 joint links the old median absolute length mismatch against rest is 5.76%, worst 23.49% on Hips to Spine. Maximum change within the clip is only 3.31 mm. Look for mesh distortion as well.
-- Next Codex task is fixed-length rotation transfer, then compare the same clip with the ball. Claude can review the baseline and test criteria independently. Leave foot locks and ball inference untouched.
+- Baseline commit `61dff34`. Current checkpoint implements rotation transfer via `preview::retarget`, using bind offsets for all 21 links and a longer baseline for spine bend. Nine C++ PlayerModel tests passed including two builds with different limb proportions. Max rest length mismatch below 1e-9% across 107 × 21 links. Largest joint displacement from the original target was 7.55 cm before ground placement.
+- Median absolute change of mesh edges longer than 5 mm against rest fell from 8.82% to 0.78%. Worst edge rose from 176% to 201% on the shirt. Treat this as an unresolved deformation issue. The last pass used the existing four assisted touches with the new boot mesh. No new motion inference.
+- Next Codex task is to verify the command-line replay, inspect the worst case, render the matched comparison and run the full suite. Claude can independently audit the transforms and the effect on contact. Leave motion input and ball inference untouched.
 
 ## Prior Stage B checkpoint
 

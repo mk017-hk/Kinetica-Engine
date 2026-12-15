@@ -35,6 +35,23 @@ PoseTargets poseTargets(const SkeletonBody& body);
 /// there is nothing to hang the body on.
 std::optional<PoseTargets> poseTargets(const hm::pitch::GroundedPose& body);
 
+/// A target skeleton in metres. Joint order and parents are from Types.h.
+/// The five optional endpoints are head, left/right hands and left/right toes.
+struct RestRig {
+    std::array<cv::Vec3d, hm::JOINT_COUNT> joints{};
+    std::array<std::optional<cv::Vec3d>, 5> ends{};
+};
+
+struct RigPose {
+    std::array<cv::Vec3d, hm::JOINT_COUNT> joints{};
+    std::array<cv::Matx33d, hm::JOINT_COUNT> rotations{};  ///< model to pitch
+    std::array<cv::Vec3d, 5> ends{};  ///< absent endpoints stay at their parent
+};
+
+/// Transfer source directions to a different character using rigid transforms.
+/// Preserve the source root. No floor snapping or camera-space edits.
+RigPose retarget(const RestRig& rig, const PoseTargets& targets);
+
 /// A character posed: every vertex in pitch metres relative to the ground
 /// point, and which triangles are drawn.
 struct PosedModel {
@@ -62,10 +79,8 @@ public:
     PlayerModel(const PlayerModel&) = delete;
     PlayerModel& operator=(const PlayerModel&) = delete;
 
-    /// Turn every bone to point where the targets say and stretch it to the
-    /// measured length, so each joint lands exactly on its target. A bone's
-    /// twist (which no joint position gives) is the smallest turn from its
-    /// parent's, except that elbows and knees bend about their natural hinge.
+    /// Keep this character's dimensions. Joint positions can differ from the
+    /// source, especially at hands and feet. Limb twist is estimated.
     PosedModel pose(const PoseTargets& targets) const;
 
     /// Draw a posed character over the grass, with the same view, light and

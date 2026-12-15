@@ -236,7 +236,7 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     if (motion) {
         if (model) {
             model->draw(body, model->pose(poseTargets(motion->body)), kBodyView);
-            text(body, "Posed by measured joints", {14, 448}, .48, muted);
+            text(body, "Fixed bone lengths", {14, 448}, .48, muted);
         } else {
             const Kit kit = sampleKit(video, cocoPixels(*motion, video));
             renderBody(body, motion->body, kit, kBodyView);
@@ -245,7 +245,7 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     } else if (hero && model) {
         if (const auto targets = poseTargets(hero->body)) {
             model->draw(body, model->pose(*targets), kBodyView);
-            text(body, "Posed by measured joints", {14, 448}, .48, muted);
+            text(body, "Fixed bone lengths", {14, 448}, .48, muted);
         } else {
             text(body, "Torso not seen", {58, 230}, .62, muted);
         }

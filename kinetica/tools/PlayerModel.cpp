@@ -92,10 +92,6 @@ std::optional<M3> frame(const V& primary, const V& secondary) {
     return M3((*p)[0], (*s)[0], t[0], (*p)[1], (*s)[1], t[1], (*p)[2], (*s)[2], t[2]);
 }
 
-M3 outer(const V& a, const V& b) {
-    return M3(a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1], a[1] * b[2],
-              a[2] * b[0], a[2] * b[1], a[2] * b[2]);
-}
 
 double smoothstep(double from, double to, double x) {
     const double t = std::clamp((x - from) / (to - from), 0.0, 1.0);
@@ -327,9 +323,7 @@ struct ModelData {
     std::vector<Triangle> triangles;
     std::vector<Material> materials;
     std::vector<Texture> textures;
-    std::array<V, PointCount> points{};                ///< joints and end points at rest
-    std::array<bool, PointCount> hasPoint{};
-    std::array<V, hm::JOINT_COUNT> restJoints{};
+    RestRig rig;
     double height = 0;
 };
 
@@ -394,15 +388,12 @@ void load(ModelData& m, const std::string& path) {
                 if (std::abs(other(r, c) - bind(r, c)) > 1e-3)
                     refuse(path, "its skeleton is not in the pose the mesh was bound in");
         const M4& w = world[static_cast<std::size_t>(skinJoints[k])];
-        m.points[static_cast<std::size_t>(j)] = V(w(0, 3), w(1, 3), w(2, 3));
-        m.hasPoint[static_cast<std::size_t>(j)] = true;
-        m.restJoints[static_cast<std::size_t>(j)] = m.points[static_cast<std::size_t>(j)];
+        m.rig.joints[static_cast<std::size_t>(j)] = V(w(0, 3), w(1, 3), w(2, 3));
     }
     for (int e = 0; e < PointCount - hm::JOINT_COUNT; ++e)
         for (std::size_t i = 0; i < nodes.size(); ++i)
             if (nodes[i].value("name", std::string()) == kEndNames[e]) {
-                m.points[static_cast<std::size_t>(hm::JOINT_COUNT + e)] = V(world[i](0, 3), world[i](1, 3), world[i](2, 3));
-                m.hasPoint[static_cast<std::size_t>(hm::JOINT_COUNT + e)] = true;
+                m.rig.ends[static_cast<std::size_t>(e)] = V(world[i](0, 3), world[i](1, 3), world[i](2, 3));
             }
 
     // Materials and their textures.
@@ -543,7 +534,7 @@ void load(ModelData& m, const std::string& path) {
     m.height = high - low;
     if (!(m.height > 1.0 && m.height < 2.6))
         refuse(path, "it is " + std::to_string(m.height) + " units tall; it must be a person in metres with Y up");
-    const auto& J = m.restJoints;
+    const auto& J = m.rig.joints;
     if (!(J[Head][1] > J[Hips][1] && J[Hips][1] > J[LFoot][1]) || !(J[LUpLeg][0] > J[RUpLeg][0]) ||
         !(J[LToe][2] > J[LFoot][2]))
         refuse(path, "it must stand upright with Y up, facing +Z with its left side on +X, as glTF expects");
@@ -567,7 +558,7 @@ PlayerModel::PlayerModel(const std::string& path) : impl_(std::make_unique<Impl>
 
 PlayerModel::~PlayerModel() = default;
 
-const std::array<cv::Vec3d, hm::JOINT_COUNT>& PlayerModel::restJoints() const { return impl_->restJoints; }
+const std::array<cv::Vec3d, hm::JOINT_COUNT>& PlayerModel::restJoints() const { return impl_->rig.joints; }
 const std::vector<cv::Vec3f>& PlayerModel::restPositions() const { return impl_->rest; }
 double PlayerModel::height() const { return impl_->height; }
 std::size_t PlayerModel::triangleCount() const { return impl_->triangles.size(); }
@@ -620,9 +611,11 @@ std::optional<PoseTargets> poseTargets(const hm::pitch::GroundedPose& body) {
     return t;
 }
 
-PosedModel PlayerModel::pose(const PoseTargets& targets) const {
-    const Impl& m = *impl_;
-    const auto& R = m.points;
+RigPose retarget(const RestRig& rig, const PoseTargets& targets) {
+    std::array<V, PointCount> R{};
+    std::copy(rig.joints.begin(), rig.joints.end(), R.begin());
+    for (std::size_t i = 0; i < rig.ends.size(); ++i)
+        if (rig.ends[i]) R[hm::JOINT_COUNT + i] = *rig.ends[i];
     std::array<std::optional<V>, PointCount> T{};
     for (int j = 0; j < hm::JOINT_COUNT; ++j) T[static_cast<std::size_t>(j)] = targets.joints[static_cast<std::size_t>(j)];
     T[HeadTop] = targets.headTop;
@@ -632,58 +625,62 @@ PosedModel PlayerModel::pose(const PoseTargets& targets) const {
         throw std::invalid_argument("Posing a player model needs both hips and both shoulders");
 
     auto mid = [](const V& a, const V& b) { return (a + b) * 0.5; };
-    // Overall size: the middle of the measured-to-rest length ratios of the
-    // long bones. Bones with no measured length use it.
-    std::vector<double> ratios;
-    for (int j : {LArm, LForeArm, RArm, RForeArm, LUpLeg, LLeg, RUpLeg, RLeg}) {
-        const int aim = kAim[j];
-        if (T[static_cast<std::size_t>(j)] && T[static_cast<std::size_t>(aim)])
-            ratios.push_back(length(*T[static_cast<std::size_t>(aim)] - *T[static_cast<std::size_t>(j)]) /
-                             length(R[static_cast<std::size_t>(aim)] - R[static_cast<std::size_t>(j)]));
+    auto finite = [](const V& p) { return std::isfinite(p.dot(p)); };
+    for (std::size_t i = 0; i < R.size(); ++i) {
+        if (!finite(R[i]) || (T[i] && !finite(*T[i])))
+            throw std::invalid_argument("Non-finite joint in rig or pose");
+        if (i > 0 && i < hm::JOINT_COUNT && !unitOf(R[i] - R[hm::JOINT_PARENT[i]]))
+            throw std::invalid_argument(std::string("Zero-length rest bone at ") + hm::JOINT_NAMES[i]);
     }
     const V hipMidT = mid(*T[LUpLeg], *T[RUpLeg]), hipMidR = mid(R[LUpLeg], R[RUpLeg]);
     const V upT = mid(*T[LArm], *T[RArm]) - hipMidT;
-    ratios.push_back(length(upT) / length(mid(R[LArm], R[RArm]) - hipMidR));
-    std::nth_element(ratios.begin(), ratios.begin() + static_cast<std::ptrdiff_t>(ratios.size() / 2), ratios.end());
-    const double overall = std::clamp(ratios[ratios.size() / 2], 0.7, 1.4);
-
     // Side-to-side directions of the hips and the shoulders, measured and at
     // rest; the spine turns gradually from one to the other.
     const V hipLeftT = *T[LUpLeg] - *T[RUpLeg], hipLeftR = R[LUpLeg] - R[RUpLeg];
     const V shoulderLeftT = *T[LArm] - *T[RArm], shoulderLeftR = R[LArm] - R[RArm];
+    const V upR = mid(R[LArm], R[RArm]) - hipMidR;
+    if (!frame(upT, hipLeftT) || !frame(upT, shoulderLeftT) ||
+        !frame(upR, hipLeftR) ||
+        !frame(upR, shoulderLeftR))
+        throw std::invalid_argument("Cannot orient a collapsed torso");
     auto blend = [](const V& a, const V& b, double f) {
         return unitOf(unit(a) * (1 - f) + unit(b) * f).value_or(unit(b));
     };
 
-    std::array<M3, hm::JOINT_COUNT> G;   // turn of each bone, model axes to pitch axes
-    std::array<M3, hm::JOINT_COUNT> A;   // the turn with the bone's stretch
-    std::array<V, hm::JOINT_COUNT> P;    // where each joint goes
+    RigPose out;
+    auto& G = out.rotations;
+    auto& P = out.joints;
     for (int j = 0; j < hm::JOINT_COUNT; ++j) {
         const auto js = static_cast<std::size_t>(j);
         const int parent = hm::JOINT_PARENT[j];
         const auto ps = static_cast<std::size_t>(std::max(parent, 0));
         const int aim = kAim[j];
         const auto as = static_cast<std::size_t>(aim);
-        if (T[js]) P[js] = *T[js];
-        else if (parent >= 0) P[js] = P[ps] + A[ps] * (R[js] - R[ps]);
-        const bool aimed = T[as].has_value() && m.hasPoint[as];
+        // Use source-to-source vectors only. A longer target thigh must not
+        // change the measured direction of the shin downstream.
+        const bool aimed = T[js] && T[as] &&
+                           (as < hm::JOINT_COUNT || rig.ends[as - hm::JOINT_COUNT]);
 
         if (j <= Spine2) {
-            // Spine: up the measured spine when there is one, otherwise along
-            // the line from the hips to the shoulders (the model's own torso
-            // stays upright to it, since that line's depth is not measured).
+            // Rest spines have different curvature. Matching their short
+            // segments individually can twist the waist even in a neutral
+            // pose. Transfer tilt over longer spans and distribute the bend.
             const double f = j / 3.0;
-            V primaryT = upT, primaryR(0, 1, 0);
-            if (T[js] && T[as]) primaryT = *T[as] - *T[js], primaryR = R[as] - R[js];
+            V primaryT = upT, primaryR = upR;
+            if (T[Hips] && T[Spine1] && T[Spine2] && T[Neck]) {
+                primaryT = (*T[Spine2] - *T[Hips]) * (1 - f) + (*T[Neck] - *T[Spine1]) * f;
+                primaryR = (R[Spine2] - R[Hips]) * (1 - f) + (R[Neck] - R[Spine1]) * f;
+            }
             const auto ft = frame(primaryT, blend(hipLeftT, shoulderLeftT, f));
             const auto fr = frame(primaryR, blend(hipLeftR, shoulderLeftR, f));
-            // Without a usable frame, face along +x, as a stand-in.
-            G[js] = ft && fr ? *ft * fr->t() : parent >= 0 ? G[ps] : M3(0, 0, 1, 1, 0, 0, 0, 1, 0);
+            if (ft && fr) G[js] = *ft * fr->t();
+            else if (parent >= 0) G[js] = G[ps];
+            else throw std::invalid_argument("Cannot orient the pelvis");
         } else if (j == LArm || j == RArm || j == LUpLeg || j == RUpLeg) {
             // Upper arm or thigh: the smallest turn from the parent, then
             // twisted so the elbow or knee bends about its natural hinge.
             G[js] = G[ps];
-            const auto dT = aimed ? unitOf(*T[as] - P[js]) : std::nullopt;
+            const auto dT = aimed ? unitOf(*T[as] - *T[js]) : std::nullopt;
             const auto dR = unitOf(R[as] - R[js]);
             if (dT && dR) {
                 const M3 least = swing(G[ps] * *dR, *dT) * G[ps];
@@ -711,38 +708,37 @@ PosedModel PlayerModel::pose(const PoseTargets& targets) const {
             // Every other bone: the smallest turn from its parent's. A bone
             // with nothing to aim at (hands; COCO-17 feet) keeps its rest angle.
             G[js] = G[ps];
-            const auto dT = aimed ? unitOf(*T[as] - P[js]) : std::nullopt;
+            const auto dT = aimed ? unitOf(*T[as] - *T[js]) : std::nullopt;
             const auto dR = unitOf(R[as] - R[js]);
             if (dT && dR) G[js] = swing(G[ps] * *dR, *dT) * G[ps];
         }
 
-        // Stretch along the bone to its measured length; across, the overall size.
-        double along = overall;
-        const bool oneChild = j != Hips && j != Spine2;
-        if (aimed && oneChild) {
-            const double rest = length(R[as] - R[js]);
-            if (rest > 1e-6) along = std::clamp(length(*T[as] - P[js]) / rest, 0.5, 1.6);
+        // Forward kinematics. Each parent rotates its entire set of child
+        // offsets together, including the hips and the shoulder girdle.
+        if (parent < 0) P[js] = T[js].value_or(hipMidT + G[js] * (R[js] - hipMidR));
+        else P[js] = P[ps] + G[ps] * (R[js] - R[ps]);
+        if (as >= hm::JOINT_COUNT) {
+            const auto e = as - hm::JOINT_COUNT;
+            out.ends[e] = rig.ends[e] ? P[js] + G[js] * (R[as] - R[js]) : P[js];
         }
-        const auto axis = unitOf(R[as] - R[js]);
-        const M3 stretch = M3::eye() * overall + (axis ? outer(*axis, *axis) * (along - overall) : M3::zeros());
-        A[js] = G[js] * stretch;
-        if (j == Hips && !T[js]) P[js] = hipMidT + A[js] * (R[js] - hipMidR);
     }
+    return out;
+}
 
+PosedModel PlayerModel::pose(const PoseTargets& targets) const {
+    const Impl& m = *impl_;
+    const auto pose = retarget(m.rig, targets);
+    const auto& G = pose.rotations;
     PosedModel out;
-    for (int j = 0; j < hm::JOINT_COUNT; ++j) out.joints[static_cast<std::size_t>(j)] = P[static_cast<std::size_t>(j)];
-    for (int e = 0; e < PointCount - hm::JOINT_COUNT; ++e) {
-        const auto es = static_cast<std::size_t>(hm::JOINT_COUNT + e);
-        const auto owner = static_cast<std::size_t>(std::find(std::begin(kAim), std::end(kAim), hm::JOINT_COUNT + e) - std::begin(kAim));
-        out.ends[static_cast<std::size_t>(e)] = P[owner] + A[owner] * (R[es] - R[owner]);
-    }
+    out.joints = pose.joints;
+    out.ends = pose.ends;
     out.shown = targets.shown;
 
     std::array<cv::Matx34d, hm::JOINT_COUNT> skinning;
     for (std::size_t j = 0; j < static_cast<std::size_t>(hm::JOINT_COUNT); ++j) {
-        const V t = P[j] - A[j] * R[j];
-        skinning[j] = cv::Matx34d(A[j](0, 0), A[j](0, 1), A[j](0, 2), t[0], A[j](1, 0), A[j](1, 1), A[j](1, 2), t[1],
-                                  A[j](2, 0), A[j](2, 1), A[j](2, 2), t[2]);
+        const V t = pose.joints[j] - G[j] * m.rig.joints[j];
+        skinning[j] = cv::Matx34d(G[j](0, 0), G[j](0, 1), G[j](0, 2), t[0], G[j](1, 0), G[j](1, 1), G[j](1, 2), t[1],
+                                  G[j](2, 0), G[j](2, 1), G[j](2, 2), t[2]);
     }
     const std::size_t n = m.rest.size();
     out.positions.resize(n);
@@ -967,7 +963,7 @@ void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& 
             if (posed.shown[static_cast<std::size_t>(knee)]) legs.push_back({P[static_cast<std::size_t>(knee)], P[static_cast<std::size_t>(ankle)], 0.05});
             if (posed.shown[static_cast<std::size_t>(ankle)]) {
                 legs.push_back({P[static_cast<std::size_t>(ankle)], P[static_cast<std::size_t>(toe)], 0.045});
-                if (m.hasPoint[static_cast<std::size_t>(hm::JOINT_COUNT + end)])
+                if (m.rig.ends[static_cast<std::size_t>(end)])
                     legs.push_back({P[static_cast<std::size_t>(toe)], posed.ends[static_cast<std::size_t>(end)], 0.035});
             }
         }

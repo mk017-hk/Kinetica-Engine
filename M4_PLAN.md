@@ -1,6 +1,6 @@
 # Kinetica motion and ball reconstruction
 
-**Decision for the owner.** Review the red No. 42 baseline, then decide whether to start A. This is a proposed sequence inside Milestone 4. No implementation is underway. [NEXT.md](NEXT.md) records the current checkpoint. The owner has deferred Blender, character appearance and Unreal.
+**Owner approved starting the upgrade.** Stage A is first, within Milestone 4. [NEXT.md](NEXT.md) records the current checkpoint. The owner has deferred Blender, character appearance and Unreal.
 
 **First result to ask for.** For any one frame, show where each joint and the ball came from, what was estimated, what was corrected, and how far it moved. Make that reproducible before changing the movement.
 

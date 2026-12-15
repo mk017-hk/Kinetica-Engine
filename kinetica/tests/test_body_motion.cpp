@@ -399,3 +399,29 @@ TEST(BodyMotionFile, SaysWhichFileIsMissing) {
     EXPECT_FALSE(loadBodyMotion("/no/such/motion.json", &why).has_value());
     EXPECT_NE(why.find("/no/such/motion.json"), std::string::npos) << why;
 }
+
+TEST(BodyMotionFile, RefusesTimeGoingBackwardsEvenWhenFrameIdsIncrease) {
+    auto file = validFile();
+    file["frames"][0]["pts_ms"] = 20000.0;
+    file["frames"][1]["pts_ms"] = 19960.0;
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why));
+    EXPECT_NE(why.find("timestamp"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, RefusesAnUnknownBoxSourceInsteadOfCallingItInterpolated) {
+    auto file = validFile();
+    file["frames"][0]["box_source"] = "unknown";
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why));
+    EXPECT_NE(why.find("box_source"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, RefusesMirroredCamera) {
+    auto file = validFile();
+    auto& r = file["frames"][0]["camera"]["world_to_camera"];
+    for (int i = 0; i < 3; ++i) r[i] = -r[i].get<double>();
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why));
+    EXPECT_NE(why.find("mirrors"), std::string::npos) << why;
+}

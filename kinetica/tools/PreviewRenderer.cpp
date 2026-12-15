@@ -149,10 +149,11 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     const std::string subject =
         motion ? "Followed" : hero ? "P" + std::to_string(focus) : "No pose";
     text(out, "KINETICA", {24, 54}, 1.17, mint, 2);
-    text(out, motion ? "Pitch & 3D body" : "Pitch & pose", {254, 53}, .89, light, 2);
+    const bool bodyOnly = motion && motion->bodyOnly;
+    text(out, bodyOnly ? "3D body only" : motion ? "Pitch & 3D body" : "Pitch & pose", {254, 53}, .89, light, 2);
     text(out, "FRAME  " + std::to_string(frame), {900, 50}, .62, muted);
     text(out, fixed(frame / fps) + " s   /   " + fixed(fps, 2) + " fps", {1135, 50}, .62, muted);
-    const std::string state = !fit.ok ? "NO CAMERA" : camera.continued ? "TRACKED" : "NEW SOLVE";
+    const std::string state = bodyOnly ? "NO PITCH CAMERA" : !fit.ok ? "NO CAMERA" : camera.continued ? "TRACKED" : "NEW SOLVE";
     cv::circle(out, {1680, 43}, 6, fit.ok ? mint : amber, -1, cv::LINE_AA);
     text(out, state, {1700, 50}, .61, fit.ok ? mint : amber, 2);
     cv::line(out, {24, 76}, {1896, 76}, Scalar(79, 64, 50));
@@ -259,8 +260,28 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     }
 
     text(out, "04    OVERHEAD", {1248, 624}, .56, light, 2);
-    text(out, std::to_string(players.size() + (motion ? 1 : 0)) + " lifted", {1790, 624}, .56, mint, 2);
     cv::Mat plan = out(cv::Rect(1248, 640, 648, 416));
+    if (bodyOnly) {
+        // No camera, so no place on the pitch: say so instead of drawing one.
+        plan.setTo(panel);
+        text(plan, "No pitch camera on this shot", {150, 196}, .62, muted);
+        text(plan, "Position on the pitch is not measured", {118, 232}, .56, muted);
+        auto metric = [&](int x, const std::string& label, const std::string& value) {
+            text(out, label, {x, 852}, .54, muted);
+            text(out, value, {x, 898}, .92, light, 2);
+        };
+        metric(24, "FOLLOWED    /    X, Y", "--");
+        metric(395, "SPEED", "--");
+        metric(640, "BODY MODEL HEIGHT", fixed(motion->standingHeight) + " m");
+        metric(905, "MARKINGS MATCHED", "--");
+        cv::line(out, {24, 930}, {1224, 930}, Scalar(79, 64, 50));
+        text(out, "GEM-X 3D body only   /   No pitch camera: position, speed and foot sliding are not measured.",
+             {24, 972}, .66, muted);
+        text(out, "The lens is assumed and 'up' is the body model's estimate. Body shape and boots are drawn.",
+             {24, 1010}, .66, muted);
+        return out;
+    }
+    text(out, std::to_string(players.size() + (motion ? 1 : 0)) + " lifted", {1790, 624}, .56, mint, 2);
     plan.setTo(Scalar(58, 65, 24));
     const auto& d = pitch.dimensions();
     const float ppm = std::min(618 / d.length, 386 / d.width);

@@ -53,16 +53,20 @@ def main(argv=None):
     ap.add_argument("video")
     ap.add_argument("frames_jsonl", help="frames.jsonl from kinetica_preview")
     ap.add_argument("motion_json", help="motion.json from tools/kinetica_gemx.py")
+    ap.add_argument("--use-preview-cameras", action="store_true",
+                    help="Use new preview cameras on the original planted pairs, keeping original foot pixels")
     args = ap.parse_args(argv)
 
     motion = json.load(open(args.motion_json, encoding="utf-8"))
     frames = {f["frame"]: f for f in motion["frames"]}
     joint = {n: i for i, n in enumerate(motion["joint_names"])}
-    pts = {}
+    pts, cameras = {}, {}
     with open(args.frames_jsonl, encoding="utf-8") as handle:
         for line in handle:
             row = json.loads(line)
             pts[row["frame"]] = row.get("pts_ms")
+            if row["calibrated"]:
+                cameras[row["frame"]] = row["camera"]
 
     pairs = []
     for a in sorted(frames):
@@ -72,6 +76,10 @@ def main(argv=None):
         for slot, name in enumerate(motion["contact_joints"]):
             if name in FEET and min(A["contact_prob"][slot], B["contact_prob"][slot]) >= 0.5:
                 pairs.append((a, name))
+    if args.use_preview_cameras:
+        total = len(pairs)
+        pairs = [(a, name) for a, name in pairs if a in cameras and a+1 in cameras]
+        print(f"New camera coverage on original planted pairs: {len(pairs)} of {total}")
     if not pairs:
         print("no consecutive calibrated frames with the same foot planted", file=sys.stderr)
         return 1
@@ -94,8 +102,9 @@ def main(argv=None):
         A, B = frames[a], frames[a + 1]
         j = joint[name]
         ua, ub = project(A["camera"], A["joints_cam_m"][j]), project(B["camera"], B["joints_cam_m"][j])
-        ground = on_grass(A["camera"], ua)
-        camera_move = to_pixel(B["camera"], ground) - to_pixel(A["camera"], ground)
+        ca, cb = (cameras[a], cameras[a + 1]) if args.use_preview_cameras else (A["camera"], B["camera"])
+        ground = on_grass(ca, ua)
+        camera_move = to_pixel(cb, ground) - to_pixel(ca, ground)
         if a not in flows:
             flows[a] = flow_engine.calc(grey[a], grey[a + 1], None)
         x0, y0, x1, y1 = A["box_px"]

@@ -207,6 +207,8 @@ def slerp(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
 
 def cameras(rows: dict[int, dict], frames: list[int], max_gap: int):
     """Per frame: K, world-to-camera R, centre C, and whether it was calibrated."""
+    if any(rows[f].get("cut", False) for f in frames[1:]):
+        raise Refusal("camera range crosses a shot cut")
     calibrated = [f for f in frames if rows[f]["calibrated"] and "world_to_camera" in rows[f]["camera"]]
     if not calibrated:
         raise Refusal("no frame in the followed range has a calibrated camera")
@@ -690,6 +692,8 @@ def main(argv=None) -> int:
             "box_source": track.source[f],
             "camera": {
                 "calibrated": bool(known[i]),
+                "method": rows[f].get("camera_source", "calibrated") if known[i] else "interpolated",
+                "grass_flow": rows[f].get("grass_flow") if known[i] else None,
                 "focal_px": float(K[i, 0, 0]),
                 "principal_px": [float(K[i, 0, 2]), float(K[i, 1, 2])],
                 "xyz_m": [float(v) for v in C[i]],

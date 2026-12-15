@@ -47,6 +47,22 @@ def check(directory, motion=None):
                 require(frame == previous["frame"] + 1, f"Frame gap at {frame}")
             if row["cut"]:
                 cuts.append(frame)
+            if "camera_source" in row:
+                method = row["camera_source"]
+                flow = row.get("grass_flow")
+                require(method in ("direct", "line_tracked", "grass_tracked", "refused")
+                        and (method == "refused") != row["calibrated"],
+                        f"Incorrect camera provenance at {frame}")
+                if method == "grass_tracked":
+                    require(flow and flow["inliers"] >= 16 and 0 <= flow["mean_error_px"] <= 1.5
+                            and not row["cut"] and row["continued"] == (flow["gap_frames"] == 0),
+                            f"Invalid grass tracking at {frame}")
+                if row["calibrated"]:
+                    require((method != "direct" or not row["continued"])
+                            and (method != "line_tracked" or row["continued"]),
+                            f"Incorrect camera continuation at {frame}")
+                else:
+                    require("camera" not in row, f"Refused frame contains a camera at {frame}")
             if row["continued"]:
                 require(previous and previous["calibrated"] and row["calibrated"]
                         and not row["cut"] and previous["segment"] == row["segment"],

@@ -73,6 +73,11 @@ class Follow(unittest.TestCase):
 
 
 class Cameras(unittest.TestCase):
+    def test_never_bridge_a_cut_with_a_camera_hint(self):
+        rows = rows_for({f: [] for f in range(5)}, calibrated={0, 4}, cut_at={2})
+        with self.assertRaisesRegex(gx.Refusal, "shot cut"):
+            gx.cameras(rows, list(range(5)), max_gap=5)
+
     def test_bridges_a_gap_halfway_and_marks_it(self):
         rows = rows_for({f: [] for f in range(5)}, calibrated={0, 4})
         rows[0]["camera"] = camera(turn_about_z(0.0), focal=3600.0)

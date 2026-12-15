@@ -82,11 +82,18 @@ All three originals matched the listed SHA-256 values. They are edited
 H.264 videos at 1920 × 1080 and 25 fps. Source IDs follow the order in
 which the owner supplied the files.
 
-| Source | Container duration | Reported frames | Candidate to review (inclusive, zero-based) |
+| Source | Video duration | Decoded frames | Candidate to review (inclusive, zero-based) |
 |---|---:|---:|---|
 | AFC-MF-01 | 05:42.16 | 8,554 | 4637–4687, carrying the ball towards a defender |
 | AFC-MF-02 | 08:15.76 | 12,394 | 6731–6781, controlling the ball facing a defender |
 | AFC-MF-03 | 07:38.04 | 11,451 | 2073–2119, receiving and turning after a cut |
+
+The sequential video checks decoded all 32,399 frames (21 min 35.96 s)
+without warnings, dropped frames or duplicates reported by FFmpeg.
+Presentation timestamps advance every 40 ms across each video. A prior
+OpenCV seek into AFC-MF-03 produced H.264 reference warnings. All nine
+shortlisted intervals match the presentation timestamps. The checks
+cannot determine if the original action was slowed during editing.
 
 Sampled frames show introductions, sideline material, foreground
 obstructions and end graphics. Two visually confirmed edits start

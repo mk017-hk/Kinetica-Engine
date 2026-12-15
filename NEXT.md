@@ -1,14 +1,12 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Paused by owner. Claude Code is the next reviewer.** Codex finished the C1 tests and private renders. Independent review and owner review are pending. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Arsenal file checks completed.** Codex finished the C1 tests and private renders. Independent review and owner review are pending. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
-## Paused handoff to Claude Code • Arsenal footage
+## Handoff to Claude Code • Arsenal footage
 
-Codex stopped at the owner's request. No jobs are running. Use branch
-`codex/m4-fixed-rig` with C1 checkpoint `5687739` plus this intake commit.
-Read the handoffs above before resuming. No C2 work, training, inference,
-rentals, sharing changes or new stage approvals. Preserve untracked
-`tools/unreal/`. Keep the older C1 review open.
+The owner resumed intake after `a46cb6e`. Use `codex/m4-fixed-rig`.
+No jobs are running. No training, new inference, C2 implementation or
+rental. Preserve the untracked `tools/unreal/` folder.
 
 - The owner reports written permission from Arsenal FC for training on
   covered midfielders. See [FOOTAGE.md](FOOTAGE.md). The agreement itself
@@ -28,23 +26,21 @@ rentals, sharing changes or new stage approvals. Preserve untracked
   The CSV trims the two confirmed cuts. The JSON retains the original
   windows. These are candidates, without training labels. Confirm speed,
   coverage and duplicate match events before selecting examples.
-- Sequential FFmpeg decode finished for 03 with 11,451 frames and exit 0.
-  OpenCV had warned about H.264 references while seeking 03. The sequential
-  run had no warnings. The owner paused 02 after 9,869 of 12,394 frames
-  (shell exit 143). Its final progress marker reflects termination.
-  Full decode of 01 has not started. No training set or model was created.
-- **First action when the owner resumes** — recheck private source hashes,
-  then rerun 02 from the beginning and check 01. Expect 12,394 and 8,554
-  decoded frames respectively. Inspect any warnings and record the results.
-  Do not start training automatically.
-
-```bash
-cd /workspace/Kinetica-AFC
-for i in 02 01; do
-  ffmpeg -nostdin -loglevel warning -stats_period 5 -progress "$i.resume.progress" -threads 3 -i "/dev/shm/kinetica-afc/$i.mp4" -map 0:v:0 -fps_mode passthrough -f null - 2>"$i.resume.decode" || break
-  tail -12 "$i.resume.progress"
-done
-```
+- All three hashes were rechecked. FFmpeg decoded all 32,399 frames
+  sequentially with no warnings. Use `02.resume.progress` and
+  `01.resume.progress` with `03.progress`. The original `02.progress`
+  was interrupted. The OpenCV seek warning on 03 did not recur in the
+  sequential decode. Prefer decoding sequentially across cuts.
+- The private folder `/workspace/Kinetica-AFC` contains `Arsenal-checks.json`,
+  `timeline.json`, `Arsenal-review.jpg` and the original shortlist. To
+  recheck the existing logs and packet times, run `python3 timeline.py`
+  then `python3 finish.py` there. Both exited 0. All nine trimmed windows
+  have consistent timestamps. This does not establish real-time playback.
+- Next review is to confirm which midfielders are covered, check for
+  slow motion and group multiple views of the same play together. Start
+  with 01 at frames 4637–4687 for the view of the ball, player and circle.
+  Keep the C1 review open. No training set or trained model exists from
+  this intake.
 
 ## Previous C1 handoff to Claude Code
 

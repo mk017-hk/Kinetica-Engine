@@ -152,7 +152,8 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     text(out, motion ? "Pitch & 3D body" : "Pitch & pose", {254, 53}, .89, light, 2);
     text(out, "FRAME  " + std::to_string(frame), {900, 50}, .62, muted);
     text(out, fixed(frame / fps) + " s   /   " + fixed(fps, 2) + " fps", {1135, 50}, .62, muted);
-    const std::string state = !fit.ok ? "NO CAMERA" : camera.continued ? "TRACKED" : "NEW SOLVE";
+    const std::string state = !fit.ok ? "NO CAMERA" : camera.flowInliers ? "GRASS TRACK"
+                              : camera.continued ? "TRACKED" : "NEW SOLVE";
     cv::circle(out, {1680, 43}, 6, fit.ok ? mint : amber, -1, cv::LINE_AA);
     text(out, state, {1700, 50}, .61, fit.ok ? mint : amber, 2);
     cv::line(out, {24, 76}, {1896, 76}, Scalar(79, 64, 50));

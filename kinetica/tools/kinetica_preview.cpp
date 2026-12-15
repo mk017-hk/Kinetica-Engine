@@ -29,7 +29,7 @@ struct Args {
     std::filesystem::path input, output, models = "models", motion, reuse;
     int start = 0, count = 0, focus = -1;
     int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
-    bool render = true, requireCuda = false;
+    bool render = true, requireCuda = false, useGrass = true;
 };
 
 Args parse(int argc, char** argv) {
@@ -45,6 +45,8 @@ Args parse(int argc, char** argv) {
             args.requireCuda = value == "cuda";
         else if (flag == "--video" && (value == "on" || value == "off"))
             args.render = value == "on";
+        else if (flag == "--camera" && (value == "grass" || value == "lines"))
+            args.useGrass = value == "grass";
         else if (flag == "--models")
             args.models = value;
         else if (flag == "--reuse")
@@ -245,6 +247,12 @@ json replay(std::ifstream& input, const cv::Mat& frame, int index, double fps, d
                                  std::to_string(index));
     view.cut = r.at("cut");
     view.continued = r.at("continued");
+    if (r.contains("grass_flow")) {
+        const auto& flow = r.at("grass_flow");
+        view.flowInliers = flow.at("inliers");
+        view.flowErrorPx = flow.at("mean_error_px");
+        view.flowAge = flow.at("gap_frames");
+    }
     auto& fit = view.fit;
     fit.ok = r.at("calibrated");
     if (fit.ok) {
@@ -354,7 +362,7 @@ int run(const Args& args) {
     std::ofstream log;
     log.exceptions(std::ios::badbit | std::ios::failbit);
     log.open(measurements);
-    ShotCamera camera;
+    ShotCamera camera({}, args.useGrass);
     GroundLifter lifter;
     PlayerTrackStore history;
     pose::PoseTrackerConfig tc;
@@ -394,6 +402,12 @@ int run(const Args& args) {
                       {"frame", index},       {"time_s", index / fps},
                         {"cut", view.cut},      {"continued", view.continued},
                         {"calibrated", fit.ok}, {"players", json::array()}};
+            record["camera_source"] = !fit.ok ? "refused" : view.flowInliers ? "grass_tracked"
+                                       : view.continued ? "line_tracked" : "direct";
+            if (view.flowInliers) {
+                record["grass_flow"] = {{"inliers", view.flowInliers}, {"mean_error_px", view.flowErrorPx},
+                                        {"gap_frames", view.flowAge}};
+            }
             // The decoder's own timestamp for the frame it returned. Another tool
             // that seeks to `frame` must land on this same timestamp.
             record["pts_ms"] = input.get(cv::CAP_PROP_POS_MSEC);
@@ -622,7 +636,7 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {

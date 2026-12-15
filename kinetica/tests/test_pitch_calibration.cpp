@@ -836,3 +836,39 @@ TEST_F(Calibration, GrassPredictionCannotOverrideMarkingSupportOrBounds) {
     PitchCalibrator limited(config);
     EXPECT_TRUE(limited.trackTripod(lines, {kW,kH}, truth).hitBounds);
 }
+
+TEST_F(Calibration, GrassCanSeedReacquisitionButCannotCarryIdentityAcrossABadFit) {
+    cv::Mat noise(kH, kW, CV_16S), texture;
+    cv::RNG rng(7032);
+    rng.fill(noise, cv::RNG::NORMAL, 0, 5);
+    cv::merge(std::vector<cv::Mat>{noise, noise, noise}, texture);
+    cv::Mat good = render(mainCamera(), pitch_);
+    // Keep the upper field unchanged, but introduce unrelated stripes in
+    // the lower section. Replacing the whole field destroys the optical
+    // matches and tests cold acquisition instead of gap handling.
+    cv::Mat wrong = good.clone();
+    for (int y = 500; y < 700; y += 20)
+        cv::line(wrong, {70, y}, {1150, y}, {240, 240, 240}, 4);
+    cv::add(good, texture, good, cv::noArray(), CV_8UC3);
+    cv::add(wrong, texture, wrong, cv::noArray(), CV_8UC3);
+
+    ShotCamera camera;
+    ASSERT_TRUE(camera.update(good).fit.ok);
+    const auto gap = camera.update(wrong);
+    EXPECT_FALSE(gap.fit.ok);
+    EXPECT_FALSE(gap.continued);
+    EXPECT_FALSE(gap.cut);
+    EXPECT_GE(gap.flowInliers, 16);
+    EXPECT_EQ(gap.flowAge, 1);
+    const auto restored = camera.update(good);
+    EXPECT_TRUE(restored.fit.ok);
+    EXPECT_FALSE(restored.continued);
+    EXPECT_EQ(restored.flowAge, 1);
+    EXPECT_TRUE(camera.update(good).continued);
+    EXPECT_FALSE(camera.update(wrong).fit.ok);
+    const auto cut = camera.update(cv::Mat(kH, kW, CV_8UC3, cv::Scalar(120, 30, 40)));
+    EXPECT_TRUE(cut.cut);
+    EXPECT_EQ(cut.flowAge, 0);
+    EXPECT_FALSE(cut.fit.ok);
+    EXPECT_FALSE(camera.update(good).continued);
+}

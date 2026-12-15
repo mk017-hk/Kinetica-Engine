@@ -75,6 +75,10 @@ struct CalibrationResult {
     /// True when the search ended against one of the plausibility bounds, which
     /// usually means the real camera is outside them or the fit is wrong.
     bool hitBounds = false;
+
+    /// Two-way objective of the physical camera before homography polish.
+    /// Only compare candidates evaluated on the same frame.
+    float cameraCost = 0.0f;
 };
 
 struct CalibratorConfig {

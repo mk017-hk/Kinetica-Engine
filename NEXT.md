@@ -1,6 +1,6 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Stage B authorised.** Codex is implementing camera stabilisation from Stage A at `3500571`. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Stage B authorised.** Codex tested camera stabilisation against Stage A at `3500571`. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
 ## Resume here
 
@@ -8,16 +8,15 @@
 - At handoff, GitHub main and `claude/start-claude-md-i15Nu` pointed to `7b093b7`. That history diverges at `69e3979`. The bundle preserves it as `reference/main-7b093b7`. Check `git log --left-right --cherry-mark --oneline 7b093b7...HEAD` before any future integration. Two changes have equivalents on both sides. Compare the other preview, camera, speed and GEM-X changes independently. Keep both histories intact.
 - The older planning bundle starts from the coordination branch. Use the latest camera branch for work. A bundle clone's origin is a file. No automatic push, paid job, new login or background agent is set up. In the original workspace leave the separate untracked `tools/unreal/` directory alone. The kit excludes it.
 - **Audit at 0cb3847.** The Python writer saves all 77 camera positions but drops decoder timestamps, 2D scores and SOMA pose parameters. The C++ reader keeps positions and contacts, ignores model metadata and timestamps and silently labels any unexpected box source as interpolated. The lifter transforms all joints on calibrated frames. The preview logs only the selected 22. The red rig uses all 77 as input and exports 22 by design. Its name check covers only 29. Ball samples omit the position before contact fitting.
-- The first fixed-centre test accepted 115/134 No. 42 frames. After bounded line refinement, 122/134 passed in the camera-only test including frame 210. The previous result was 57/134. No acceptance thresholds changed.
-- First full run confirmed 122 accepted but reduced the number of player poses across the 56 shared frames from 421 to 369. The physical camera and the separately refined homography disagreed. Retest after joint optimisation of all camera parameters before fixing the tripod.
-- The preview now defaults to `--camera grass`. Use `--camera lines` for old motion files whose cameras must match exactly. The JSONL marks each source and gap.
-- Linux tests `build/bin/hm_tests --gtest_filter='Calibration.Grass*'` passed. Worst error across the known pan, tilt and zoom grid was 0.671 m. Full preview and cold survey checks are pending. The local evidence directory is `/workspace/Kinetica-B`.
-- **Next action** — check agreement with independent grass movement and compare the camera logs before proceeding. No changes to foot locks, body estimates or ball fits.
+- The interim camera accepted 122 frames but lost one old frame and reduced the number of player poses on shared frames. Jointly fitting the physical camera to pitch markings before tracking recovered all 57 old frames and added 64. The final camera accepted 121/134 including the kick. The worst synthetic grid error fell from 0.671 to 0.156 m.
+- The preview defaults to `--camera grass`. Use `--camera lines` for old motion files whose cameras must match exactly. The JSONL marks each source and gap.
+- Linux passed 400 C++ tests and 21 Python tests. Evidence is private under `/workspace/Kinetica-B`. Use `final/`, not the superseded `preview/`.
+- **Next action** — document the video and paired camera checks for independent review. No changes to foot locks, body estimates or ball fits.
 - Stop before charges, logins or missing data. No new weights. The existing licence questions in MODELS.md remain open. Keep all private files outside Git. Milestone 4 awaits review. Leave tracking across players, Unreal, Blender and later milestones alone.
 
 ## Which data to trust
 
-Use the private No. 42 kit only in the owner's authorised workspace. The red shirt is the preview character. The player in the footage wears sky blue. The source is 25 fps, 1920 × 1080. Add 91400 to local frame IDs. The original preview starts at local 113 and ends at 246 inclusive. Seed `163:493,548`. Local 113–219 correspond to match 91513–91619. The last 27 preview frames lack a supported camera and have no saved body.
+Use the private No. 42 kit only in the owner's authorised workspace. The red shirt is the preview character. The player in the footage wears sky blue. The source is 25 fps, 1920 × 1080. Add 91400 to local frame IDs. The original preview starts at local 113 and ends at 246 inclusive. Seed `163:493,548`. Local 113–219 correspond to match 91513–91619. The last 27 frames had no supported Stage A camera and have no saved body. Stage B now has a camera on 15 of those frames.
 
 | Saved evidence | Limits |
 |---|---|

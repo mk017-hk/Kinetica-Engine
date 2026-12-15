@@ -618,6 +618,7 @@ struct PitchCalibrator::Impl {
 
         Homography bestAtField = *atField;
         Score s = scoreHomography(bestAtField, field);
+        r.cameraCost = s.cost();
 
         if (auto polished = polish(bestAtField, field)) {
             const Score ps = scoreHomography(*polished, field);

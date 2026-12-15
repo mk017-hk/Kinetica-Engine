@@ -127,6 +127,7 @@ json describe(const preview::Player& player) {
 /// The followed player's 3D body (from tools/kinetica_gemx.py), placed on the
 /// pitch, frame by frame.
 struct Motion {
+    json document;
     BodyMotion source;
     PlacedMotion placed;
     std::map<int, std::size_t> byFrame;
@@ -146,7 +147,7 @@ double quantile(std::vector<double> v, double q) {
 Motion loadMotion(const std::filesystem::path& path) {
     Motion m;
     std::string why;
-    auto source = loadBodyMotion(path, &why);
+    auto source = loadBodyMotion(path, &why, &m.document);
     if (!source) throw std::runtime_error(why);
     auto placed = BodyMotionLifter().place(*source, &why);
     if (!placed) throw std::runtime_error("Cannot place the body on the pitch: " + why);
@@ -157,6 +158,52 @@ Motion loadMotion(const std::filesystem::path& path) {
         if (m.source.jointIndex(name) < 0)
             throw std::runtime_error(std::string("The body motion has no ") + name + " joint");
     return m;
+}
+
+/// Preserve the complete model result independently of the 22-joint view.
+/// The input may predate timestamps, rotation channels or image observations.
+void writeMotionRecord(Motion& motion, const std::filesystem::path& output) {
+    if (std::filesystem::exists(output)) throw std::runtime_error("Motion record already exists");
+    json frames = json::array();
+    for (std::size_t i = 0; i < motion.source.frames.size(); ++i) {
+        const auto& in = motion.source.frames[i];
+        const auto& placed = motion.placed.frames.at(i);
+        json row{{"frame", in.frame},
+                 {"camera_source", in.camera.calibrated ? "calibrated" : "interpolated"},
+                 {"pts_ms", in.ptsMs ? json(*in.ptsMs) : json(nullptr)},
+                 {"placement", nullptr}};
+        if (placed.placed) {
+            json points = json::array(), shifts = json::array();
+            for (std::size_t j = 0; j < in.jointsCamera.size(); ++j) {
+                const auto& p = placed.joints.at(j);
+                const auto& q = in.jointsCamera[j];
+                const auto& cam = in.camera;
+                const auto uv = projectThrough(cam, {p.x, p.y, p.z});
+                if (!uv) throw std::runtime_error("Placed joint behind the camera");
+                const double du = uv->x - (cam.principalX + cam.focalPx * q[0] / q[2]);
+                const double dv = uv->y - (cam.principalY + cam.focalPx * q[1] / q[2]);
+                points.push_back({p.x, p.y, p.z});
+                shifts.push_back(std::hypot(du, dv));
+            }
+            row["placement"] = {{"joints_pitch_m", std::move(points)},
+                                {"shift_from_model_px", std::move(shifts)},
+                                {"depth_correction", placed.depthCorrection},
+                                {"depth_from_contact", placed.depthFromContact}};
+        }
+        frames.push_back(std::move(row));
+    }
+    json record{{"schema", "kinetica.motion_record/1"},
+                {"source", std::move(motion.document)},
+                {"camera_axes", {"right", "down", "away"}},
+                {"pitch_axes", {"length", "width", "up"}},
+                {"body_scale", motion.placed.bodyScale},
+                {"standing_height_m", motion.placed.standingHeight},
+                {"frames", std::move(frames)}};
+    std::ofstream stream;
+    stream.exceptions(std::ios::badbit | std::ios::failbit);
+    stream.open(output);
+    stream << record << '\n';
+    stream.close();
 }
 
 /// Check this run's camera against the one the body was computed with.
@@ -297,7 +344,8 @@ int run(const Args& args) {
 
     std::filesystem::create_directories(args.output);
     auto mp4 = args.output / "preview.mp4", measurements = args.output / "frames.jsonl";
-    if (std::filesystem::exists(mp4) || std::filesystem::exists(measurements))
+    if (std::filesystem::exists(mp4) || std::filesystem::exists(measurements) ||
+        (motion && std::filesystem::exists(args.output / "motion_record.json")))
         throw std::runtime_error("Output already exists. Choose a fresh directory.");
     cv::VideoWriter video;
     if (args.render && !video.open(mp4.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
@@ -452,6 +500,8 @@ int run(const Args& args) {
             const std::size_t at = motion->byFrame.at(index);
             const auto& source = motion->source.frames[at];
             const auto& placed = motion->placed.frames[at];
+            if (source.ptsMs && std::abs(*source.ptsMs - record.at("pts_ms").get<double>()) > 0.5)
+                throw std::runtime_error("Motion timestamp differs at frame " + std::to_string(index));
             compareCamera(*motion, source, fit, index);
             json m{{"placed", placed.placed}, {"box_px", box(source.box)}};
             if (const auto joints = kineticaJoints(motion->source, placed)) {
@@ -563,15 +613,25 @@ int run(const Args& args) {
     if (!frames || (range.count && frames < range.count))
         throw std::runtime_error("Input ended before the requested frames were decoded");
     if (!poses) throw std::runtime_error("No accepted lifts. See frames.jsonl for refusals.");
+    if (motion) writeMotionRecord(*motion, args.output / "motion_record.json");
     return 0;
 }
 } // namespace
 
 int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
-        std::cout << "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
+        std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
+                     "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
                      "[--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n";
         return argc == 1 ? 2 : 0;
+    }
+    if (std::string(argv[1]) == "--place-only") {
+        if (argc != 4) throw std::invalid_argument("Expected --place-only MOTION_JSON OUTPUT_JSON");
+        auto motion = loadMotion(argv[2]);
+        writeMotionRecord(motion, argv[3]);
+        std::cout << motion.source.frames.size() << " frames, " << motion.source.jointNames.size()
+                  << " source joints, " << motion.placed.placedFrames << " frames placed\n";
+        return 0;
     }
     return run(parse(argc, argv));
 } catch (const std::exception& e) {

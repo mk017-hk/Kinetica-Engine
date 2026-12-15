@@ -10,6 +10,7 @@
 - **Audit at 0cb3847.** The Python writer saves all 77 camera positions but drops decoder timestamps, 2D scores and SOMA pose parameters. The C++ reader keeps positions and contacts, ignores model metadata and timestamps and silently labels any unexpected box source as interpolated. The lifter transforms all joints on calibrated frames. The preview logs only the selected 22. The red rig uses all 77 as input and exports 22 by design. Its name check covers only 29. Ball samples omit the position before contact fitting.
 - Before the fix, `build/bin/hm_tests --gtest_filter=BodyMotionFile.*` passed 8 of 10 checks. Reversed timestamps and unknown box sources were accepted. Mirrored camera detection already works. Next fix these failures, retain the native records alongside the gameplay view and replay the private baseline.
 - At 4a15aa3 the two regression tests failed as expected. After the reader fix all 19 body-motion tests passed on Linux. Next export the full input and the pitch result together.
+- `kinetica_preview --place-only` retained the entire 107-frame source with 57 pitch placements. All 397 C++ tests passed. A separate CPU replay of 91563–91578 passed check_preview.py with 15 placements. Next verify the native channels and rig scale.
 - Stop before charges, logins or missing data. No new weights. The existing licence questions in MODELS.md remain open. Keep all private files outside Git. Milestone 4 awaits review. Leave tracking across players, Unreal, Blender and later milestones alone.
 
 ## Which data to trust

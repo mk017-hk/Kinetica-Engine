@@ -114,6 +114,23 @@ GEM-X alone (upstream 7b093b7). The comparison is hardware-specific.
   across those runs. The GPU run accepted one more player pose across the
   clip (428 vs 427). CPU and GPU results are not interchangeable.
 
+## Red rig review, 15 December 2026
+
+The preview asset uses the existing red player and Kinetica's 22-joint
+hierarchy. On the 107-frame No. 42 RTX motion, the GLB round trip changed
+hip-relative joints by less than 0.001 mm. Both files passed the Khronos
+glTF validator with zero errors and warnings. This checks the export.
+It gives no independent proof of physical accuracy.
+
+The ball track used hand labels, circular template matching, four
+hand-selected contacts and a 3.1 m/s initial vertical speed for the
+pass. Contact fitting moved the estimated ball centre up to 0.1373 m.
+Against the image observations the fitted ball projected to a median
+0.714 px error, maximum 6.31 px. Of the 107 frames, 57 have a calibrated
+camera. All 107 appear in the local animation, including 50 frames using
+interpolated camera inputs. The official pitch placement gates remain
+unchanged. See the README for the limitations.
+
 ## Build and outstanding work
 
 - Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The

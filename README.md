@@ -210,6 +210,44 @@ and the 22 placed joints. See `out/run1/result/preview.mp4` and
   original measurement and the video file hash. See [STATUS.md](STATUS.md)
   for the CPU results and the limits of this test.
 
+## Red footballer and ball
+
+Use the Python environment from the GEM-X instructions. This optional
+Milestone 4 review tool uses NumPy, SciPy and OpenCV. It reads the authored
+red footballer from commit 801ddcf. No Unreal project is required.
+
+```sh
+python tools/fit_player.py out/run1/motion.json out/red --scale 1.06587 --video match.mp4 --ball ball-labels.json
+python tools/check_rig.py out/run1/motion.json out/red
+```
+
+Use the scale printed by the same preview's BodyMotionLifter. The example
+is specific to the No. 42 trial. The default 1.0 keeps the original GEM-X
+size. Use the exact source video for that motion file. Matching dimensions
+and frame rate alone cannot establish clip identity. Omit both optional
+inputs for a player-only, hips-centred animation.
+
+- `Red.glb` is the reusable skinned A-pose. `Play.glb` includes local
+  joint translations and rotations at the video's frame rate. Import both
+  types of channel to preserve joint positions. The ball is a separate
+  scene node with a 0.11 m radius. `track.json` keeps the source pixel
+  measurements and fitted local ball coordinates. Keep these files private.
+- Use a JSON file with a `labels` array of [frame, x, y] ball centres in
+  full-resolution 1920×1080 video pixels. Include the first and last
+  motion frames, plus labels near changes of direction. Frame numbers
+  are zero-based in the supplied file. The current circular template
+  expects a ball about 16 pixels wide. Inspect the observations.
+- Optional `touch_frames` lists visually selected ground contacts.
+  For the final pass set `kick_frame` and `assumed_vertical_m_s`. Flight
+  follows a gravity estimate from this initial vertical speed. Rolling spin
+  is inferred from travel and last spin continues through flight.
+- The stage uses local optical flow under the player. It places the lowest
+  boot on the floor on each frame and cannot represent both feet airborne.
+  The continuous preview includes interpolated camera inputs. Its local
+  path is unsuitable for measuring absolute pitch positions. The tool
+  supports one short shot with a visible ball. It does not automatically
+  recover possession, detect contacts or handle cuts and occlusion.
+
 ## Architecture
 
 The diagram below describes the intended full pipeline. The working

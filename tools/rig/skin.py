@@ -1,6 +1,7 @@
 """Fit the authored red footballer to a Kinetica body_motion/1 clip, metres, Y up."""
 
 import numpy as np
+from . import native
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation
 
@@ -32,25 +33,8 @@ def rotate(axis, angle):
 def read_body(m, scale):
     if m["schema"] != "kinetica.body_motion/1" or scale <= 0 or m["video"]["fps"] <= 0:
         raise ValueError("Need body_motion/1, positive scale and fps")
-    names = m["joint_names"]
-    if (
-        len(names) != 77
-        or [names[i] for i in SOURCE] != SOMA
-        or [names[i] for i in [7, 9, 10, 26, 54, 71, 76]]
-        != [
-            "HeadEnd",
-            "LeftEye",
-            "RightEye",
-            "LeftHandMiddle3",
-            "RightHandMiddle3",
-            "LeftToeEnd",
-            "RightToeEnd",
-        ]
-    ):
-        raise ValueError("Wrong SOMA joint order")
+    native.validate_layout(m)
     frames = m["frames"]
-    if len(frames) < 2 or any(f["frame"] != frames[0]["frame"] + i for i, f in enumerate(frames)):
-        raise ValueError("Need consecutive source frames")
     cam = np.array([f["joints_cam_m"] for f in frames], float)
     r = np.array([f["camera"]["world_to_camera"] for f in frames]).reshape(-1, 3, 3) @ BASIS.T
     if (

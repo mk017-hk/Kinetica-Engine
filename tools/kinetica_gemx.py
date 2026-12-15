@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from rig import native
 
 SCHEMA = "kinetica.body_motion/1"
 CONTACT_NAMES = ["left_ankle", "left_foot", "right_ankle", "right_foot", "left_wrist", "right_wrist"]
@@ -621,6 +622,8 @@ def main(argv=None) -> int:
     from gem.motion.frontend.joint_sets import SOMA77_JOINT_NAMES
     from gem.motion.postprocess.contact import SOMA_CONTACT_JOINT_IDS
     names = list(SOMA77_JOINT_NAMES)
+    if names != native.NAMES:
+        raise Refusal("GEM-X joint order differs from the SOMA-77 rig")
     # The joint each contact output describes: "planted" means that joint is
     # still, as GEM-X was trained to predict.
     contact_joints = [names[i] for i in SOMA_CONTACT_JOINT_IDS]
@@ -659,6 +662,8 @@ def main(argv=None) -> int:
             "camera": "Kinetica calibration (provided rotations and focal length)",
         },
         "joint_names": names,
+        "joint_parents": native.PARENTS,
+        "rotation_format": "SOMA axis-angle radians, global_orient in camera, body_pose in joint order after Hips",
         "contact_names": CONTACT_NAMES,
         "contact_joints": contact_joints,
         "rest_standing_height_m": standing,
@@ -674,8 +679,12 @@ def main(argv=None) -> int:
         },
         "frames": [],
     }
+    params = {k: v.detach().cpu().numpy() for k, v in result["pred_soma_params_incam"].items()
+              if k in ("global_orient", "body_pose", "transl", "scale_params", "identity_coeffs")}
+    channels = native.prediction_channels(params, keypoints, [clip.pts_ms[i] for i in range(len(frames))])
     for i, f in enumerate(frames):
         out["frames"].append({
+            **next(channels),
             "frame": f,
             "box_px": [round(float(v), 2) for v in boxes[i]],
             "box_source": track.source[f],
@@ -686,11 +695,12 @@ def main(argv=None) -> int:
                 "xyz_m": [float(v) for v in C[i]],
                 "world_to_camera": [float(v) for v in R[i].ravel()],
             },
-            "contact_prob": [round(float(v), 4) for v in contacts[i]],
-            "joints_cam_m": [[round(float(v), 5) for v in j] for j in joints[i]],
+            "contact_prob": contacts[i].tolist(),
+            "joints_cam_m": joints[i].tolist(),
         })
+    native.validate_layout(out)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(out), encoding="utf-8")
+    args.output.write_text(json.dumps(out, allow_nan=False), encoding="utf-8")
     d = out["diagnostics"]
     log(f"wrote {args.output}: {len(frames)} frames, rest height {standing:.2f} m, "
         f"2D fit median {d['reprojection_px_median']:.1f} px (p95 {d['reprojection_px_p95']:.1f})")
@@ -700,6 +710,6 @@ def main(argv=None) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Refusal as why:
+    except (Refusal, ValueError) as why:
         print(f"kinetica_gemx refused: {why}", file=sys.stderr)
         sys.exit(1)

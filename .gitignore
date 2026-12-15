@@ -22,6 +22,8 @@ models/
 # Video and footage — NEVER commit these (size + licensing)
 footage/
 *.mp4
+# 3D character models (likenesses, kits): load them by path, never commit them
+*.glb
 *.mov
 *.avi
 *.mkv

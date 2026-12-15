@@ -1,4 +1,5 @@
 #include "PlayerModel.h"
+#include "SurfaceConstraints.h"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/core/utility.hpp>
@@ -324,6 +325,7 @@ struct ModelData {
     std::vector<Material> materials;
     std::vector<Texture> textures;
     RestRig rig;
+    SurfaceConstraints surface;
     double height = 0;
 };
 
@@ -519,6 +521,7 @@ void load(ModelData& m, const std::string& path) {
         }
     }
     if (m.triangles.empty()) refuse(path, "it has no mesh");
+    m.surface.prepare(m.rest, m.triangles);
 
     m.dominant.resize(m.rest.size());
     for (std::size_t v = 0; v < m.rest.size(); ++v) {
@@ -758,6 +761,7 @@ PosedModel PlayerModel::pose(const PoseTargets& targets) const {
         const V nu = unitOf(nv).value_or(V(0, 0, 1));
         out.normals[v] = cv::Vec3f(static_cast<float>(nu[0]), static_cast<float>(nu[1]), static_cast<float>(nu[2]));
     }
+    m.surface.relax(out.positions);
     out.drawn.resize(m.triangles.size());
     for (std::size_t t = 0; t < m.triangles.size(); ++t) {
         const auto& tri = m.triangles[t].v;

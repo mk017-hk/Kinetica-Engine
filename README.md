@@ -89,6 +89,35 @@ pitch or uses the halfway line and centre circle. Each following frame must
 pass the marking checks. A cut resets the camera, IDs and speeds. A
 rejected estimate clears IDs and speeds immediately.
 
+### Stage C1 • Fit movement to a player
+
+Use a private, authorised character in metres with Y up and +Z forward.
+The automatic rigging tool expects a centred, upright player with arms at
+the sides, an uncompressed GLB and no existing skin. If the GLB already
+has Kinetica's 22 named joints and bind pose, skip the first command.
+
+```sh
+python3 tools/rig_player_model.py ../private/player.glb ../private/rigged.glb
+build/bin/kinetica_preview VIDEO NEW_OUTPUT --motion MOTION_JSON --player-model ../private/rigged.glb
+python3 tools/check_preview.py NEW_OUTPUT
+build/bin/hm_tests --gtest_filter='PlayerModel.*'
+python3 -m unittest tools/test_rig_player_model.py
+```
+
+Use `--camera lines` for older motion recorded with that camera solver.
+Only the player panel changes. The skeleton and motion log retain the
+source estimates. The character follows the source pelvis and limb
+directions, keeping the original distances from parent to child. If a
+limb is longer or shorter, the rendered wrist or boot may miss the
+source target. The solver estimates how much to twist each limb.
+A short correction pass reduces severe local edge deformation after skinning.
+It affects the displayed surface only. There is no contact lock. A partial 2D lift can also drive this panel,
+with unseen bones hidden. Unrelated rigs with other names, axes or
+hierarchies still need conversion. The private test player is excluded
+from the commercial build. This command does not add a ball to the
+four-view renderer. The separate No. 42 comparison uses the assisted
+ball fit documented in STATUS.md.
+
 ### Stage B camera checks
 
 The preview defaults to `--camera grass`. This needs the OpenCV video module.

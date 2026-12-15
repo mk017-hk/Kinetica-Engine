@@ -1,5 +1,6 @@
 // The preview's player model loader refuses files it cannot use, with a reason.
 #include "../tools/PlayerModel.h"
+#include "../tools/SurfaceConstraints.h"
 
 #include <gtest/gtest.h>
 
@@ -173,4 +174,23 @@ TEST(PlayerModel, RejectsInvalidGeometryAndNonFiniteInput) {
     EXPECT_THROW(retarget(rig, t), std::invalid_argument);
     rig.joints[9] = rig.joints[8];
     EXPECT_THROW(retarget(rig, source()), std::invalid_argument);
+}
+
+TEST(PlayerModel, SurfaceCorrectionProtectsSeamsAndLeavesRigidMotionAlone) {
+    struct Face { int v[3]; };
+    const std::vector<cv::Vec3f> rest{{0, 0, 0}, {.04f, 0, 0}, {0, .04f, 0}, {.04f, 0, 0}};
+    preview::SurfaceConstraints surface;
+    surface.prepare(rest, std::vector<Face>{{0, 1, 2}, {0, 2, 3}});
+    auto moved = rest;
+    for (auto& v : moved) v += cv::Vec3f(.3f, .7f, .1f);
+    const auto before = moved;
+    surface.relax(moved);
+    EXPECT_EQ(moved, before);
+    moved[1][0] += .08f;
+    moved[3] = moved[1];
+    surface.relax(moved);
+    EXPECT_EQ(moved[1], moved[3]);
+    EXPECT_LT(cv::norm(moved[1] - moved[0]), .051);
+    moved.clear();
+    EXPECT_THROW(surface.relax(moved), std::invalid_argument);
 }

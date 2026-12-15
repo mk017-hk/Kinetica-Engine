@@ -354,6 +354,62 @@ TEST(BodyMotionFile, ReadsWhatTheGemxStageWrites) {
     EXPECT_FLOAT_EQ(motion->frames[0].contact[1], 0.8f);
 }
 
+namespace {
+
+// A body-only file: no pitch camera anywhere, upright joints on every frame.
+nlohmann::json bodyOnlyFile() {
+    auto file = validFile();
+    file["body_only"] = true;
+    for (auto& f : file["frames"]) {
+        f["camera"]["calibrated"] = false;
+        nlohmann::json upright = nlohmann::json::array();
+        for (std::size_t j = 0; j < kBody.size(); ++j) upright.push_back({0.0, 0.0, 0.1 * double(j)});
+        f["joints_upright_m"] = upright;
+    }
+    return file;
+}
+
+} // namespace
+
+TEST(BodyMotionFile, ReadsABodyOnlyFile) {
+    std::string why;
+    const auto motion = parseBodyMotion(bodyOnlyFile().dump(), &why);
+    ASSERT_TRUE(motion.has_value()) << why;
+    EXPECT_TRUE(motion->bodyOnly);
+    ASSERT_EQ(motion->frames.size(), 2u);
+    ASSERT_EQ(motion->frames[1].jointsUpright.size(), kBody.size());
+    EXPECT_DOUBLE_EQ(motion->frames[1].jointsUpright[3][2], 0.3);
+}
+
+TEST(BodyMotionFile, ANormalFileIsNotBodyOnly) {
+    std::string why;
+    const auto motion = parseBodyMotion(validFile().dump(), &why);
+    ASSERT_TRUE(motion.has_value()) << why;
+    EXPECT_FALSE(motion->bodyOnly);
+}
+
+TEST(BodyMotionFile, RefusesABodyOnlyFileThatClaimsAPitchCamera) {
+    auto file = bodyOnlyFile();
+    file["frames"][0]["camera"]["calibrated"] = true;
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("calibrated camera in a body-only file"), std::string::npos) << why;
+}
+
+TEST(BodyMotionFile, RefusesABodyOnlyFileWithoutUprightJoints) {
+    auto file = bodyOnlyFile();
+    file["frames"][1].erase("joints_upright_m");
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("no upright joints"), std::string::npos) << why;
+
+    file = bodyOnlyFile();
+    file["frames"][0]["joints_upright_m"].erase(0);
+    why.clear();
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    EXPECT_NE(why.find("no upright joints"), std::string::npos) << why;
+}
+
 TEST(BodyMotionFile, RefusesAnotherFormat) {
     auto file = validFile();
     file["schema"] = "kinetica.body_motion/2";

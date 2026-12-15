@@ -171,5 +171,28 @@ class Performance(unittest.TestCase):
                 load(lambda: data)
 
 
+class BodyOnlyTest(unittest.TestCase):
+    def test_lens_is_an_assumption(self):
+        k, _, _, known = gx.assumed_camera(2, 400, 300)
+        self.assertEqual(k[1, 0, 0], 500)
+        self.assertEqual(known, [False, False])
+        for f in (0, -1, math.inf, math.nan):
+            with self.assertRaises(gx.Refusal):
+                gx.assumed_camera(1, 1, 1, f)
+
+    def test_levelling_keeps_height_and_removes_travel(self):
+        names = ["Hips"] + gx.FOOT_JOINTS
+        sole = dict.fromkeys(gx.FOOT_JOINTS, .05)
+        world = np.array([[[0, 1, 0]] + [[x, .05, z] for x in [-.1, .1] for z in [0, .1, .2]]])
+        world = np.concatenate([world, world + [2, .1, 4]])
+        camera = world @ turn_about_z(25) + [0, 0, 10]
+        result, spread = gx.upright_joints(camera, world, names, sole)
+        np.testing.assert_allclose(result[:, 0, :2], 0, atol=1e-8)
+        np.testing.assert_allclose(result[:, 0, 2], [.99, 1.09])
+        self.assertAlmostEqual(spread, 8)
+        with self.assertRaises(gx.Refusal):
+            gx.upright_joints(camera * 0, world, names, sole)
+
+
 if __name__ == "__main__":
     unittest.main()

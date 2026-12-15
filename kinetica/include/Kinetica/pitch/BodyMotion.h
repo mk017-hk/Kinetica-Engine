@@ -48,6 +48,10 @@ struct BodyMotionFrame {
     /// order. Their size and distance are the model's estimate; only their
     /// direction from the camera is measured.
     std::vector<std::array<double, 3>> jointsCamera;
+    /// Body-only files: the same joints stood on a floor with no pitch. Metres;
+    /// x away from the camera, y to its left, z up from the floor; x and y are
+    /// relative to the hips. "Up" is the body model's estimate. Empty otherwise.
+    std::vector<std::array<double, 3>> jointsUpright;
     /// How likely each contact joint (BodyMotion::contactJoints) is to be
     /// planted — still, rather than moving — on this frame, 0 to 1.
     std::vector<float> contact;
@@ -55,6 +59,9 @@ struct BodyMotionFrame {
 
 /// One player's body, frame by frame, as written by tools/kinetica_gemx.py.
 struct BodyMotion {
+    /// True when the shot had no calibrated camera: the file holds the body's
+    /// pose only. It cannot be placed on the pitch, and its lens was assumed.
+    bool bodyOnly = false;
     double fps = 0.0;
     int width = 0;
     int height = 0;
@@ -76,8 +83,9 @@ struct BodyMotion {
 /// export, including model fields that the pitch solver does not use.
 /// Reads a body-motion file. Returns nothing, and says why, when the file is
 /// missing, is another format, or does not hold together: joint lists of the
-/// wrong length, frames out of order, a camera that is not a rotation, or a
-/// joint behind the camera.
+/// wrong length, frames out of order, a camera that is not a rotation, a
+/// joint behind the camera, or a body-only file that claims a calibrated
+/// camera or lacks its upright joints.
 std::optional<BodyMotion> loadBodyMotion(const std::filesystem::path& path,
                                          std::string* error = nullptr,
                                          nlohmann::json* document = nullptr);

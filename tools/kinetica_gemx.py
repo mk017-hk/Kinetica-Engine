@@ -10,7 +10,10 @@ picks one player, follows their box from frame to frame, and asks GEM-X what
 (metres; x right, y down, z away from the lens). Kinetica's C++ side then puts
 that body on the pitch using the calibrated camera (see BodyMotionLifter).
 
-GEM-X is given Kinetica's own measurements instead of its built-in guesses:
+With --body-only the lens is assumed and the camera is static. The result
+contains hip-relative movement and cannot provide pitch coordinates or speed.
+
+In calibrated mode GEM-X is given Kinetica's own measurements instead of its built-in guesses:
   * the player's box, from Kinetica's detector (GEM-X's own detector was
     trained on Human-Art, which is licensed for non-commercial use only);
   * the real focal length, from calibration (GEM-X's guess assumes an ordinary
@@ -429,7 +432,7 @@ def cached_features(folder, name, key, shape, compute, log):
 
 
 def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
-             batch_size=4, feature_cache=None):
+             batch_size=4, feature_cache=None, static_camera=False):
     import torch
     from dataclasses import asdict
     from gem.common.detectors.tracks import smooth_boxes, square_crops
@@ -474,8 +477,12 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
     keypoints = torch.from_numpy(cached_features(
         feature_cache, "vitpose", key("observations", None), (len(clip),77,3), detect, log))
 
-    log("GEM-X 2/4: camera motion from Kinetica's calibration")
-    camera = camera_motion(clip, K, boxes_xyxy, mode="provided", rotations=R)
+    if static_camera:
+        log("GEM-X 2/4: static camera assumption for body-only reconstruction")
+        camera = camera_motion(clip, K, boxes_xyxy, mode="static")
+    else:
+        log("GEM-X 2/4: calibrated camera")
+        camera = camera_motion(clip, K, boxes_xyxy, mode="provided", rotations=R)
 
     log("GEM-X 3/4: body features")
     def encode():
@@ -547,6 +554,50 @@ def body_geometry(result, soma: Path, device="cpu"):
     return joints, rest_joints, vertices
 
 
+def assumed_camera(count, width, height, focal=None):
+    focal = float(np.hypot(width, height)) if focal is None else focal
+    if not np.isfinite(focal) or not 0 < focal <= np.finfo(np.float32).max:
+        raise Refusal("--focal-px must be positive and finite")
+    k = np.array([[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1]], dtype=np.float32)
+    return (np.tile(k, (count, 1, 1)), np.tile(np.eye(3, dtype=np.float32), (count, 1, 1)),
+            np.zeros((count, 3)), [False] * count)
+
+
+def upright_joints(joints_cam, world, names, above_sole):
+    """Align to estimated gravity. Floor spread is P90 minus P10 of the lowest sole."""
+    if (joints_cam.shape != world.shape or joints_cam.shape[1:] != (len(names), 3)
+            or not np.isfinite(world).all() or not np.isfinite(joints_cam).all()):
+        raise Refusal("Invalid body-only geometry")
+    index = {n: i for i, n in enumerate(names)}
+    out = np.zeros_like(joints_cam)
+    lowest = []
+    for t in range(len(joints_cam)):
+        # The rotation taking this frame's camera-space body onto the world body.
+        a = joints_cam[t] - joints_cam[t].mean(0)
+        b = world[t] - world[t].mean(0)
+        u, singular, vt = np.linalg.svd(a.T @ b)
+        if singular[1] < 1e-9:
+            raise Refusal("Cannot align a collapsed skeleton")
+        d = np.sign(np.linalg.det(u @ vt))
+        to_world = (u @ np.diag([1, 1, d]) @ vt).T
+        up = to_world.T @ np.array([0.0, 1.0, 0.0])          # world up, in camera axes
+        ahead = np.array([0.0, 0.0, 1.0]) - up * up[2]         # line of sight, levelled
+        if np.linalg.norm(ahead) < 1e-6:
+            raise Refusal("No horizontal viewing direction")
+        ahead /= np.linalg.norm(ahead)
+        left = np.cross(up, ahead)
+        frame = np.stack([ahead, left, up])                    # rows: new x, y, z
+        out[t] = joints_cam[t] @ frame.T
+        soles = [out[t, index[n], 2] - above_sole[n] for n in FOOT_JOINTS]
+        lowest.append(min(soles))
+    lowest = np.array(lowest)
+    floor = float(np.percentile(lowest, 10))
+    out[..., 2] -= floor
+    hips = out[:, index["Hips"], :2].copy()
+    out[..., :2] -= hips[:, None, :]
+    return out, float(np.percentile(lowest, 90) - floor) * 100.0
+
+
 def rest_measurements(rest_joints, vertices, names):
     index = {n: i for i, n in enumerate(names)}
     up = rest_joints[index["Head"]] - rest_joints[index["Hips"]]
@@ -574,6 +625,11 @@ def main(argv=None) -> int:
     parser.add_argument("--batch-size", type=int, help="frames per neural network call")
     parser.add_argument("--frame-cache-mb", type=int, default=1024, help="RGB budget in MiB, 0 streams")
     parser.add_argument("--feature-cache", type=Path, help="private folder for reusable image features")
+    parser.add_argument("--body-only", action="store_true",
+                        help="for shots with no calibrated camera: measure the body's pose only. No position "
+                             "on the pitch, no speed. The lens is assumed (see --focal-px) and 'up' is GEM-X's estimate")
+    parser.add_argument("--focal-px", type=float,
+                        help="with --body-only: focal length in pixels (default: the picture's diagonal, GEM-X's own guess)")
     parser.add_argument("--max-camera-gap", type=int, default=25,
                         help="longest run of uncalibrated frames bridged as GEM-X input (default 25)")
     args = parser.parse_args(argv)
@@ -597,13 +653,17 @@ def main(argv=None) -> int:
     keep = [f for f in followed if (args.first is None or f >= args.first) and
             (args.last is None or f <= args.last)]
     calibrated = [f for f in keep if rows[f]["calibrated"]]
-    if not calibrated:
-        raise Refusal("the followed player is never seen by a calibrated camera in this range")
-    frames = list(range(calibrated[0], calibrated[-1] + 1))
+    if not args.body_only and args.focal_px is not None:
+        raise Refusal("--focal-px requires --body-only")
+    span = keep if args.body_only else calibrated
+    if not span:
+        raise Refusal("no followed frames in range" if args.body_only else
+                      "no calibrated frame in range. Use --body-only to omit pitch placement")
+    frames = list(range(span[0], span[-1] + 1))
     if len(frames) < 8:
-        raise Refusal(f"only {len(frames)} usable frames; GEM-X needs a longer clip")
-    K, R, C, known = cameras(rows, frames, args.max_camera_gap)
-    log(f"GEM-X range {frames[0]}-{frames[-1]}: {len(frames)} frames, {sum(known)} with a calibrated camera")
+        raise Refusal(f"only {len(frames)} usable frames. GEM-X needs a longer clip")
+    if not args.body_only:
+        K, R, C, known = cameras(rows, frames, args.max_camera_gap)
 
     import torch
     cuda = args.device != "cpu" and torch.cuda.is_available()
@@ -617,8 +677,13 @@ def main(argv=None) -> int:
     shifts = alignment["mean_difference_by_shift"]
     log("decoded frames line up with the preview: mean difference "
         + ", ".join(f"{s:+d}: {v:.3f}" for s, v in shifts.items()))
+    if args.body_only:
+        K, R, C, known = assumed_camera(len(frames), clip.width, clip.height, args.focal_px)
+        log(f"Assumed lens {K[0, 0, 0]:.1f} px. No pitch position or speed.")
+    log(f"GEM-X range {frames[0]}-{frames[-1]}: {len(frames)} frames, {sum(known)} calibrated")
     boxes = np.array([track.boxes[f] for f in frames], dtype=np.float32)
-    result, keypoints, xys = run_gemx(clip, boxes, K, R, clip.fps, args.models, device, log, batch, args.feature_cache)
+    result, keypoints, xys = run_gemx(clip, boxes, K, R, clip.fps, args.models, device, log, batch, args.feature_cache,
+                                     static_camera=args.body_only)
 
     log("Reconstructing joints (SOMA body model)")
     from gem.motion.frontend.joint_sets import SOMA77_JOINT_NAMES
@@ -636,6 +701,10 @@ def main(argv=None) -> int:
     standing, above_sole = rest_measurements(rest_joints, vertices, names)
     contacts = torch.sigmoid(result["static_conf_logits"][0]).numpy()
 
+    if args.body_only:
+        world, _, _ = body_geometry({"pred_soma_params_incam": result["pred_soma_params_global"]}, soma, device)
+        upright, spread = upright_joints(joints, world, names, above_sole)
+
     # How well GEM-X's 3D joints land on its own 2D observations.
     projected = joints[..., :2] / joints[..., 2:3] * K[:, None, [0, 1], [0, 1]] + K[:, None, [0, 1], [2, 2]]
     # Fingers ("LeftHandThumb1", ...) are too small to judge at broadcast range.
@@ -644,6 +713,8 @@ def main(argv=None) -> int:
     error = np.linalg.norm(projected[:, body] - keypoints[:, body, :2], axis=-1)
     confident = keypoints[:, body, 2] > 0.5
 
+    if not confident.any():
+        raise Refusal("No confident joint observations for checking the fit")
     try:
         repo = Path(__import__("gem").__file__).resolve().parents[1]
         commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
@@ -653,6 +724,7 @@ def main(argv=None) -> int:
 
     out = {
         "schema": SCHEMA,
+        "body_only": args.body_only,
         "video": {"file": args.video.name, "fps": clip.fps, "width": clip.width, "height": clip.height},
         "seed": {"frame": seed_frame, "spec": args.seed or args.seed_px},
         "model": {
@@ -661,7 +733,8 @@ def main(argv=None) -> int:
             "observations": "vitpose77-dinov3-huge-metrosim-256x192-v1",
             "body_model": "SOMA 0.3.3",
             "boxes": "Kinetica YOLOX-s COCO, followed by tools/kinetica_gemx.py",
-            "camera": "Kinetica calibration (provided rotations and focal length)",
+            "camera": ("static assumption with estimated gravity" if args.body_only else
+                       "Kinetica calibration (provided rotations and focal length)"),
         },
         "joint_names": names,
         "joint_parents": native.PARENTS,
@@ -673,7 +746,8 @@ def main(argv=None) -> int:
         "diagnostics": {
             "followed_frames": [followed[0], followed[-1]],
             "frames_with_calibrated_camera": int(sum(known)),
-            "frames_bridged_camera": int(len(known) - sum(known)),
+            "frames_bridged_camera": 0 if args.body_only else int(len(known) - sum(known)),
+            "frames_assumed_camera": len(known) if args.body_only else 0,
             "frames_bridged_box": int(sum(track.source[f] == "interpolated" for f in frames)),
             "reprojection_px_median": float(np.median(error[confident])),
             "reprojection_px_p95": float(np.percentile(error[confident], 95)),
@@ -692,7 +766,8 @@ def main(argv=None) -> int:
             "box_source": track.source[f],
             "camera": {
                 "calibrated": bool(known[i]),
-                "method": rows[f].get("camera_source", "calibrated") if known[i] else "interpolated",
+                "method": rows[f].get("camera_source", "calibrated") if known[i] else (
+                    "assumed_static" if args.body_only else "interpolated"),
                 "grass_flow": rows[f].get("grass_flow") if known[i] else None,
                 "focal_px": float(K[i, 0, 0]),
                 "principal_px": [float(K[i, 0, 2]), float(K[i, 1, 2])],
@@ -702,6 +777,10 @@ def main(argv=None) -> int:
             "contact_prob": contacts[i].tolist(),
             "joints_cam_m": joints[i].tolist(),
         })
+        if args.body_only:
+            out["frames"][-1].update(joints_upright_m=upright[i].tolist(), fingerprint=rows[f]["fingerprint"])
+    if args.body_only:
+        out["diagnostics"]["floor_disagreement_cm"] = spread
     native.validate_layout(out)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(out, allow_nan=False), encoding="utf-8")

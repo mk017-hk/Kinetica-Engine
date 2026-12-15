@@ -1,8 +1,20 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Arsenal file checks completed.** Codex finished the C1 tests and private renders. Independent review and owner review are pending. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
-## Handoff to Claude Code • Arsenal footage
+## Body-only and C1 checkpoint
+
+Ported Claude's ecda31b body-only path onto 085ce8e. Replayed the 161-frame
+30 Hz private No. 42 crop from the saved tracking boxes and image features.
+Verified crop and lens agreement before rerunning the temporal model with
+static camera and SOMA on CPU. Self-fit median 5.3 px, P95 10.9 px. All
+161 logged 22-joint inputs matched the upright source, with zero speed
+or calibration records. This checks the rig input, not mesh accuracy.
+Private replay harness and evidence in /workspace/Kinetica-C2. Keep the
+older private calibrated 107-frame comparison separate. Claude can check
+the hip-relative axis convention and floor drift independently.
+
+## Earlier handoff to Claude Code • Arsenal footage
 
 The owner resumed intake after `a46cb6e`. Use `codex/m4-fixed-rig`.
 No jobs are running. No training, new inference, C2 implementation or

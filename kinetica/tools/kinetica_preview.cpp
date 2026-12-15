@@ -149,11 +149,101 @@ double quantile(std::vector<double> v, double q) {
     return v[static_cast<std::size_t>(q * (v.size() - 1) + 0.5)];
 }
 
+/// A body-only motion: the pose alone, drawn over its own frames. Nothing is
+/// detected, calibrated or placed here, so no pitch position or speed exists.
+int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFile, const preview::PlayerModel* model) {
+    for (const char* name : {"HeadEnd", "LeftToeEnd", "RightToeEnd"})
+        if (motion.jointIndex(name) < 0)
+            throw std::runtime_error(std::string("The body motion has no ") + name + " joint");
+    std::array<std::size_t, JOINT_COUNT> at{};
+    for (int j = 0; j < JOINT_COUNT; ++j) {
+        const int index = motion.jointIndex(bodyModelJointNames()[static_cast<std::size_t>(j)]);
+        if (index < 0) throw std::runtime_error("The body motion lacks one of Kinetica's joints");
+        at[static_cast<std::size_t>(j)] = static_cast<std::size_t>(index);
+    }
+    const int first = motion.frames.front().frame, last = motion.frames.back().frame;
+    if (!args.reuse.empty() || args.requireCuda) throw std::runtime_error("Body-only playback does not run detection. Omit --reuse and --device cuda.");
+    if (args.start || args.count || args.focus >= 0)
+        throw std::runtime_error("A body-only motion plays its own frames; leave out --start, --frames and --focus");
+    cv::VideoCapture input(args.input.string());
+    if (!input.isOpened()) throw std::runtime_error("Could not open input video");
+    const double fps = input.get(cv::CAP_PROP_FPS);
+    if (std::abs(fps - motion.fps) > 1e-3 || static_cast<int>(input.get(cv::CAP_PROP_FRAME_WIDTH)) != motion.width ||
+        static_cast<int>(input.get(cv::CAP_PROP_FRAME_HEIGHT)) != motion.height)
+        throw std::runtime_error("The video's size or frame rate differs from the one the body motion was made from");
+    if (first && (!input.set(cv::CAP_PROP_POS_FRAMES, first) || std::abs(input.get(cv::CAP_PROP_POS_FRAMES) - first) > 0.5))
+        throw std::runtime_error("Video decoder did not reach the motion's first frame");
+    std::filesystem::create_directories(args.output);
+    const auto mp4 = args.output / "preview.mp4", measurements = args.output / "frames.jsonl";
+    if (std::filesystem::exists(mp4) || std::filesystem::exists(measurements))
+        throw std::runtime_error("Output already exists. Choose a fresh directory.");
+    cv::VideoWriter video;
+    if (args.render && !video.open(mp4.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
+                                   {preview::width, preview::height}))
+        throw std::runtime_error("No MP4 video writer available");
+    std::ofstream log;
+    log.exceptions(std::ios::badbit | std::ios::failbit);
+    log.open(measurements);
+    std::cout << "Body-only motion: frames " << first << "-" << last
+              << ". No pitch camera, so no position, speed or foot-slide check.\n";
+    const ShotCamera noCamera;
+    const CameraFrame view{};
+    cv::Mat frame;
+    std::size_t next = 0;
+    for (int index = first; index <= last; ++index) {
+        if (!input.read(frame)) throw std::runtime_error("Input ended before the motion's last frame");
+        const auto& source = motion.frames[next];
+        const auto& sample = sourceFile.at("frames").at(next);
+        if ((sample.contains("fingerprint") && sample.at("fingerprint") != fingerprint(frame)) ||
+            (source.ptsMs && std::abs(*source.ptsMs - input.get(cv::CAP_PROP_POS_MSEC)) > 0.5))
+            throw std::runtime_error("Body-only video mismatch at frame " + std::to_string(index));
+        if (source.frame != index) throw std::runtime_error("The body motion skips frame " + std::to_string(index));
+        ++next;
+        preview::MotionHero h;
+        h.bodyOnly = true;
+        h.standingHeight = motion.restStandingHeight;
+        // x points away from the broadcast camera, so the 3D views look from its side.
+        const auto body = [&](std::size_t i) {
+            const auto& p = source.jointsUpright[i];
+            return Vec3(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
+        };
+        const auto pixel = [&](std::size_t i) {
+            const auto& p = source.jointsCamera[i];
+            return cv::Point2d(source.camera.focalPx * p[0] / p[2] + source.camera.principalX,
+                               source.camera.focalPx * p[1] / p[2] + source.camera.principalY);
+        };
+        json joints = json::array();
+        for (int j = 0; j < JOINT_COUNT; ++j) {
+            const auto js = static_cast<std::size_t>(j);
+            h.body.joints[js] = body(at[js]);
+            h.pixels[js] = pixel(at[js]);
+            joints.push_back({h.body.joints[js].x, h.body.joints[js].y, h.body.joints[js].z});
+        }
+        const auto extra = [&](const char* name) { return static_cast<std::size_t>(motion.jointIndex(name)); };
+        h.body.headTop = body(extra("HeadEnd"));
+        h.body.leftToeEnd = body(extra("LeftToeEnd"));
+        h.body.rightToeEnd = body(extra("RightToeEnd"));
+        h.headTopPixel = pixel(extra("HeadEnd"));
+        h.leftToePixel = pixel(extra("LeftToeEnd"));
+        h.rightToePixel = pixel(extra("RightToeEnd"));
+        const char* feet[4] = {"LeftFoot", "LeftToeBase", "RightFoot", "RightToeBase"};
+        for (int k = 0; k < 4; ++k)
+            for (std::size_t c = 0; c < motion.contactJoints.size(); ++c)
+                if (motion.contactJoints[c] == feet[k] && source.contact[c] >= 0.5f) h.planted[static_cast<std::size_t>(k)] = true;
+        log << json{{"frame", index}, {"time_s", index / fps}, {"calibrated", false}, {"body_only", true},
+                    {"box_px", box(source.box)}, {"joints_body_m", joints}}.dump() << '\n';
+        if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
+    }
+    std::cout << (last - first + 1) << " frames processed, body only\n";
+    return 0;
+}
+
 Motion loadMotion(const std::filesystem::path& path) {
     Motion m;
     std::string why;
     auto source = loadBodyMotion(path, &why, &m.document);
     if (!source) throw std::runtime_error(why);
+    if (source->bodyOnly) throw std::runtime_error("Body-only motion cannot be placed on a pitch");
     auto placed = BodyMotionLifter().place(*source, &why);
     if (!placed) throw std::runtime_error("Cannot place the body on the pitch: " + why);
     m.source = std::move(*source);
@@ -293,9 +383,6 @@ json replay(std::ifstream& input, const cv::Mat& frame, int index, double fps, d
 }
 
 int run(const Args& args) {
-#ifndef HM_HAS_ONNXRUNTIME
-    throw std::runtime_error("MoveNet requires an ONNX Runtime build. Set ONNXRUNTIME_ROOT.");
-#endif
     const auto started = std::chrono::steady_clock::now();
     cv::setNumThreads(args.workers);
     // Load the player model first, so a bad file stops the run before any work.
@@ -305,6 +392,16 @@ int run(const Args& args) {
         std::cout << "Player model: " << args.playerModel.string() << ", " << playerModel->triangleCount()
                   << " triangles, " << playerModel->height() << " m tall at rest\n";
     }
+    if (!args.motion.empty()) {
+        std::string why;
+        json sourceFile;
+        const auto source = loadBodyMotion(args.motion, &why, &sourceFile);
+        if (!source) throw std::runtime_error(why);
+        if (source->bodyOnly) return runBodyOnly(args, *source, sourceFile, playerModel.get());
+    }
+#ifndef HM_HAS_ONNXRUNTIME
+    throw std::runtime_error("MoveNet requires an ONNX Runtime build. Set ONNXRUNTIME_ROOT.");
+#endif
     pose::PlayerDetectorConfig dc;
     if (args.reuse.empty()) dc.modelPath = modelFile(args, "yolox_s_coco.onnx");
     dc.format = pose::DetectorFormat::YOLOX;

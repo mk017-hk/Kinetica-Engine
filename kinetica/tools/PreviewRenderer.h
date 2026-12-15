@@ -33,6 +33,9 @@ struct MotionHero {
     /// Planted (still) on this frame: left ankle, left ball of foot, right
     /// ankle, right ball of foot.
     std::array<bool, 4> planted{};
+    /// The shot had no calibrated camera: only the body's pose is known.
+    /// `ground` and `speed` mean nothing and the overhead view stays empty.
+    bool bodyOnly = false;
 };
 
 constexpr int width = 1920, height = 1080;

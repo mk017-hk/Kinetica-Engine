@@ -31,6 +31,8 @@ def rotate(axis, angle):
 
 
 def read_body(m, scale):
+    if m.get("body_only"):
+        raise ValueError("Body-only motion has no camera position for pitch placement")
     if m["schema"] != "kinetica.body_motion/1" or scale <= 0 or m["video"]["fps"] <= 0:
         raise ValueError("Need body_motion/1, positive scale and fps")
     native.validate_layout(m)

@@ -8,6 +8,7 @@ from pathlib import Path
 import statistics
 
 import cv2
+import numpy as np
 from rig import native
 
 
@@ -18,9 +19,16 @@ def require(ok, message):
 
 def check(directory, motion=None):
     expected = {}
+    upright = {}
+    body_only = None
     if motion is not None:
         document = json.loads(motion.read_text(encoding="utf-8"))
         samples = document["frames"]
+        body_only = document.get("body_only", False)
+        if body_only:
+            from rig.skin import SOURCE
+            native.validate_layout(document)
+            upright = {s["frame"]: np.asarray(s["joints_upright_m"])[SOURCE] for s in samples}
         record_path = directory / "motion_record.json"
         if record_path.exists():
             record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -45,6 +53,21 @@ def check(directory, motion=None):
                     f"Timestamp mismatch at {frame}")
             if previous is not None:
                 require(frame == previous["frame"] + 1, f"Frame gap at {frame}")
+            if body_only is None:
+                body_only = row.get("body_only", False)
+            require(body_only == row.get("body_only", False), f"Mixed playback modes at {frame}")
+            if body_only:
+                require(not row["calibrated"] and not {"camera", "players", "speed", "motion"} & row.keys(),
+                        f"Body-only frame has pitch data at {frame}")
+                joints = np.asarray(row["joints_body_m"])
+                require(joints.shape == (22, 3) and np.isfinite(joints).all(), f"Bad joints at {frame}")
+                if motion is not None:
+                    require(expected.pop(frame, None) is False and
+                            np.allclose(joints, upright[frame], atol=1e-6, rtol=0), f"Body mismatch at {frame}")
+                counts["frames"] += 1
+                counts["populated"] += 1
+                previous = row
+                continue
             if row["cut"]:
                 cuts.append(frame)
             if "camera_source" in row:
@@ -112,6 +135,9 @@ def check(directory, motion=None):
             previous = row
     require(not cap.read()[0], "More decoded frames than measurements")
     cap.release()
+    if body_only:
+        require(counts["frames"] and not expected, "Missing body frames")
+        return dict(**counts, fps=fps, body_only=True)
     require(errors, "No lifted poses")
     if motion is not None:
         require(not expected and placed, "Missing motion frames or no placed body")

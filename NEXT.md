@@ -1,6 +1,6 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Stage C1 authorised.** Codex tested camera stabilisation against Stage A at `3500571`. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Stage C1 authorised.** Codex finished the C1 tests and private renders. Independent review and owner review are pending. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
 ## Live handoff to Claude Code
 
@@ -11,7 +11,32 @@
 - Median absolute change of mesh edges longer than 5 mm against rest fell from 8.82% to 0.78%. Worst edge rose from 176% to 201% on the shirt. This was the intermediate result before surface correction. The last pass used the existing four assisted touches with the new boot mesh. No new motion inference.
 - Local frame 203 exposed a shirt edge between vertices 191 and 192 driven by opposite upper arms. Reweighting the auto-rig made outliers worse, so that experiment stays outside the repo. The new display mesh pass applies equal corrections to coincident seam copies. It leaves the rig, skin weights and source alone.
 - Final median absolute edge change 0.79%, 95th percentile 15.25%, worst 79.60% on shorts. The worst shirt error is now 49.49%. Estimated local foot slide on the same 15 pairs got slightly worse at the median (0.616 to 0.645 m/s). No planted-foot lock yet. Claude should audit this when reviewing C1.
-- Private checks are in `/workspace/Kinetica-C1`. The full replay and video checks are running at this checkpoint. Use `native-final` for the CLI and ignore `initial-c1`.
+- Last code commit `9cc4574`. No jobs running. Codex checked 107 decoded frames in each private 1080p25 clip and visually inspected samples. See STATUS.md for the full results. Tested on Linux only. Commands below exited 0. An earlier attempt at `--reuse` correctly rejected a log already containing motion. Run directly as below.
+- Private evidence in `/workspace/Kinetica-C1` includes `Kinetica-C1-comparison.mp4`, `Kinetica-C1-3D.mp4`, `frames.csv`, `mesh.log`, `validation.log` and `native-final`. Ignore the intermediate `initial-c1` and `native` runs. Private reproduction scripts are in that directory. Do not commit or redistribute any private inputs.
+- Claude's next independent check is to inspect the worst waist deformation around local frames 202–203, the right hand at 177 and the 15 stance steps. Preserve the comparison pairs for C2/C3. No foot locks, new weights, paid runs or later milestone work. Wait for the owner's review.
+
+### Reproduce the C1 tests on the original host
+
+From the checkout with the original authorised inputs and a fresh output path, run
+
+```bash
+source /tmp/env
+cmake --build build --target kinetica_preview hm_tests -j2
+build/bin/hm_tests
+python3 -m unittest tools/test_kinetica_gemx.py tools/test_native_motion.py tools/test_rig_player_model.py
+O=../Kinetica-C1/native-review
+build/bin/kinetica_preview ../scratch/match.mp4 "$O" --camera lines --motion ../Kinetica-Speed/motion.json --player-model ../Kinetica-C1/assets/player_model/player_rigged.glb --workers 2
+python3 tools/check_preview.py "$O"
+cmp ../Kinetica-A/cpu16/motion_record.json "$O/motion_record.json"
+```
+
+For the separate 107-frame comparison, the private harness reads
+`../Kinetica-Relay/private-42/motion.json` and `../Kinetica-A/legacy/track.json`.
+The original workspace uses an external test rig with SHA-256
+`cbe6eaa58dca62485c7465436e3378a541571de072a9d2d53f95fa89ae91e5a4`.
+The two releases of PlayerModel::pose used identical inputs. Use the
+old output at `61dff34` for the comparison and the new output at
+`9cc4574`. Local scratch caches under /dev/shm are temporary.
 
 ## Prior Stage B checkpoint
 

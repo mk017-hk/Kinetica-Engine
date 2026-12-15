@@ -1,7 +1,57 @@
 # Kinetica Engine status
 
-Updated 15 December 2026. Milestone 4 is in progress. Stages A and B are
-ready for independent review. Milestones 3 and 5 remain on hold.
+Updated 15 December 2026. Milestone 4 is in progress. Stage C1 is ready for
+independent review. Milestones 3 and 5 remain on hold.
+
+## Stage C1 • Character proportions and surface deformation
+
+The new player panel transfers rotations to Kinetica's 22 named joints.
+The original 77-joint estimates remain separate. The baseline is
+`61dff34`, the rigid transfer is `a65c249`, and the display surface
+correction is `9cc4574`. We used the same private rig from `c69835b`
+and the same 107 No. 42 poses at historical scale 1.06587 in both
+renders. The model keeps its original red number 16 kit.
+
+| Across local frames 113–219 | Original | C1 |
+|---|---:|---:|
+| Median absolute bone length error against rest | 5.76% | below 0.000001% |
+| Largest error against rest, 21 links × 107 frames | 23.49% | below 0.000001% |
+| Largest change in any bone length during playback | 3.31 mm | below 0.000001 mm |
+| Median absolute change in mesh edge length | 8.82% | 0.79% |
+| 95th percentile edge change | 18.14% | 15.25% |
+| Worst edge change | 176.39% | 79.60% |
+| Estimated local foot slide, median / p95 on 15 shared steps | 0.616 / 1.551 m/s | 0.645 / 1.514 m/s |
+| Assisted ball pixel error, median / worst | 0.59 / 6.29 px | 0.58 / 6.28 px |
+
+The major bone error was a mismatch with the character's proportions.
+Frame-to-frame changes were much smaller. Keeping bone lengths fixed
+moved the right hand up to 7.55 cm away from the original target at
+local frame 177. Across joints the median change in projected position
+was 1.99 px and the worst was 5.47 px before display grounding.
+
+Surface results compare each unique triangle edge within each mesh
+longer than 5 mm at rest, over all frames. The first rigid pass made
+the worst shirt edge worse at 200.85%. Two nearby vertices followed
+opposite arms. Alternative automatic weights also produced larger
+outliers. C1 keeps the character's weights and relaxes severe edge
+changes for twelve iterations at most. Residual deformation remains,
+especially on the shorts. The method keeps the original rotated skin
+normals and cannot prevent cloth clipping or recover muscle motion.
+
+The local comparison follows grass motion, grounds the lowest boot
+and refits the ball separately for each version. It uses 25 hand labels,
+four guided touches and an assumed launch speed. The largest C1 ball
+correction was 12.70 cm. The 15 stance steps require two adjacent
+calibrated frames with the same ankle or toe contact score at least
+0.5. These are estimates. No new GEM-X inference, foot locks or
+independent 3D truth. The original 50 camera gaps still use interpolation.
+
+Linux passed 410 C++ and 26 Python tests. A separate command-line
+replay of 16 frames with the rig on the original line camera passed
+the preview checker with 15 placements. Its motion record matched the
+Stage A record byte for byte. That short replay uses pitch coordinates
+and reports median slide of 2.97 m/s over five samples. Keep those
+numbers separate from local grass motion. Other platforms are untested.
 
 ## Stage B • No. 42 camera
 

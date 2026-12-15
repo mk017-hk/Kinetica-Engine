@@ -2,6 +2,41 @@
 
 **Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
+## Current handoff • C2 and the private training run
+
+The owner asked for training after C2. Integration bbb3d1c, constraints
+590fba0 and training scripts 7e88829 are on the working branch. Training
+finished on CPU. No rental, weight upload, release or product integration.
+The old intake and C1 entries below describe earlier states.
+
+- Use /workspace/Kinetica-C2 for private reproduction. The reviewed
+  sample crops are defined in samples.json and the split in selection.json.
+  Sources are /dev/shm/kinetica-afc, with SHA-256 values in FOOTAGE.md.
+  The MoveNet extraction used python3 with /tmp/env. Fit with
+  ../GEM-X/venv/bin/python tools/train_joint_gaps.py from the repo using
+  obs, selection.json and a fresh output directory under Kinetica-C2.
+  The full command pattern is in README.md. The two runs in fit and
+  repeat matched. Run audit.py in that folder with the same PyTorch
+  interpreter to check masked predictions from the saved checkpoint.
+- The private motion replay script replay.py uses the archived crop inputs from
+  ../GEM-X/run/no42_motion.pt. This run reused ViTPose and image features.
+  No fresh full image extraction for GEM-X. The pose model ran again.
+  Compare c1/frames.jsonl and centred/frames.jsonl. The display follows
+  the hips because the raw floor drifts. No world translation is inferred.
+  The review videos are No42-C2-body.mp4, Kinetica-C2-3D.mp4 and
+  Kinetica-C2-comparison.mp4. All 375 output frames decoded. The second
+  and third videos show the assisted ball. Final test totals were 418
+  C++ tests and 34 Python tests. See cpp2.log and recheck.log for the
+  final C++ run and calibrated regression. Missing file errors during the
+  refusal tests are expected.
+- Claude should independently review the worst ankle errors, source
+  coverage and assisted ball fit. Keep the 47-frame test shot frozen.
+  The current examples overlap heavily. A new evaluation needs separate
+  plays and hand labels for natural occlusions. Do not promote this
+  three-coefficient pilot into runtime or infer a 3D improvement from it.
+  The owner has not approved a later milestone. Keep the private weights,
+  footage, crops and derived tracks out of Git.
+
 ## Stage C2 checkpoint
 
 The implementation is ready for independent review. See STATUS.md for
@@ -9,8 +44,7 @@ the comparison including worse high-end slide and ball error. Replay
 both modes with --rig c1 and --rig c2. Check the worst stance steps in
 /workspace/Kinetica-C2/validate.py and the four assisted ball contacts.
 The 161-frame body-only pass has no pitch or ball trajectory. The
-107-frame comparison has an assisted ball and is private. Training on
-reviewed Arsenal player crops follows as a separate experiment.
+107-frame comparison has an assisted ball and is private. The training experiment is separate.
 
 ## Body-only and C1 checkpoint
 

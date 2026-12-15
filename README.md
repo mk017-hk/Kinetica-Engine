@@ -556,7 +556,9 @@ the resulting JSON with `kinetica_preview VIDEO OUT --motion BODY.json
 `python3 tools/check_preview.py OUT --motion BODY.json`.
 The full followed interval plays back. The horizontal origin follows the
 hips. Gravity is estimated and the floor uses the tenth percentile of
-lowest sole height. Camera motion can bias both. The separate camera-space
+lowest sole height. Camera motion can bias both. The body-only panels
+follow the hips in all three axes and omit the ground plane. The overhead
+panel is a view of the pose, with no pitch location. The separate camera-space
 observations remain available. This mode cannot report pitch speed, locate
 the ball in 3D or drive calibrated pitch placement.
 

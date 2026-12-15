@@ -266,6 +266,8 @@ void trace(cv::Mat& panel, const std::vector<Capsule>& parts, const BodyView& vi
                                     if (auto t = hit(p + n * 1e-3, light, c); t) { shadowed = true; break; }
                             const double key = shadowed ? 0.25 * diffuse : diffuse;
                             colour = part->albedo * (0.30 + 0.78 * key) + V(1, 1, 1) * (0.18 * spec + 0.16 * rim);
+                        } else if (!view.drawGround) {
+                            colour = ground;
                         } else {
                             // The grass plane, z = 0.
                             const double t = -ro[2] / into[2];

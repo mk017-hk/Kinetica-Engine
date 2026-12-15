@@ -968,7 +968,7 @@ void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& 
             const double X = ((x + 0.5) / ss - view.origin.x) / view.pixelsPerMetre;
             const double Y = (view.origin.y - (y + 0.5) / ss) / view.pixelsPerMetre;
             const V ro = R * X + U * Y - into * 20.0;
-            if (into[2] < -1e-6) {
+            if (view.drawGround && into[2] < -1e-6) {
                 const double t = -ro[2] / into[2];
                 const V g = ro + into * t;
                 const std::size_t at = static_cast<std::size_t>(y) * W + x;

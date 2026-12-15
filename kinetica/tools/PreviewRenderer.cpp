@@ -66,8 +66,7 @@ void skeleton(cv::Mat& panel, const Player& player, Map project, bool large, boo
 // subtracted; scale and ground stay fixed over time.
 const BodyView kBodyView{{0.88, -0.475, 0.0}, {0.1625, 0.301, 0.94}, 150.0, {156.0, 395.0}};
 
-Point bodyPoint(Vec3 v) {
-    const auto& b = kBodyView;
+Point bodyPoint(Vec3 v, const BodyView& b = kBodyView) {
     const double x = b.right[0] * v.x + b.right[1] * v.y + b.right[2] * v.z;
     const double y = b.up[0] * v.x + b.up[1] * v.y + b.up[2] * v.z;
     return Point(cvRound(b.origin.x + b.pixelsPerMetre * x), cvRound(b.origin.y - b.pixelsPerMetre * y));
@@ -159,11 +158,11 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     text(out, state, {1700, 50}, .61, fit.ok ? mint : amber, 2);
     cv::line(out, {24, 76}, {1896, 76}, Scalar(79, 64, 50));
     text(out, "01    BROADCAST", {24, 111}, .56, light, 2);
-    text(out, "Pitch markings", {872, 111}, .54, mint);
+    if (!bodyOnly) text(out, "Pitch markings", {872, 111}, .54, mint);
     text(out, "Focus   " + subject, {1058, 111}, .54, amber);
     text(out, "02    SKELETON", {1248, 111}, .56, light, 2);
     text(out, "03    PLAYER", {1584, 111}, .56, light, 2);
-    text(out, subject, {1846, 111}, .56, amber, 2);
+    text(out, subject, {1800, 111}, .56, amber, 2);
 
     // Letterbox once. All overlays share this single frame transform.
     constexpr int bw = 1200, bh = 675;
@@ -211,22 +210,34 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     const std::string waiting = fit.ok ? "No reliable pose" : "No pitch markings";
     cv::Mat close = out(cv::Rect(1248, 128, 312, 460));
     close.setTo(panel);
+    struct Projection {
+        const MotionHero& m;
+        BodyView view;
+        Point operator()(int j) const { return bodyPoint(m.body.joints[j], view); }
+        std::optional<Point> endpoint(const std::optional<Vec3>& p) const {
+            return p ? std::optional(bodyPoint(*p, view)) : std::nullopt;
+        }
+        std::optional<Point> headTop() const { return endpoint(m.body.headTop); }
+        std::optional<Point> leftToe() const { return endpoint(m.body.leftToeEnd); }
+        std::optional<Point> rightToe() const { return endpoint(m.body.rightToeEnd); }
+    };
+    BodyView bodyView = kBodyView;
+    if (bodyOnly) {
+        // Follow the hips in the display only. A moving crop can shift
+        // estimated gravity and floor height substantially during one shot.
+        bodyView.drawGround = false;
+        bodyView.up = cv::normalize(bodyView.up);
+        bodyView.origin.y = 215.0 + bodyView.pixelsPerMetre * bodyView.up[2] * motion->body.joints[0].z;
+    }
     if (motion) {
-        for (int i = -5; i <= 5; ++i) {
+        for (int i = -5; !bodyOnly && i <= 5; ++i) {
             const float a = i * 0.5f;
             const Scalar c = i == 0 ? Scalar(108, 88, 66) : Scalar(72, 55, 41);
             cv::line(close, bodyPoint({a, -2.5, 0}), bodyPoint({a, 2.5, 0}), c, 1, cv::LINE_AA);
             cv::line(close, bodyPoint({-2.5, a, 0}), bodyPoint({2.5, a, 0}), c, 1, cv::LINE_AA);
         }
-        struct {
-            const MotionHero& m;
-            Point operator()(int j) const { return bodyPoint(m.body.joints[j]); }
-            std::optional<Point> headTop() const { return m.body.headTop ? std::optional(bodyPoint(*m.body.headTop)) : std::nullopt; }
-            std::optional<Point> leftToe() const { return m.body.leftToeEnd ? std::optional(bodyPoint(*m.body.leftToeEnd)) : std::nullopt; }
-            std::optional<Point> rightToe() const { return m.body.rightToeEnd ? std::optional(bodyPoint(*m.body.rightToeEnd)) : std::nullopt; }
-        } joint{*motion};
-        fullSkeleton(close, *motion, joint, true);
-        text(close, "0.5 m grid   o planted", {14, 448}, .48, muted);
+        fullSkeleton(close, *motion, Projection{*motion, bodyView}, true);
+        text(close, bodyOnly ? "Hip-centred   o estimated plant" : "0.5 m grid   o planted", {14, 448}, .48, muted);
     } else if (hero)
         detail(close, *hero);
     else
@@ -236,12 +247,12 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     body.setTo(panel);
     if (motion) {
         if (model) {
-            if (motion->posed) model->draw(body, *motion->posed, kBodyView);
-            else model->draw(body, model->pose(poseTargets(motion->body)), kBodyView);
+            if (motion->posed) model->draw(body, *motion->posed, bodyView);
+            else model->draw(body, model->pose(poseTargets(motion->body)), bodyView);
             text(body, model->mode() == RigMode::Fixed ? "C1 fixed bones" : "C2 joint limits", {14, 448}, .48, muted);
         } else {
             const Kit kit = sampleKit(video, cocoPixels(*motion, video));
-            renderBody(body, motion->body, kit, kBodyView);
+            renderBody(body, motion->body, kit, bodyView);
             text(body, kit.sampled ? "Kit colour from frame" : "Kit not visible", {14, 448}, .48, muted);
         }
     } else if (hero && model) {
@@ -261,23 +272,25 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
         text(body, waiting, {58, 230}, .62, muted);
     }
 
-    text(out, "04    OVERHEAD", {1248, 624}, .56, light, 2);
+    text(out, bodyOnly ? "04    OVERHEAD    /    HIP RELATIVE" : "04    OVERHEAD", {1248, 624}, .56, light, 2);
     cv::Mat plan = out(cv::Rect(1248, 640, 648, 416));
     if (bodyOnly) {
-        // No camera, so no place on the pitch: say so instead of drawing one.
         plan.setTo(panel);
-        text(plan, "No pitch camera on this shot", {150, 196}, .62, muted);
-        text(plan, "Position on the pitch is not measured", {118, 232}, .56, muted);
+        const BodyView top{{0, -1, 0}, {1, 0, 0}, 180, {324, 204}, false};
+        fullSkeleton(plan, *motion, Projection{*motion, top}, true);
+        text(plan, "Left", {16, 32}, .54, mint);
+        text(plan, "Right", {84, 32}, .54, sky);
+        text(plan, "View from above the hips", {16, 396}, .50, muted);
         auto metric = [&](int x, const std::string& label, const std::string& value) {
             text(out, label, {x, 852}, .54, muted);
             text(out, value, {x, 898}, .92, light, 2);
         };
-        metric(24, "FOLLOWED    /    X, Y", "--");
-        metric(395, "SPEED", "--");
+        metric(24, "SOURCE", "GEM-X");
+        metric(340, "RIG INPUT", "22 joints");
         metric(640, "BODY MODEL HEIGHT", fixed(motion->standingHeight) + " m");
-        metric(905, "MARKINGS MATCHED", "--");
+        metric(960, "REFERENCE", "Hips");
         cv::line(out, {24, 930}, {1224, 930}, Scalar(79, 64, 50));
-        text(out, "GEM-X 3D body only   /   No pitch camera: position, speed and foot sliding are not measured.",
+        text(out, "No pitch camera. Position, speed, jump height and foot sliding are unknown.",
              {24, 972}, .66, muted);
         text(out, "The lens is assumed and 'up' is the body model's estimate. Body shape and boots are drawn.",
              {24, 1010}, .66, muted);

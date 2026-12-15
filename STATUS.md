@@ -2,6 +2,31 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## First private training result • 2D joint repair
+
+The pilot learns three shared coefficients for filling a five-frame
+gap in one joint from its trajectory and visible parent. The loss is
+regularised least squares. 169 frames from five shots in AFC-MF-01
+and AFC-MF-02 produced 553 overlapping training gaps. One 47-frame
+shot in AFC-MF-03 produced 143 evaluation gaps. Of the 715 predictions
+only 193 frame/joint pairs were distinct. Labels are visible MoveNet
+estimates with score at least 0.5. The true joint was hidden from the
+input for each gap. Measurements are in 1080p source pixels.
+
+| Method | Mean | Median | P95 |
+|---|---:|---:|---:|
+| Linear | 23.28 | 19.16 | 55.54 |
+| Cubic Hermite | 17.90 | 14.47 | 39.57 |
+| Learned | 16.51 | 13.41 | 40.02 |
+
+The learned estimate had lower average error but a slightly worse P95
+than cubic. Ankle means were 17.20 versus 17.26 px. Only three wrist
+gaps qualified. The worst individual prediction missed by 105.85 px.
+The CPU fit was repeated with an identical checkpoint hash and report.
+The holdout is too small to establish generalisation to real occlusions.
+No 3D training, ball training or GEM-X fine-tuning took place. The C2
+videos use the deterministic rig only. No training jobs remain active.
+
 ## Stage C2 • Joint limits and character reach
 
 Claude's body-only path now uses C1 or C2. C2 fits a two-link chain to
@@ -24,7 +49,12 @@ muscle model, temporal foot lock or collision solver.
 | Assisted ball projection difference, median | 0.58 px | 0.66 px |
 
 Body-only used 161 frames at 30 Hz with the saved No. 42 crop features,
-a new static-camera temporal run and SOMA. The calibrated comparison
+a new static-camera temporal run and SOMA. The difference between the
+90th and 10th percentiles of estimated lowest sole height was 104.4 cm.
+This invalidates a fixed floor for that moving crop. Body-only playback
+centres the display on the hips and shows an overhead pose. This keeps
+the source and rig measurements identical and does not recover jump
+height. The calibrated comparison
 used the earlier 107-frame 25 Hz source and the same local root track,
 25 ball labels and four assisted touches. Fifty camera samples were
 interpolated. The projection check compares the rig against model targets

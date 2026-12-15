@@ -31,7 +31,8 @@ struct BodyView {
     cv::Vec3d right{0.88, -0.475, 0.0};          ///< screen +x, in pitch axes
     cv::Vec3d up{0.1625, 0.301, 0.94};           ///< screen -y, in pitch axes
     double pixelsPerMetre = 164.0;
-    cv::Point2d origin{252.0, 355.0};            ///< where the ground point lands
+    cv::Point2d origin{252.0, 355.0};            ///< screen position of the local origin
+    bool drawGround = true;
 };
 
 /// Ray-trace a shaded mannequin over the lifted joints into `panel`.

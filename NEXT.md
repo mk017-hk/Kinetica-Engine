@@ -12,6 +12,7 @@
 - At 4a15aa3 the two regression tests failed as expected. After the reader fix all 19 body-motion tests passed on Linux. Next export the full input and the pitch result together.
 - `kinetica_preview --place-only` retained the entire 107-frame source with 57 pitch placements. All 397 C++ tests passed. A separate CPU replay of 91563–91578 passed check_preview.py with 15 placements. Next verify the native channels and rig scale.
 - The writer now carries native pose parameters, observations, decoder time and hierarchy. 19 Python tests passed. Saved 161-frame trial parameters survived JSON serialisation separately from the later 107-frame clip. No fresh model inference performed.
+- Passing the new record to fit_player.py uses the measured scale 1.09006847. All 107 ball offsets and root positions now survive in track.json. Both GLBs still matched the old baseline byte for byte when rebuilt with the historical scale 1.06587. The expanded suite passed 20 Python tests.
 - Stop before charges, logins or missing data. No new weights. The existing licence questions in MODELS.md remain open. Keep all private files outside Git. Milestone 4 awaits review. Leave tracking across players, Unreal, Blender and later milestones alone.
 
 ## Which data to trust

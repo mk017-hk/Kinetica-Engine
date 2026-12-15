@@ -4,10 +4,18 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from rig import glb, skin, track
+from rig import glb, native, skin, track
 
 
 def run(m, video, labels, scale, out):
+    if m["schema"] == "kinetica.motion_record/1":
+        if scale is not None:
+            raise ValueError("The motion record already provides scale. Omit --scale.")
+        m, scale = native.read_record(m)
+        scale_source = "pitch placement"
+    else:
+        scale_source = "manual" if scale is not None else "model"
+        scale = 1.0 if scale is None else scale
     frames = m["frames"]
     fps = m["video"]["fps"]
     p, centre, rot = skin.read_body(m, scale)
@@ -32,6 +40,8 @@ def run(m, video, labels, scale, out):
         fps=fps,
         first_frame=frames[0]["frame"],
         size_factor=scale,
+        scale_source=scale_source,
+        local_axes=["pitch length", "up", "negative pitch width"],
         calibrated_frames=sum(f["camera"]["calibrated"] for f in frames),
         joints=skin.NAMES,
         ground="minimum of boot mesh",
@@ -78,6 +88,8 @@ def run(m, video, labels, scale, out):
             )
             summary.update(
                 ball_radius_m=track.RADIUS,
+                ball_source="template search around interpolated hand labels",
+                manual_labels=labels["labels"],
                 ball_depth="assumed on turf except estimated flight",
                 spin="rolling estimate",
                 flight=flight,
@@ -86,11 +98,14 @@ def run(m, video, labels, scale, out):
                         frame=f["frame"],
                         centre_px=q[:2].tolist(),
                         match=float(q[2]),
+                        before_contact_m=before.tolist(),
+                        adjustment_m=(x - before).tolist(),
                         position_m=x.tolist(),
                     )
-                    for f, q, x in zip(frames, pix, ball[0])
+                    for f, q, before, x in zip(frames, pix, raw, ball[0], strict=True)
                 ],
             )
+    summary["root_local_m"] = root.tolist()
     xyz = pos + root[:, None]
     out.mkdir(parents=True, exist_ok=False)
     glb.write(out / "Red.glb", model, bind)
@@ -104,7 +119,7 @@ if __name__ == "__main__":
     ap.add_argument("motion", type=Path)
     ap.add_argument("output", type=Path)
     ap.add_argument(
-        "--scale", type=float, default=1.0, help="BodyMotionLifter scale from the same preview"
+        "--scale", type=float, help="Legacy motion file only. Defaults to original model size"
     )
     ap.add_argument("--video", type=Path, help="same video and frame numbering as motion")
     ap.add_argument(

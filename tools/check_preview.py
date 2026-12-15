@@ -8,6 +8,7 @@ from pathlib import Path
 import statistics
 
 import cv2
+from rig import native
 
 
 def require(ok, message):
@@ -18,7 +19,13 @@ def require(ok, message):
 def check(directory, motion=None):
     expected = {}
     if motion is not None:
-        samples = json.loads(motion.read_text(encoding="utf-8"))["frames"]
+        document = json.loads(motion.read_text(encoding="utf-8"))
+        samples = document["frames"]
+        record_path = directory / "motion_record.json"
+        if record_path.exists():
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            source, _ = native.read_record(record)
+            require(source == document, "Motion record changed the input")
         expected = {sample["frame"]: sample["camera"]["calibrated"] for sample in samples}
         require(expected and len(expected) == len(samples), "Empty or duplicate motion frames")
     placed = 0

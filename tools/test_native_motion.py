@@ -67,3 +67,25 @@ class NativeMotionTests(unittest.TestCase):
         self.doc["frames"] = [{"frame": 9, "pts_ms": 360}, {"frame": 10, "pts_ms": 440}]
         with self.assertRaisesRegex(ValueError, "Timestamp"):
             native.validate_layout(self.doc)
+
+    def test_pitch_transform_and_interpolation(self):
+        q = np.tile([0.5, 1.0, 25.0], (77, 1))
+        self.doc["rest_standing_height_m"] = 1.7
+        for i, f in enumerate(self.doc["frames"]):
+            f.update(joints_cam_m=q.tolist(), camera=dict(calibrated=i == 0, focal_px=1000,
+                     xyz_m=[0, 5, 0], world_to_camera=np.eye(3).flatten().tolist()))
+        placed = dict(depth_correction=1.0, joints_pitch_m=(q + [0, 5, 0]).tolist(),
+                      shift_from_model_px=[0.] * 77)
+        record = dict(schema="kinetica.motion_record/1", body_scale=1., standing_height_m=1.7,
+                      source=self.doc, camera_axes=["right", "down", "away"],
+                      pitch_axes=["length", "width", "up"],
+                      frames=[dict(frame=9, pts_ms=None, camera_source="calibrated", placement=placed),
+                              dict(frame=10, pts_ms=None, camera_source="interpolated", placement=None)])
+        native.read_record(record)
+        record["frames"][1]["placement"] = placed
+        with self.assertRaisesRegex(ValueError, "camera"):
+            native.read_record(record)
+        record["frames"][1]["placement"] = None
+        placed["joints_pitch_m"][15][1] += .01
+        with self.assertRaisesRegex(ValueError, "pitch transform"):
+            native.read_record(record)

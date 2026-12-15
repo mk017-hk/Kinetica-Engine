@@ -33,6 +33,8 @@ def validate_layout(m):
     if m["joint_names"] != NAMES or m.get("joint_parents", PARENTS) != PARENTS:
         raise ValueError("Wrong SOMA joint order or parents")
     frames = m["frames"]
+    if not np.isfinite(m["video"]["fps"]) or m["video"]["fps"] <= 0:
+        raise ValueError("Invalid frame rate")
     if not frames or any(type(f["frame"]) is not int or f["frame"] != frames[0]["frame"] + i
                          for i, f in enumerate(frames)):
         raise ValueError("Need consecutive source frames")
@@ -65,3 +67,50 @@ def prediction_channels(params, keypoints, timestamps):
             "observations_px_score": keypoints[i].tolist(),
             "soma_incam": {name: values[i].tolist() for name, values in arrays.items()},
         }
+
+
+def read_record(record):
+    """Check pitch coordinates against the saved camera rays before using scale."""
+    if record["schema"] != "kinetica.motion_record/1":
+        raise ValueError("Expected kinetica.motion_record/1")
+    source = record["source"]
+    validate_layout(source)
+    if (record["camera_axes"] != ["right", "down", "away"]
+            or record["pitch_axes"] != ["length", "width", "up"]):
+        raise ValueError("Unexpected axes")
+    scale = record["body_scale"]
+    if not np.isfinite(scale) or scale <= 0 or not np.isclose(
+        record["standing_height_m"], source["rest_standing_height_m"] * scale
+    ):
+        raise ValueError("Inconsistent body scale")
+    count = 0
+    for row, f in zip(record["frames"], source["frames"], strict=True):
+        cam = f["camera"]
+        placed = row["placement"]
+        expected = "calibrated" if cam["calibrated"] else "interpolated"
+        if (row["frame"] != f["frame"] or row["pts_ms"] != f.get("pts_ms")
+                or row["camera_source"] != expected or (placed is not None) != cam["calibrated"]):
+            raise ValueError(f"Inconsistent frame, time or camera at {f['frame']}")
+        q = np.asarray(f["joints_cam_m"], dtype=float)
+        if q.shape != (77, 3) or not np.isfinite(q).all() or np.any(q[:, 2] <= 0):
+            raise ValueError("Invalid camera joints")
+        R = np.asarray(cam["world_to_camera"]).reshape(3, 3)
+        if not np.allclose(R @ R.T, np.eye(3), atol=1e-4) or np.linalg.det(R) < 0:
+            raise ValueError("Camera must be a proper rotation")
+        if placed is None:
+            continue
+        count += 1
+        pitch = np.asarray(placed["joints_pitch_m"])
+        shifted = scale * (q + q[0] * (placed["depth_correction"] - 1))
+        expected_xyz = shifted @ R + cam["xyz_m"]
+        if pitch.shape != (77, 3) or not np.allclose(pitch, expected_xyz, atol=1e-5, rtol=0):
+            raise ValueError(f"Incorrect pitch transform at {f['frame']}")
+        projected = (pitch - cam["xyz_m"]) @ R.T
+        difference = projected[:, :2] / projected[:, 2:] - q[:, :2] / q[:, 2:]
+        shift = np.linalg.norm(difference, axis=1) * cam["focal_px"]
+        saved = np.asarray(placed["shift_from_model_px"])
+        if saved.shape != (77,) or not np.allclose(saved, shift, atol=0.0002, rtol=0):
+            raise ValueError(f"Incorrect image displacement at {f['frame']}")
+    if not count:
+        raise ValueError("No pitch placements")
+    return source, scale

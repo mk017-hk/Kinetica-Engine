@@ -5,12 +5,16 @@ import json
 from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
-from rig import glb, skin
+from rig import glb, native, skin
 
 
 def check(motion, folder):
     m = json.loads(motion.read_text())
     track = json.loads((folder / "track.json").read_text())
+    if m["schema"] == "kinetica.motion_record/1":
+        m, scale = native.read_record(m)
+        if track["size_factor"] != scale:
+            raise ValueError("Rig scale does not match the motion record")
     p, _, _ = skin.read_body(m, track["size_factor"])
     doc, read = glb.unpack(folder / "Play.glb")
     nodes = doc["nodes"]
@@ -40,6 +44,8 @@ def check(motion, folder):
         pos.append(t)
         rot.append(r)
     actual = np.stack(pos, axis=1)
+    if "root_local_m" in track:
+        np.testing.assert_allclose(actual[:, 0], track["root_local_m"], atol=1e-6)
     error = np.linalg.norm(actual - actual[:, :1] - p[:, skin.SOURCE], axis=2)
     if error.max() > 1e-5:
         raise ValueError("Relative joint positions changed")
@@ -72,6 +78,15 @@ def check(motion, folder):
             [s["position_m"] for s in track["ball_samples"]],
             atol=1e-6,
         )
+        if "manual_labels" in track:
+            samples = track["ball_samples"]
+            if [s["frame"] for s in samples] != [f["frame"] for f in m["frames"]]:
+                raise ValueError("Ball sample times do not match player")
+            offsets = np.array([s["adjustment_m"] for s in samples])
+            np.testing.assert_allclose(
+                np.array([s["before_contact_m"] for s in samples]) + offsets,
+                [s["position_m"] for s in samples], atol=1e-8)
+            np.testing.assert_allclose(np.linalg.norm(offsets, axis=1).max(), track["max_adjustment_m"])
         report["ball_frames"] = len(channels[index, "rotation"])
     return report
 

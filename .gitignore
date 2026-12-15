@@ -24,6 +24,8 @@ footage/
 *.mp4
 # 3D character models (likenesses, kits): load them by path, never commit them
 *.glb
+# The owner's test character, used with written permission (testing only)
+!assets/player_model/*.glb
 *.mov
 *.avi
 *.mkv

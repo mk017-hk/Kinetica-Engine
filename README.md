@@ -177,7 +177,10 @@ In the preview, every joint of the model lands exactly on the measured joint;
 only the pose comes from the footage. The face, body shape and kit are the
 model's own, not a measurement of the player. Without `--motion` the model
 follows the 2D-only joints, and limbs the pose model did not see are left out.
-`.glb` files are git-ignored: keep character models out of the repository.
+`.glb` files are git-ignored, except the owner's test character in
+`assets/player_model/` (`player.glb`, and `player_rigged.glb` ready for
+`--player-model`). It is used with written permission, for testing only:
+not for commercial use or for any game.
 Tests: `python3 -m unittest tools/test_rig_player_model.py` and the
 `PlayerModel.*` GoogleTests.
 

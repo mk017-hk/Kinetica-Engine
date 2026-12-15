@@ -203,6 +203,11 @@ public:
     CalibrationResult track(const LineDetectionResult& lines, const cv::Size& frameSize,
                             const CameraPose& previous) const;
 
+    /// Check a fixed-centre optical prediction. Allow a bounded adjustment
+    /// against the pitch markings if the first candidate misses the gates.
+    CalibrationResult trackTripod(const LineDetectionResult& lines, const cv::Size& frameSize,
+                                  const CameraPose& prediction) const;
+
     /// Score a pose against a frame's markings without searching. Returns
     /// nothing when the pose cannot form a homography at all.
     std::optional<CalibrationResult> evaluate(const LineDetectionResult& lines,

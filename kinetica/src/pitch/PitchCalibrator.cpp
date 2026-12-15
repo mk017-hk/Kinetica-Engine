@@ -813,6 +813,48 @@ CalibrationResult PitchCalibrator::calibrate(const LineDetectionResult& lines,
     return result;
 }
 
+CalibrationResult PitchCalibrator::trackTripod(const LineDetectionResult& lines,
+                                               const cv::Size& frameSize,
+                                               const CameraPose& prediction) const {
+    CalibrationResult result;
+    if (!lines.pitchVisible || !pitchToImage(prediction)) {
+        result.failureReason = "no usable pitch or camera prediction";
+        return result;
+    }
+    const auto field = impl_->buildField(lines, frameSize);
+    if (!field.valid) {
+        result.failureReason = "no pitch distance field";
+        return result;
+    }
+    result = impl_->finish(prediction, field, frameSize);
+    if (result.ok || result.hitBounds) return result;
+
+    // Search in image units. Limit the total change to one pixel per
+    // parameter at the image centre (pan, tilt) or edge (roll, zoom).
+    auto pose = prediction;
+    const float radius = 0.5f * frameSize.width;
+    const float focal = pose.focalPx;
+    const std::array<float, 4> scale{1 / focal, 1 / focal, 1 / radius, focal / radius};
+    const std::array<float CameraPose::*, 4> fields{
+        &CameraPose::pan, &CameraPose::tilt, &CameraPose::roll, &CameraPose::focalPx};
+    float best = impl_->score(pose, field).cost();
+    for (float step : {0.6f, 0.3f, 0.1f}) {
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const auto start = pose;
+            for (float direction : {-1.f, 1.f}) {
+                auto trial = start;
+                trial.*fields[i] += direction * step * scale[i];
+                const float cost = impl_->score(trial, field).cost();
+                if (cost < best) {
+                    best = cost;
+                    pose = trial;
+                }
+            }
+        }
+    }
+    return impl_->finish(pose, field, frameSize);
+}
+
 CalibrationResult PitchCalibrator::track(const LineDetectionResult& lines,
                                          const cv::Size& frameSize,
                                          const CameraPose& previous) const {

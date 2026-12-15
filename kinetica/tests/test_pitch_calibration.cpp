@@ -763,3 +763,76 @@ TEST_F(Calibration, AShotCutDiscardsThePriorAndAnUnusableFrameCannotCarryAPose) 
     EXPECT_FALSE(camera.update({}).fit.ok);
     EXPECT_FALSE(camera.update(view).continued);
 }
+
+TEST_F(Calibration, GrassTrackingKeepsTheTripodFixedDuringPanTiltAndZoom) {
+    // A stationary textured field photographed from a known pan/tilt head.
+    // The warp here is exact for the plane and is independent of the fitter.
+    const auto initial = mainCamera();
+    cv::Mat frame = render(initial, pitch_);
+    cv::Mat noise(frame.size(), CV_16S);
+    cv::RNG rng(5529);
+    rng.fill(noise, cv::RNG::NORMAL, 0, 6);
+    cv::Mat texture;
+    cv::merge(std::vector<cv::Mat>{noise, noise, noise}, texture);
+    cv::add(frame, texture, frame, cv::noArray(), CV_8UC3);
+    ShotCamera camera;
+    auto first = camera.update(frame);
+    ASSERT_TRUE(first.fit.ok) << first.fit.failureReason;
+    const auto h = pitchToImage(initial).value();
+    const cv::Matx33d start(h.matrix().data());
+    double worst = 0;
+    for (int i = 1; i <= 8; ++i) {
+        auto truth = initial;
+        truth.pan += 0.008f * i;
+        truth.tilt += 0.001f * i;
+        truth.focalPx += 3 * i;
+        const auto target = pitchToImage(truth).value();
+        cv::Mat next;
+        cv::warpPerspective(frame, next, cv::Matx33d(target.matrix().data()) * start.inv(),
+                            frame.size(), cv::INTER_LINEAR, cv::BORDER_REFLECT);
+        const auto view = camera.update(next);
+        ASSERT_TRUE(view.fit.ok) << view.fit.failureReason;
+        EXPECT_TRUE(view.continued);
+        EXPECT_GE(view.flowInliers, 16);
+        EXPECT_LT(view.flowErrorPx, 1.0);
+        EXPECT_EQ(view.fit.pose.x, first.fit.pose.x);
+        EXPECT_EQ(view.fit.pose.y, first.fit.pose.y);
+        EXPECT_EQ(view.fit.pose.z, first.fit.pose.z);
+        const auto inverse = imageToPitch(view.fit.pose).value();
+        for (float x : {-16.f, 0.f, 16.f}) {
+            for (float y : {-12.f, 0.f, 12.f}) {
+                const Vec2 spot{x,y};
+                const auto pixel = target.map(spot).value();
+                const auto metres = inverse.map(pixel).value();
+                worst = std::max(worst, double(errorUpToHalfTurn(metres, spot)));
+            }
+        }
+    }
+    RecordProperty("worst_grid_error_mm", int(std::round(worst * 1000)));
+    EXPECT_LT(worst, 1.0);
+    // Keeping the texture while removing all markings must not yield a pose.
+    cv::Mat blank(frame.size(), CV_8UC3, cv::Scalar(40,110,55));
+    cv::add(blank, texture, blank, cv::noArray(), CV_8UC3);
+    const auto missing = camera.update(blank);
+    EXPECT_FALSE(missing.fit.ok);
+    EXPECT_FALSE(missing.continued);
+    const auto resumed = camera.update(frame);
+    EXPECT_FALSE(resumed.continued);
+    EXPECT_TRUE(resumed.fit.ok);
+}
+
+TEST_F(Calibration, GrassPredictionCannotOverrideMarkingSupportOrBounds) {
+    const auto truth = mainCamera();
+    PitchLineDetector detector;
+    const auto lines = detector.detect(render(truth, pitch_));
+    CalibratorConfig config;
+    config.minVisibleModelPoints = 1000000;
+    PitchCalibrator strict(config);
+    EXPECT_FALSE(strict.trackTripod(lines, {kW,kH}, truth).ok);
+    LineDetectionResult empty;
+    EXPECT_FALSE(strict.trackTripod(empty, {kW,kH}, truth).ok);
+    config = {};
+    config.bounds.maxHeight = 15;
+    PitchCalibrator limited(config);
+    EXPECT_TRUE(limited.trackTripod(lines, {kW,kH}, truth).hitBounds);
+}

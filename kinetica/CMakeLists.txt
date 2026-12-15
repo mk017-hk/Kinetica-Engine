@@ -44,10 +44,10 @@ set(HM_USE_TENSORRT ${HM_ENABLE_TENSORRT})
 # -------------------------------------------------------------------
 
 # OpenCV (4.2+)
-find_package(OpenCV 4.2 QUIET COMPONENTS core imgproc imgcodecs videoio dnn highgui)
+find_package(OpenCV 4.2 QUIET COMPONENTS core imgproc imgcodecs video videoio dnn highgui)
 if(NOT OpenCV_FOUND)
     message(STATUS "OpenCV not found on system — fetching from source (minimal modules)...")
-    set(BUILD_LIST "core,imgproc,imgcodecs,videoio,dnn,highgui" CACHE STRING "" FORCE)
+    set(BUILD_LIST "core,imgproc,imgcodecs,video,videoio,dnn,highgui" CACHE STRING "" FORCE)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(BUILD_PERF_TESTS OFF CACHE BOOL "" FORCE)
@@ -71,13 +71,14 @@ if(NOT OpenCV_FOUND)
         GIT_SHALLOW    TRUE
     )
     FetchContent_MakeAvailable(opencv)
-    set(OpenCV_LIBS opencv_core opencv_imgproc opencv_imgcodecs opencv_videoio opencv_dnn opencv_highgui)
+    set(OpenCV_LIBS opencv_core opencv_imgproc opencv_imgcodecs opencv_video opencv_videoio opencv_dnn opencv_highgui)
     # When built from source, include dirs may not propagate via targets.
     # Generated headers (opencv_modules.hpp, cvconfig.h) go to CMAKE_BINARY_DIR.
     set(OpenCV_INCLUDE_DIRS
         "${opencv_SOURCE_DIR}/modules/core/include"
         "${opencv_SOURCE_DIR}/modules/imgproc/include"
         "${opencv_SOURCE_DIR}/modules/imgcodecs/include"
+        "${opencv_SOURCE_DIR}/modules/video/include"
         "${opencv_SOURCE_DIR}/modules/videoio/include"
         "${opencv_SOURCE_DIR}/modules/dnn/include"
         "${opencv_SOURCE_DIR}/modules/highgui/include"

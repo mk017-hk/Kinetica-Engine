@@ -78,6 +78,9 @@ bool OnnxInference::load(const std::string& modelPath, bool useGPU) {
                     != providers.end()) {
                     OrtCUDAProviderOptions cudaOpts{};
                     cudaOpts.device_id = 0;
+                    // A preview starts a new session per clip. Avoid benchmarking every
+                    // convolution algorithm on the first player and frame.
+                    cudaOpts.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchHeuristic;
                     options.AppendExecutionProvider_CUDA(cudaOpts);
                     impl_->session = open(options);
                     impl_->provider = "CUDA";

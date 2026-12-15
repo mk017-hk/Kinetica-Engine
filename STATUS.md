@@ -101,9 +101,19 @@ byte-identical to the code before the speed-up.
 
 - Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
   Release suite passed 377 tests with both registered weights present.
-  With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 393,
-  including 15 for reading and placing GEM-X's body, and the Python stage
-  passes its 12 tests (`python3 -m unittest tools/test_kinetica_gemx.py`).
+  With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 395,
+  including 15 for reading and placing GEM-X's body and 4 for refusing bad
+  player-model files; the GEM-X stage passes its 12 Python tests
+  (`python3 -m unittest tools/test_kinetica_gemx.py`) and the rigging tool
+  its 5 (`tools/test_rig_player_model.py`).
+- Player model (`--player-model`): a user-supplied textured character,
+  rigged by `tools/rig_player_model.py`, can replace the rounded body in the
+  3D player view. On the number 42 clip (frames 91513-91619 with the GEM-X
+  motion) every posed joint lands on its measured joint (0 mm error in the
+  scratch check), and drawing fell from about 115 ms to 51 ms a frame.
+  The rig's joints come from SOMA proportions plus the mesh's own shape and
+  were checked by eye in test poses (arms raised, kick, run, bend, twist),
+  not against a hand-made rig. The model's look is not measured.
   Tests on Apple Silicon, CoreML and Windows remain outstanding.
 - The preview has four views: broadcast, 3D skeleton, 3D player and overhead
   (1920x1080). The 3D player is a shaded body of rounded segments drawn around

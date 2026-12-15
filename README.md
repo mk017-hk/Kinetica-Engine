@@ -157,6 +157,30 @@ without guessing, when the camera is unknown for longer than
 frames the preview saw. The last command runs the stage's tests; they need
 only numpy. [STATUS.md](STATUS.md) has the first result and its limits.
 
+## Your own 3D player in the preview
+
+The 03 PLAYER view normally draws a plain body made of rounded shapes. You can
+swap in your own textured character instead:
+
+```bash
+# 1. Give the character a skeleton (once). Needs only numpy.
+python3 tools/rig_player_model.py my_player.glb my_player_rigged.glb
+# 2. Draw it in the preview, posed by the measured joints.
+./build/bin/kinetica_preview VIDEO OUT --motion motion.json --player-model my_player_rigged.glb
+```
+
+The rigging tool expects one standing person as a `.glb` in metres, Y up,
+facing +Z. It places Kinetica's 22 joints using the proportions of the SOMA
+body that GEM-X measures with, then works out which bones each part of the
+surface follows. It refuses, with a reason, anything it cannot rig properly.
+In the preview, every joint of the model lands exactly on the measured joint;
+only the pose comes from the footage. The face, body shape and kit are the
+model's own, not a measurement of the player. Without `--motion` the model
+follows the 2D-only joints, and limbs the pose model did not see are left out.
+`.glb` files are git-ignored: keep character models out of the repository.
+Tests: `python3 -m unittest tools/test_rig_player_model.py` and the
+`PlayerModel.*` GoogleTests.
+
 ## Architecture
 
 The diagram below describes the intended full pipeline. The working

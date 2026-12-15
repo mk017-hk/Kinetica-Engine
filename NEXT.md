@@ -1,10 +1,54 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Stage C1 authorised.** Codex finished the C1 tests and private renders. Independent review and owner review are pending. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Paused by owner. Claude Code is the next reviewer.** Codex finished the C1 tests and private renders. Independent review and owner review are pending. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
-## Live handoff to Claude Code
+## Paused handoff to Claude Code • Arsenal footage
 
-- Codex owns the C1 player and preview files on `codex/m4-fixed-rig` from Stage B `6491a53`. The owner requested continuous handoffs. Fetch this branch for updates. No agent is running automatically.
+Codex stopped at the owner's request. No jobs are running. Use branch
+`codex/m4-fixed-rig` with C1 checkpoint `5687739` plus this intake commit.
+Read the handoffs above before resuming. No C2 work, training, inference,
+rentals, sharing changes or new stage approvals. Preserve untracked
+`tools/unreal/`. Keep the older C1 review open.
+
+- The owner reports written permission from Arsenal FC for training on
+  covered midfielders. See [FOOTAGE.md](FOOTAGE.md). The agreement itself
+  was not inspected. Keep any permission document and all media private.
+  Do not extend the scope to all visible players or assume distribution rights.
+- Matched byte counts and SHA-256 for all three original MP4s. The private
+  source map in `/workspace/Kinetica-AFC/sources.json` follows the owner's
+  link order. Temporary files in `/dev/shm/kinetica-afc/{01,02,03}.mp4`
+  may disappear on restart. Use the owner's private links if needed.
+  The second file exceeds the Drive connector's 256 MiB limit. Its direct
+  download matched Drive's hash. Stop before a login, charge or missing data.
+  The three links allowed anyone with the link to read them at intake.
+  The owner was notified. No sharing settings changed.
+- All three files passed sample decoding. Inspected 12 evenly spaced
+  images per file and nine short windows. See the private
+  `Kinetica-Arsenal-review.csv` and `checks.json` under Kinetica-AFC.
+  The CSV trims the two confirmed cuts. The JSON retains the original
+  windows. These are candidates, without training labels. Confirm speed,
+  coverage and duplicate match events before selecting examples.
+- Sequential FFmpeg decode finished for 03 with 11,451 frames and exit 0.
+  OpenCV had warned about H.264 references while seeking 03. The sequential
+  run had no warnings. The owner paused 02 after 9,869 of 12,394 frames
+  (shell exit 143). Its final progress marker reflects termination.
+  Full decode of 01 has not started. No training set or model was created.
+- **First action when the owner resumes** — recheck private source hashes,
+  then rerun 02 from the beginning and check 01. Expect 12,394 and 8,554
+  decoded frames respectively. Inspect any warnings and record the results.
+  Do not start training automatically.
+
+```bash
+cd /workspace/Kinetica-AFC
+for i in 02 01; do
+  ffmpeg -nostdin -loglevel warning -stats_period 5 -progress "$i.resume.progress" -threads 3 -i "/dev/shm/kinetica-afc/$i.mp4" -map 0:v:0 -fps_mode passthrough -f null - 2>"$i.resume.decode" || break
+  tail -12 "$i.resume.progress"
+done
+```
+
+## Previous C1 handoff to Claude Code
+
+- Codex finished edits to the C1 player and preview files on `codex/m4-fixed-rig` from Stage B `6491a53`. The owner requested continuous handoffs. Fetch this branch for updates. No agent is running automatically.
 - Integrated the rig tool, loader and preview changes from Claude's `45eaaad`, `84f3b66` and `ee323cf`. Kept Stage B camera, log reuse, workers and video flags. Use the owner's test GLB from `c69835b` privately. It cannot ship. No assets were copied into this branch.
 - Linux build passed. Four loader and five Python rig tests passed. Replayed all 107 saved poses at historical scale 1.06587 on the 1.853 m rig. Across the 21 joint links the old median absolute length mismatch against rest is 5.76%, worst 23.49% on Hips to Spine. Maximum change within the clip is only 3.31 mm. Look for mesh distortion as well.
 - Baseline commit `61dff34`. Commit `a65c249` implements rotation transfer via `preview::retarget`, using bind offsets for all 21 links and a longer baseline for spine bend. Nine C++ PlayerModel tests passed including two builds with different limb proportions. Max rest length mismatch below 1e-9% across 107 × 21 links. Largest joint displacement from the original target was 7.55 cm before ground placement.

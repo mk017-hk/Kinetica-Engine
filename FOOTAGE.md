@@ -63,9 +63,42 @@ frames and clips private.
 Clip timings, velocity calculations and any FPS target must use the source
 rate, not an assumed 30.
 
+### Arsenal midfielders • owner-supplied training footage
+
+The project owner reports written permission from Arsenal FC to train
+their models on the covered midfielders' footage. The owner supplied
+three MP4s. Keep the permission document, source links and any extracts
+private. These entries record the stated training scope only. Terms for
+redistributing footage or datasets, shipping extracted animations or
+commercially distributing trained weights have not been established here.
+
+| Private source ID | Bytes | Drive SHA-256 |
+|---|---:|---|
+| AFC-MF-01 | 124,193,073 | `918b8541d1d402ac1000120998305e8e5728397bd69ac098c84ab517118b2de6` |
+| AFC-MF-02 | 275,641,439 | `765a7f0bb9e873c2f6c639ba756c3dccfd14b239df11542f1ad6025b9e5749ae` |
+| AFC-MF-03 | 191,289,992 | `80e47827f1294f74f33845252b2ce7bf8247bdb3087898896a5e49054de6675c` |
+
+All three originals matched the listed SHA-256 values. They are edited
+H.264 videos at 1920 × 1080 and 25 fps. Source IDs follow the order in
+which the owner supplied the files.
+
+| Source | Container duration | Reported frames | Candidate to review (inclusive, zero-based) |
+|---|---:|---:|---|
+| AFC-MF-01 | 05:42.16 | 8,554 | 4637–4687, carrying the ball towards a defender |
+| AFC-MF-02 | 08:15.76 | 12,394 | 6731–6781, controlling the ball facing a defender |
+| AFC-MF-03 | 07:38.04 | 11,451 | 2073–2119, receiving and turning after a cut |
+
+Sampled frames show introductions, sideline material, foreground
+obstructions and end graphics. Two visually confirmed edits start
+new shots at frame 5622 in AFC-MF-02 and 2073 in AFC-MF-03. Never
+span either boundary with a single motion example. Check for retimed
+playback and alternate angles of the same event before using elapsed
+time for physics or splitting by match. Restrict the training subjects
+to covered midfielders. These samples have no ground-truth 3D labels.
+
 ## Which footage to use for what
 
-The two registered clips are complementary, and the broadcast is the *harder*
+The two original calibration clips are complementary, and the broadcast is the *harder*
 of the two for the geometry work:
 
 | | CC0 school match | Premier League broadcast |

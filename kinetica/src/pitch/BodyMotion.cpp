@@ -68,6 +68,7 @@ BodyMotion read(const json& root) {
     motion.fps = number(video.at("fps"), "video fps");
     motion.width = video.at("width").get<int>();
     motion.height = video.at("height").get<int>();
+    motion.bodyOnly = root.value("body_only", false);
     if (motion.fps <= 0.0 || motion.width <= 0 || motion.height <= 0) fail("video size or rate is missing");
 
     motion.jointNames = root.at("joint_names").get<std::vector<std::string>>();
@@ -113,6 +114,12 @@ BodyMotion read(const json& root) {
             const auto p = triple(j, "joint");
             if (p[2] <= 0.0) fail(where + " has a joint behind the camera");
             frame.jointsCamera.push_back(p);
+        }
+        if (motion.bodyOnly) {
+            if (frame.camera.calibrated) fail(where + " claims a calibrated camera in a body-only file");
+            if (!f.contains("joints_upright_m") || f["joints_upright_m"].size() != motion.jointNames.size())
+                fail(where + " has no upright joints, which a body-only file needs");
+            for (const auto& j : f["joints_upright_m"]) frame.jointsUpright.push_back(triple(j, "upright joint"));
         }
         const auto& contact = f.at("contact_prob");
         if (!contact.is_array() || contact.size() != motion.contactJoints.size())

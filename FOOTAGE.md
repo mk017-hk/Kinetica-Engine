@@ -103,6 +103,24 @@ playback and alternate angles of the same event before using elapsed
 time for physics or splitting by match. Restrict the training subjects
 to covered midfielders. These samples have no ground-truth 3D labels.
 
+### Private 2D joint gap experiment
+
+The owner requested training after C2. Used the featured red midfielders
+in the supplied clips under the owner's reported permission. The signed
+agreement was not inspected. These are manually selected, inclusive frame
+ranges. Other people, facial features and ball positions are excluded as
+training targets. Selections are split by video, without inferring match
+identity, playback speed or physical timing.
+
+| Source | Split | Frames |
+|---|---|---|
+| AFC-MF-01 | Train | 1558–1592, 3863–3913, 4654–4687 |
+| AFC-MF-02 | Train | 5645–5659, 6731–6764 |
+| AFC-MF-03 | Evaluation only | 2073–2119 |
+
+Private review sheets and observations are kept outside version control.
+The labels are detector estimates. No motion capture was supplied.
+
 ## Which footage to use for what
 
 The two original calibration clips are complementary, and the broadcast is the *harder*

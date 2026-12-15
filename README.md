@@ -570,3 +570,25 @@ ground point as the displayed skeleton. In calibrated mode these fields
 are inside `motion`. The original 77 joints remain unchanged.
 `tools/check_preview.py` checks link lengths and C2 elbow and knee angles
 when those fields are present. C2 adjusts the C++ rigged preview only.
+
+### Private offline joint gap experiment
+
+Use Python with NumPy, OpenCV, ONNX Runtime and PyTorch. Work outside
+version control for inputs and outputs. The reviewed crop and split
+manifests are private. Their formats are in the two scripts.
+
+```sh
+python3 tools/collect_joint_windows.py "$PRIVATE/videos" "$PRIVATE/samples.json" "$PRIVATE/obs"
+# Check every crop sheet for the correct player and cut boundaries.
+python3 tools/train_joint_gaps.py "$PRIVATE/obs" "$PRIVATE/selection.json" "$PRIVATE/fit"
+python3 -m unittest tools/test_joint_gaps.py
+```
+
+The checkpoint predicts five missing 2D samples of a single elbow,
+wrist, knee or ankle. It needs two visible samples on either side,
+a visible parent and the same camera shot. It runs offline. For
+`predict(window, joint, weights)`, pass an 11 × 12 × 3 array in
+MoveNet order starting at the shoulders, with x and y in source pixels
+and confidence last. Samples 3 through 7 of the target are ignored.
+The return value is five estimated positions or None if context is
+unreliable. The preview does not load experimental weights.

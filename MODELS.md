@@ -205,3 +205,18 @@ but the **training data** still does. Record the dataset for each one here.
 | Diffusion denoiser | `noisy_motion, timestep, condition` → `predicted_noise` | — | Not trained (Phase 3) |
 
 All exports target **ONNX opset 17** to match the C++ runtime.
+
+### Kinetica joint gap experiment v1 • private research only
+
+- Source is `tools/train_joint_gaps.py`, a three-coefficient linear
+  regression trained from scratch with PyTorch. There are no pretrained
+  initial weights. The teacher is the registered MoveNet Thunder above.
+- Training examples are 2D limb tracks from AFC-MF-01 and AFC-MF-02.
+  AFC-MF-03 is held out by file hash. See FOOTAGE.md for the permitted
+  subjects and frame ranges. No original match or GEM-X data was used
+  for fitting this model.
+- The owner reports written permission for training. Rights to distribute
+  these weights or derived data remain unverified. Keep all such files
+  private and out of the product. The experiment is independent of C2.
+- SHA-256 of the private CPU checkpoint is
+  `1ef0cc1d304195047db76e27150f1dd35ff0effb27d82d645470f292fd8d742d`.

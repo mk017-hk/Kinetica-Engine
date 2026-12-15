@@ -1,5 +1,7 @@
 # Kinetica Engine handoff for Claude
 
+**Read [HANDOFF.md](HANDOFF.md) in full first.** For the latest Milestone 4 checkpoint and joint work plan, see [NEXT.md](NEXT.md) and [M4_PLAN.md](M4_PLAN.md). The older branch notes below are historical. Implementation is paused for owner review.
+
 Updated 14 December 2026. Read HANDOFF.md in full before doing anything.
 That file is the original milestone brief. Its binding rules still apply.
 Read STATUS.md for current measurements and README.md for commands.

@@ -1,6 +1,6 @@
 # Kinetica Engine status
 
-Updated 14 December 2026. Milestone 4 is ready for owner review. The owner
+Updated 15 December 2026. Milestone 4 is ready for owner review. The owner
 selected this work before Milestone 3. Stop at the review.
 
 ## Milestone 4 measurements
@@ -68,13 +68,59 @@ not been validated. A short history estimates speeds, and samples can be
 missing after a gap, implausible move or reset. The two example clips
 cannot establish match-wide continuity or cut detection reliability.
 
+## RTX preview check, 15 December 2026
+
+Milestone 4, branch `codex/m4-performance`, executable revision `5f076b2`.
+Tested on one RTX PRO 6000 Blackwell Server Edition with 8 vCPUs and
+128 GiB RAM, Ubuntu 24.04, CUDA 12.8 PyTorch 2.10.0 and ONNX Runtime GPU
+1.24.4. Both ONNX sessions selected CUDA. The final C++ suite passed 393
+tests on the rental and on Linux CPU. The Python suite passed 13 tests.
+
+The private 25 fps extract starts at original frame 91400. The 134 decoded
+frames from local index 113 through 246 match the full match at 91513 through
+91646 by SHA-256. The original-frame example in README uses the same player.
+No. 42 was selected by pixel (493, 548) on local frame 163, original 91563.
+
+| Stage in seconds | 32 frames per batch | 16 frames per batch | Reuse 16-frame batch features |
+|---|---:|---:|---:|
+| Measure camera and players | 20.69 | 20.47 | reused |
+| GEM-X and body reconstruction | 48.08 | 39.45 | 28.69 |
+| Render from measurements | 4.73 | 4.74 | 4.74 |
+| Check video and placements | 0.53 | 0.49 | 0.50 |
+
+The 16-frame batch run took 69.42 s including launcher startup and the
+additional grass-flow check. Reusing measurements and features took 38.34 s.
+These are single runs. The first run overlapped a measurement test and
+included first-use setup. Both larger networks ran on each fresh pass.
+Warm-up and load differed, so these timings cannot isolate batch size.
+An earlier isolated CPU reference on a different machine took 304 s for
+GEM-X alone (upstream 7b093b7). The comparison is hardware-specific.
+
+- The fresh passes measured 134 frames identically. GEM-X produced 77 estimated
+  joints for 107 frames. It used interpolated camera inputs for 50 frames.
+  Only the 57 calibrated frames have a 22-joint body placed on the pitch.
+  The last 27 frames fall beyond the last accepted camera.
+- The median projection error against the model's own 2D observations was
+  2.46 px. This measures internal agreement. The fitted camera still causes
+  implausible speed spikes and foot sliding, median 2.35 m/s over 15 samples.
+- Recomputing motion from cached features changed saved camera-space joints
+  by at most 0.015 mm and produced a different video hash. Redrawing the
+  saved first motion directly took 5.41 s including checks. All measurements
+  and the original MP4 matched byte for byte (SHA-256
+  `4850fb41c2a2a776a8f029f568895e9156678b9ec50e559ed5a345fee35f70d6`).
+- On the two-core Linux CPU before the upstream line finder update, the
+  standard preview without GEM-X went from 157.87 to 94.62 seconds.
+  Replay took 10.55 seconds. All original fields and the video matched
+  across those runs. The GPU run accepted one more player pose across the
+  clip (428 vs 427). CPU and GPU results are not interchangeable.
+
 ## Build and outstanding work
 
 - Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
   Release suite passed 377 tests with both registered weights present.
   With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 393,
   including 15 for reading and placing GEM-X's body, and the Python stage
-  passes its 10 tests (`python3 -m unittest tools/test_kinetica_gemx.py`).
+  passes its 13 tests (`python3 -m unittest tools/test_kinetica_gemx.py`).
   Tests on Apple Silicon, CoreML and Windows remain outstanding.
 - The preview has four views: broadcast, 3D skeleton, 3D player and overhead
   (1920x1080). The 3D player is a shaded body of rounded segments drawn around
@@ -86,7 +132,7 @@ cannot establish match-wide continuity or cut detection reliability.
   preview for one followed player; see the README section and
   GEMX_HANDOFF.md. The owner has not reviewed it yet. First run: shirt
   number 42, frames 91513–91619 (107 frames, 4.3 s), Linux x86-64 CPU.
-  - The GEM-X stage took 10 min 34 s. It decoded exactly the frames the
+  - The first GEM-X run shared the CPU with compilation and took 10 min 34 s. It decoded exactly the frames the
     preview saw: all 107 decoder timestamps are identical, and the
     thumbnails match best with no frame shift.
   - GEM-X's 3D joints, projected back into the video, sit on its own 2D

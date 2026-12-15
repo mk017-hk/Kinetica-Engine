@@ -191,7 +191,7 @@ and the 22 placed joints. See `out/run1/result/preview.mp4` and
 - For CPU-only testing use the CPU dependencies above with `--device cpu`.
   This selects CPU for GEM-X. The C++ engine still selects available providers.
 - With at least 64 GiB of free VRAM, the default GEM-X batch is 32 frames.
-  Otherwise it is 4. These are starting values. Compare `--batch-size 16`
+  Otherwise it is 4. The rental test used both 32 and 16. The second run with 16 finished sooner. Compare `--batch-size 16`
   and `--batch-size 32` on the same GPU with separate empty caches. The
   default decoded RGB budget is 1024 MiB. Use `--frame-cache-mb 0` to stream.
 - For a shorter check add `--first 91563 --last 91578`. For a second run use

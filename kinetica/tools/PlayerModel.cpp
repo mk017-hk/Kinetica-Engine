@@ -1,0 +1,1031 @@
+#include "PlayerModel.h"
+
+#include <nlohmann/json.hpp>
+#include <opencv2/core/utility.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <stdexcept>
+
+namespace preview {
+namespace {
+
+using json = nlohmann::json;
+using V = cv::Vec3d;
+using M3 = cv::Matx33d;
+using M4 = cv::Matx44d;
+
+// Kinetica's joints (core/Types.h), then the end points where the last bone of
+// each chain stops.
+enum : int {
+    Hips, Spine, Spine1, Spine2, Neck, Head,
+    LShoulder, LArm, LForeArm, LHand, RShoulder, RArm, RForeArm, RHand,
+    LUpLeg, LLeg, LFoot, LToe, RUpLeg, RLeg, RFoot, RToe,
+    HeadTop, LeftHandEnd, RightHandEnd, LeftToeEnd, RightToeEnd, PointCount
+};
+constexpr const char* kEndNames[] = {"HeadTop", "LeftHandEnd", "RightHandEnd", "LeftToeEnd", "RightToeEnd"};
+
+/// The point each joint's bone aims at.
+constexpr int kAim[hm::JOINT_COUNT] = {
+    Spine, Spine1, Spine2, Neck, Head, HeadTop,
+    LArm, LForeArm, LHand, LeftHandEnd, RArm, RForeArm, RHand, RightHandEnd,
+    LLeg, LFoot, LToe, LeftToeEnd, RLeg, RFoot, RToe, RightToeEnd};
+
+// COCO-17.
+enum : int {
+    kNose, kLEye, kREye, kLEar, kREar, kLShoulder, kRShoulder, kLElbow, kRElbow,
+    kLWrist, kRWrist, kLHip, kRHip, kLKnee, kRKnee, kLAnkle, kRAnkle
+};
+constexpr float kConfident = 0.3f;   // the rule the skeleton panel and capsule body use
+
+// glTF constants.
+constexpr int kRepeat = 10497, kClamp = 33071, kMirror = 33648;
+
+[[noreturn]] void refuse(const std::string& path, const std::string& why) {
+    throw std::runtime_error("Cannot use player model " + path + ": " + why);
+}
+
+double length(const V& v) { return std::sqrt(v.dot(v)); }
+
+std::optional<V> unitOf(const V& v) {
+    const double n = length(v);
+    if (!(n > 1e-9)) return std::nullopt;
+    return v / n;
+}
+
+V unit(const V& v) { return v / length(v); }
+
+M3 skew(const V& v) { return M3(0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0); }
+
+M3 axisAngle(const V& axis, double angle) {
+    const M3 K = skew(axis);
+    return M3::eye() + K * std::sin(angle) + K * K * (1.0 - std::cos(angle));
+}
+
+/// The smallest rotation that turns unit vector `a` onto unit vector `b`.
+M3 swing(const V& a, const V& b) {
+    const double c = a.dot(b);
+    if (c < -1.0 + 1e-9) {
+        const V axis = a.cross(std::abs(a[0]) < 0.9 ? V(1, 0, 0) : V(0, 1, 0));
+        return axisAngle(unit(axis), CV_PI);
+    }
+    const M3 K = skew(a.cross(b));
+    return M3::eye() + K + K * K * (1.0 / (1.0 + c));
+}
+
+/// An orthonormal frame: first column along `primary`, second the part of
+/// `secondary` square to it.
+std::optional<M3> frame(const V& primary, const V& secondary) {
+    const auto p = unitOf(primary);
+    if (!p) return std::nullopt;
+    const auto s = unitOf(secondary - *p * secondary.dot(*p));
+    if (!s) return std::nullopt;
+    const V t = p->cross(*s);
+    return M3((*p)[0], (*s)[0], t[0], (*p)[1], (*s)[1], t[1], (*p)[2], (*s)[2], t[2]);
+}
+
+M3 outer(const V& a, const V& b) {
+    return M3(a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1], a[1] * b[2],
+              a[2] * b[0], a[2] * b[1], a[2] * b[2]);
+}
+
+double smoothstep(double from, double to, double x) {
+    const double t = std::clamp((x - from) / (to - from), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// ---------------------------------------------------------------------------
+// Reading the .glb
+// ---------------------------------------------------------------------------
+
+struct Glb {
+    json doc;
+    std::string bin;
+};
+
+Glb readGlb(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) refuse(path, "the file cannot be opened");
+    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto u32 = [&](std::size_t at) {
+        std::uint32_t v;
+        std::memcpy(&v, data.data() + at, 4);
+        return v;
+    };
+    if (data.size() < 20 || data.compare(0, 4, "glTF") != 0) refuse(path, "it is not a glTF binary (.glb) file");
+    if (u32(4) != 2) refuse(path, "it is not glTF version 2");
+    Glb glb;
+    bool haveJson = false;
+    const std::size_t end = std::min<std::size_t>(u32(8), data.size());
+    for (std::size_t at = 12; at + 8 <= end;) {
+        const std::size_t size = u32(at);
+        const std::uint32_t kind = u32(at + 4);
+        if (at + 8 + size > end) refuse(path, "the file is cut short");
+        if (kind == 0x4E4F534Au) {   // "JSON"
+            glb.doc = json::parse(data.begin() + static_cast<std::ptrdiff_t>(at + 8),
+                                  data.begin() + static_cast<std::ptrdiff_t>(at + 8 + size));
+            haveJson = true;
+        } else if (kind == 0x004E4942u) {   // "BIN\0"
+            glb.bin = data.substr(at + 8, size);
+        }
+        at += 8 + size;
+    }
+    if (!haveJson) refuse(path, "it has no glTF description");
+    return glb;
+}
+
+struct Accessor {
+    std::vector<double> values;
+    int count = 0, width = 0;
+    double at(int i, int k) const { return values[static_cast<std::size_t>(i) * width + k]; }
+};
+
+Accessor readAccessor(const Glb& glb, int index, const std::string& path) {
+    const json& a = glb.doc.at("accessors").at(index);
+    if (a.contains("sparse")) refuse(path, "it uses sparse accessors; export it again without them");
+    if (!a.contains("bufferView")) refuse(path, "an accessor has no data");
+    static const std::map<std::string, int> widths{{"SCALAR", 1}, {"VEC2", 2}, {"VEC3", 3}, {"VEC4", 4}, {"MAT4", 16}};
+    const auto width = widths.find(a.at("type").get<std::string>());
+    if (width == widths.end()) refuse(path, "an accessor has an unsupported type");
+    const int type = a.at("componentType").get<int>();
+    const int size = type == 5126 || type == 5125 ? 4 : type == 5123 || type == 5122 ? 2 : 1;
+    if (type != 5120 && type != 5121 && type != 5122 && type != 5123 && type != 5125 && type != 5126)
+        refuse(path, "an accessor has an unknown number type");
+    const int count = a.at("count").get<int>();
+    const json& view = glb.doc.at("bufferViews").at(a.at("bufferView").get<int>());
+    if (view.value("buffer", 0) != 0) refuse(path, "its data is not all inside the .glb");
+    const std::size_t offset = view.value("byteOffset", std::size_t{0}) + a.value("byteOffset", std::size_t{0});
+    const std::size_t packed = static_cast<std::size_t>(size) * width->second;
+    const std::size_t stride = view.value("byteStride", std::size_t{0}) ? view["byteStride"].get<std::size_t>() : packed;
+    if (count < 0 || (count > 0 && offset + stride * (count - 1) + packed > glb.bin.size()))
+        refuse(path, "an accessor runs past the end of the data");
+    const bool normalized = a.value("normalized", false);
+    Accessor out{std::vector<double>(static_cast<std::size_t>(count) * width->second), count, width->second};
+    for (int i = 0; i < count; ++i)
+        for (int k = 0; k < out.width; ++k) {
+            const char* p = glb.bin.data() + offset + stride * i + static_cast<std::size_t>(size) * k;
+            double v = 0;
+            switch (type) {
+                case 5126: { float f; std::memcpy(&f, p, 4); v = f; break; }
+                case 5125: { std::uint32_t u; std::memcpy(&u, p, 4); v = u; break; }
+                case 5123: { std::uint16_t u; std::memcpy(&u, p, 2); v = normalized ? u / 65535.0 : u; break; }
+                case 5122: { std::int16_t s; std::memcpy(&s, p, 2); v = normalized ? std::max(s / 32767.0, -1.0) : s; break; }
+                case 5121: { const auto u = static_cast<std::uint8_t>(*p); v = normalized ? u / 255.0 : u; break; }
+                default: { const auto s = static_cast<std::int8_t>(*p); v = normalized ? std::max(s / 127.0, -1.0) : s; }
+            }
+            out.values[static_cast<std::size_t>(i) * out.width + k] = v;
+        }
+    return out;
+}
+
+M4 localMatrix(const json& node) {
+    if (node.contains("matrix")) {
+        const auto m = node["matrix"].get<std::vector<double>>();
+        M4 out;
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r) out(r, c) = m.at(static_cast<std::size_t>(c) * 4 + r);
+        return out;
+    }
+    const auto t = node.value("translation", std::vector<double>{0, 0, 0});
+    const auto q = node.value("rotation", std::vector<double>{0, 0, 0, 1});
+    const auto s = node.value("scale", std::vector<double>{1, 1, 1});
+    const double x = q.at(0), y = q.at(1), z = q.at(2), w = q.at(3);
+    const M3 r(1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+               2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+               2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y));
+    M4 out = M4::eye();
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) out(i, k) = r(i, k) * s.at(k);
+        out(i, 3) = t.at(i);
+    }
+    return out;
+}
+
+V transformPoint(const M4& m, const V& p) {
+    return V(m(0, 0) * p[0] + m(0, 1) * p[1] + m(0, 2) * p[2] + m(0, 3),
+             m(1, 0) * p[0] + m(1, 1) * p[1] + m(1, 2) * p[2] + m(1, 3),
+             m(2, 0) * p[0] + m(2, 1) * p[1] + m(2, 2) * p[2] + m(2, 3));
+}
+
+M3 linearPart(const M4& m) {
+    return M3(m(0, 0), m(0, 1), m(0, 2), m(1, 0), m(1, 1), m(1, 2), m(2, 0), m(2, 1), m(2, 2));
+}
+
+// ---------------------------------------------------------------------------
+// Textures
+// ---------------------------------------------------------------------------
+
+struct Texture {
+    std::vector<cv::Mat> levels;   ///< CV_8UC4 BGRA, each half the size of the last
+    int wrapS = kRepeat, wrapT = kRepeat;
+};
+
+struct Material {
+    int texture = -1;
+    int texCoord = 0;
+    cv::Vec4f factor{1, 1, 1, 1};   ///< BGRA
+    bool masked = false;            ///< see-through where the texture's alpha is low (hair)
+    float cutoff = 0.5f;
+};
+
+int wrapIndex(int i, int n, int mode) {
+    if (mode == kClamp) return std::clamp(i, 0, n - 1);
+    if (mode == kMirror) {
+        const int p = ((i % (2 * n)) + 2 * n) % (2 * n);
+        return p < n ? p : 2 * n - 1 - p;
+    }
+    return ((i % n) + n) % n;
+}
+
+cv::Vec4f bilinear(const cv::Mat& image, double u, double v, int wrapS, int wrapT) {
+    if (!std::isfinite(u) || !std::isfinite(v)) u = v = 0;
+    // Keep huge coordinates from overflowing; repeating textures are periodic.
+    if (wrapS != kClamp) u -= std::floor(u / 2.0) * 2.0;
+    if (wrapT != kClamp) v -= std::floor(v / 2.0) * 2.0;
+    const double x = std::clamp(u, -4.0, 4.0) * image.cols - 0.5, y = std::clamp(v, -4.0, 4.0) * image.rows - 0.5;
+    const double fx0 = std::floor(x), fy0 = std::floor(y);
+    const int x0 = static_cast<int>(fx0), y0 = static_cast<int>(fy0);
+    const float fx = static_cast<float>(x - fx0), fy = static_cast<float>(y - fy0);
+    const int xa = wrapIndex(x0, image.cols, wrapS), xb = wrapIndex(x0 + 1, image.cols, wrapS);
+    const int ya = wrapIndex(y0, image.rows, wrapT), yb = wrapIndex(y0 + 1, image.rows, wrapT);
+    auto px = [&](int xi, int yi) {
+        const auto& p = image.at<cv::Vec4b>(yi, xi);
+        return cv::Vec4f(p[0], p[1], p[2], p[3]);
+    };
+    const cv::Vec4f top = px(xa, ya) * (1 - fx) + px(xb, ya) * fx;
+    const cv::Vec4f bottom = px(xa, yb) * (1 - fx) + px(xb, yb) * fx;
+    return (top * (1 - fy) + bottom * fy) * (1.0f / 255.0f);
+}
+
+/// Colour and alpha (0..1, BGRA), filtered between the two mip levels nearest
+/// `lod` so a detailed texture does not shimmer when drawn small.
+cv::Vec4f sample(const Texture& t, double u, double v, double lod) {
+    const int last = static_cast<int>(t.levels.size()) - 1;
+    lod = std::clamp(lod, 0.0, static_cast<double>(last));
+    const int level = static_cast<int>(lod);
+    const float f = static_cast<float>(lod - level);
+    cv::Vec4f c = bilinear(t.levels[level], u, v, t.wrapS, t.wrapT);
+    if (f > 0.02f && level < last) c = c * (1 - f) + bilinear(t.levels[level + 1], u, v, t.wrapS, t.wrapT) * f;
+    return c;
+}
+
+Texture decodeTexture(const Glb& glb, const json& texture, const std::string& path) {
+    Texture out;
+    if (!texture.contains("source")) refuse(path, "a texture has no image");
+    const json& image = glb.doc.at("images").at(texture["source"].get<int>());
+    if (!image.contains("bufferView")) refuse(path, "a texture is kept in a separate file; export a single .glb");
+    const json& view = glb.doc.at("bufferViews").at(image["bufferView"].get<int>());
+    const std::size_t offset = view.value("byteOffset", std::size_t{0}), size = view.at("byteLength").get<std::size_t>();
+    if (offset + size > glb.bin.size()) refuse(path, "a texture runs past the end of the data");
+    const std::vector<uchar> bytes(glb.bin.begin() + static_cast<std::ptrdiff_t>(offset),
+                                   glb.bin.begin() + static_cast<std::ptrdiff_t>(offset + size));
+    cv::Mat decoded = cv::imdecode(bytes, cv::IMREAD_UNCHANGED);
+    if (decoded.empty()) refuse(path, "a texture image could not be decoded (" + image.value("mimeType", std::string("unknown type")) + ")");
+    if (decoded.depth() == CV_16U) decoded.convertTo(decoded, CV_8U, 1.0 / 257.0);
+    if (decoded.depth() != CV_8U) refuse(path, "a texture image has an unsupported pixel format");
+    cv::Mat bgra;
+    if (decoded.channels() == 1) cv::cvtColor(decoded, bgra, cv::COLOR_GRAY2BGRA);
+    else if (decoded.channels() == 3) cv::cvtColor(decoded, bgra, cv::COLOR_BGR2BGRA);
+    else if (decoded.channels() == 4) bgra = decoded;
+    else refuse(path, "a texture image has an unsupported number of channels");
+    out.levels.push_back(bgra);
+    while (out.levels.back().cols > 1 || out.levels.back().rows > 1) {
+        const cv::Mat& last = out.levels.back();
+        cv::Mat next;
+        cv::resize(last, next, cv::Size(std::max(1, last.cols / 2), std::max(1, last.rows / 2)), 0, 0, cv::INTER_AREA);
+        out.levels.push_back(next);
+    }
+    if (texture.contains("sampler")) {
+        const json& sampler = glb.doc.at("samplers").at(texture["sampler"].get<int>());
+        out.wrapS = sampler.value("wrapS", kRepeat);
+        out.wrapT = sampler.value("wrapT", kRepeat);
+    }
+    return out;
+}
+
+struct Triangle {
+    std::array<std::uint32_t, 3> v;
+    int material;
+    float texels;   ///< area of the triangle on its texture, in full-size texels
+};
+
+/// Everything read from the file.
+struct ModelData {
+    std::vector<cv::Vec3f> rest, restNormals;
+    std::vector<cv::Vec2f> uv;
+    std::vector<std::array<std::uint8_t, 4>> joints;   ///< Kinetica joint of each influence
+    std::vector<cv::Vec4f> weights;
+    std::vector<std::uint8_t> dominant;                ///< the joint each vertex follows most
+    std::vector<Triangle> triangles;
+    std::vector<Material> materials;
+    std::vector<Texture> textures;
+    std::array<V, PointCount> points{};                ///< joints and end points at rest
+    std::array<bool, PointCount> hasPoint{};
+    std::array<V, hm::JOINT_COUNT> restJoints{};
+    double height = 0;
+};
+
+void load(ModelData& m, const std::string& path) {
+    const Glb glb = readGlb(path);
+    const json& doc = glb.doc;
+    if (doc.contains("extensionsRequired") && !doc["extensionsRequired"].empty())
+        refuse(path, "it needs glTF extensions; export it again without mesh or texture compression");
+    if (!doc.contains("skins") || doc["skins"].empty())
+        refuse(path, "it has no skeleton; give it one with tools/rig_player_model.py first");
+    const json& skin = doc["skins"][0];
+    const json& nodes = doc.at("nodes");
+
+    // Every node's place in the model.
+    std::vector<int> parent(nodes.size(), -1);
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+        for (int c : nodes[i].value("children", std::vector<int>{})) parent.at(static_cast<std::size_t>(c)) = static_cast<int>(i);
+    std::vector<M4> world(nodes.size(), M4::eye());
+    std::vector<char> seen(nodes.size(), 0);
+    std::function<void(int, const M4&)> walk = [&](int i, const M4& above) {
+        if (seen.at(static_cast<std::size_t>(i))) refuse(path, "its node tree has a loop");
+        seen[static_cast<std::size_t>(i)] = 1;
+        world[static_cast<std::size_t>(i)] = above * localMatrix(nodes[static_cast<std::size_t>(i)]);
+        for (int c : nodes[static_cast<std::size_t>(i)].value("children", std::vector<int>{})) walk(c, world[static_cast<std::size_t>(i)]);
+    };
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+        if (parent[i] < 0) walk(static_cast<int>(i), M4::eye());
+
+    // Kinetica's joints, by name.
+    const auto skinJoints = skin.at("joints").get<std::vector<int>>();
+    std::vector<int> toKinetica(skinJoints.size(), -1);
+    std::array<int, hm::JOINT_COUNT> slotOf;
+    slotOf.fill(-1);
+    for (std::size_t k = 0; k < skinJoints.size(); ++k) {
+        const std::string name = nodes.at(static_cast<std::size_t>(skinJoints[k])).value("name", std::string());
+        for (int j = 0; j < hm::JOINT_COUNT; ++j)
+            if (name == hm::JOINT_NAMES[j]) toKinetica[k] = j, slotOf[j] = static_cast<int>(k);
+    }
+    for (int j = 0; j < hm::JOINT_COUNT; ++j)
+        if (slotOf[j] < 0)
+            refuse(path, std::string("its skeleton has no joint named ") + hm::JOINT_NAMES[j] +
+                             "; it needs Kinetica's 22 joint names, which tools/rig_player_model.py writes");
+
+    // The mesh was bound with the skeleton in one pose; the bones must be in
+    // that pose now, so every joint agrees on where the mesh sits.
+    std::vector<M4> inverseBind(skinJoints.size(), M4::eye());
+    if (skin.contains("inverseBindMatrices")) {
+        const Accessor ibm = readAccessor(glb, skin["inverseBindMatrices"].get<int>(), path);
+        if (ibm.width != 16 || ibm.count != static_cast<int>(skinJoints.size()))
+            refuse(path, "its skeleton's bind matrices do not match its joints");
+        for (std::size_t k = 0; k < skinJoints.size(); ++k)
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 4; ++r) inverseBind[k](r, c) = ibm.at(static_cast<int>(k), c * 4 + r);
+    }
+    const M4 bind = world[static_cast<std::size_t>(skinJoints[static_cast<std::size_t>(slotOf[Hips])])] *
+                    inverseBind[static_cast<std::size_t>(slotOf[Hips])];
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) {
+        const auto k = static_cast<std::size_t>(slotOf[j]);
+        const M4 other = world[static_cast<std::size_t>(skinJoints[k])] * inverseBind[k];
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c)
+                if (std::abs(other(r, c) - bind(r, c)) > 1e-3)
+                    refuse(path, "its skeleton is not in the pose the mesh was bound in");
+        const M4& w = world[static_cast<std::size_t>(skinJoints[k])];
+        m.points[static_cast<std::size_t>(j)] = V(w(0, 3), w(1, 3), w(2, 3));
+        m.hasPoint[static_cast<std::size_t>(j)] = true;
+        m.restJoints[static_cast<std::size_t>(j)] = m.points[static_cast<std::size_t>(j)];
+    }
+    for (int e = 0; e < PointCount - hm::JOINT_COUNT; ++e)
+        for (std::size_t i = 0; i < nodes.size(); ++i)
+            if (nodes[i].value("name", std::string()) == kEndNames[e]) {
+                m.points[static_cast<std::size_t>(hm::JOINT_COUNT + e)] = V(world[i](0, 3), world[i](1, 3), world[i](2, 3));
+                m.hasPoint[static_cast<std::size_t>(hm::JOINT_COUNT + e)] = true;
+            }
+
+    // Materials and their textures.
+    if (doc.contains("textures"))
+        for (const json& t : doc["textures"]) m.textures.push_back(decodeTexture(glb, t, path));
+    if (doc.contains("materials"))
+        for (const json& mj : doc["materials"]) {
+            Material mat;
+            if (mj.contains("pbrMetallicRoughness")) {
+                const json& pbr = mj["pbrMetallicRoughness"];
+                if (pbr.contains("baseColorFactor")) {
+                    const auto f = pbr["baseColorFactor"].get<std::vector<float>>();
+                    if (f.size() == 4) mat.factor = cv::Vec4f(f[2], f[1], f[0], f[3]);
+                }
+                if (pbr.contains("baseColorTexture")) {
+                    mat.texture = pbr["baseColorTexture"].at("index").get<int>();
+                    mat.texCoord = pbr["baseColorTexture"].value("texCoord", 0);
+                    if (mat.texture < 0 || mat.texture >= static_cast<int>(m.textures.size()))
+                        refuse(path, "a material names a texture that does not exist");
+                }
+            }
+            const std::string mode = mj.value("alphaMode", std::string("OPAQUE"));
+            mat.masked = mode != "OPAQUE";
+            if (mode == "MASK") mat.cutoff = mj.value("alphaCutoff", 0.5f);
+            m.materials.push_back(mat);
+        }
+    m.materials.push_back(Material{});   // for primitives with no material: plain grey
+    m.materials.back().factor = cv::Vec4f(0.7f, 0.7f, 0.7f, 1.0f);
+    const int plain = static_cast<int>(m.materials.size()) - 1;
+
+    // The meshes, placed where the skeleton is.
+    const M3 bindLinear = linearPart(bind);
+    const M3 bindNormals = bindLinear.inv().t();
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const json& node = nodes[i];
+        if (!node.contains("mesh")) continue;
+        const std::string name = node.value("name", "mesh " + std::to_string(i));
+        if (!node.contains("skin")) refuse(path, "mesh '" + name + "' is not tied to the skeleton");
+        if (node["skin"].get<int>() != 0) refuse(path, "it has more than one skeleton");
+        for (const json& prim : doc.at("meshes").at(node["mesh"].get<std::size_t>()).at("primitives")) {
+            if (prim.value("mode", 4) != 4) refuse(path, "mesh '" + name + "' is not made of triangles");
+            if (prim.contains("targets") && !prim["targets"].empty()) refuse(path, "mesh '" + name + "' has morph targets");
+            const json& attrs = prim.at("attributes");
+            if (!attrs.contains("POSITION") || !attrs.contains("JOINTS_0") || !attrs.contains("WEIGHTS_0"))
+                refuse(path, "mesh '" + name + "' has no skin weights");
+            const int material = prim.contains("material") ? prim["material"].get<int>() : plain;
+            if (material < 0 || material >= static_cast<int>(m.materials.size()))
+                refuse(path, "mesh '" + name + "' names a material that does not exist");
+            const Accessor pos = readAccessor(glb, attrs["POSITION"].get<int>(), path);
+            const Accessor jnt = readAccessor(glb, attrs["JOINTS_0"].get<int>(), path);
+            const Accessor wgt = readAccessor(glb, attrs["WEIGHTS_0"].get<int>(), path);
+            const int n = pos.count;
+            if (pos.width != 3 || jnt.width != 4 || wgt.width != 4 || jnt.count != n || wgt.count != n)
+                refuse(path, "mesh '" + name + "' has mismatched vertex data");
+            std::optional<Accessor> nrm, tex;
+            if (attrs.contains("NORMAL")) nrm = readAccessor(glb, attrs["NORMAL"].get<int>(), path);
+            const std::string uvName = "TEXCOORD_" + std::to_string(m.materials[static_cast<std::size_t>(material)].texCoord);
+            if (attrs.contains(uvName)) tex = readAccessor(glb, attrs[uvName].get<int>(), path);
+            if ((nrm && (nrm->count != n || nrm->width != 3)) || (tex && (tex->count != n || tex->width != 2)))
+                refuse(path, "mesh '" + name + "' has mismatched vertex data");
+            std::vector<std::uint32_t> index;
+            if (prim.contains("indices")) {
+                const Accessor idx = readAccessor(glb, prim["indices"].get<int>(), path);
+                for (double v : idx.values) {
+                    if (v < 0 || v >= n) refuse(path, "mesh '" + name + "' points at a vertex that does not exist");
+                    index.push_back(static_cast<std::uint32_t>(v));
+                }
+            } else {
+                for (int v = 0; v < n; ++v) index.push_back(static_cast<std::uint32_t>(v));
+            }
+            if (index.size() % 3) refuse(path, "mesh '" + name + "' has a broken triangle list");
+
+            const auto base = static_cast<std::uint32_t>(m.rest.size());
+            for (int v = 0; v < n; ++v) {
+                const V p = transformPoint(bind, V(pos.at(v, 0), pos.at(v, 1), pos.at(v, 2)));
+                m.rest.emplace_back(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
+                V nv(0, 0, 0);
+                if (nrm) nv = unitOf(bindNormals * V(nrm->at(v, 0), nrm->at(v, 1), nrm->at(v, 2))).value_or(V(0, 0, 0));
+                m.restNormals.emplace_back(static_cast<float>(nv[0]), static_cast<float>(nv[1]), static_cast<float>(nv[2]));
+                m.uv.emplace_back(tex ? static_cast<float>(tex->at(v, 0)) : 0.f, tex ? static_cast<float>(tex->at(v, 1)) : 0.f);
+                std::array<std::uint8_t, 4> js{};
+                cv::Vec4f ws;
+                float total = 0;
+                for (int k = 0; k < 4; ++k) {
+                    ws[k] = static_cast<float>(std::max(0.0, wgt.at(v, k)));
+                    const int slot = static_cast<int>(jnt.at(v, k));
+                    if (ws[k] > 0) {
+                        if (slot < 0 || slot >= static_cast<int>(toKinetica.size()) || toKinetica[static_cast<std::size_t>(slot)] < 0)
+                            refuse(path, "mesh '" + name + "' follows a bone that is not one of Kinetica's joints");
+                        js[static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(toKinetica[static_cast<std::size_t>(slot)]);
+                    }
+                    total += ws[k];
+                }
+                if (!(total > 1e-6f)) refuse(path, "mesh '" + name + "' has a vertex that follows no bone");
+                ws *= 1.0f / total;
+                m.joints.push_back(js);
+                m.weights.push_back(ws);
+            }
+            if (!nrm) {   // no normals given: work them out from the faces
+                for (std::size_t t = 0; t + 2 < index.size(); t += 3) {
+                    const auto& a = m.rest[base + index[t]];
+                    const auto& b = m.rest[base + index[t + 1]];
+                    const auto& c = m.rest[base + index[t + 2]];
+                    const cv::Vec3f face = (b - a).cross(c - a);
+                    for (int k = 0; k < 3; ++k) m.restNormals[base + index[t + static_cast<std::size_t>(k)]] += face;
+                }
+                for (std::size_t v = base; v < m.restNormals.size(); ++v) {
+                    const float l = static_cast<float>(cv::norm(m.restNormals[v]));
+                    if (l > 0) m.restNormals[v] *= 1.0f / l;
+                }
+            }
+            for (std::size_t t = 0; t + 2 < index.size(); t += 3) {
+                Triangle tri{{base + index[t], base + index[t + 1], base + index[t + 2]}, material, 0.f};
+                const Material& mat = m.materials[static_cast<std::size_t>(material)];
+                if (mat.texture >= 0) {
+                    const cv::Mat& image = m.textures[static_cast<std::size_t>(mat.texture)].levels[0];
+                    const cv::Vec2f e1 = m.uv[tri.v[1]] - m.uv[tri.v[0]], e2 = m.uv[tri.v[2]] - m.uv[tri.v[0]];
+                    tri.texels = 0.5f * std::abs(e1[0] * e2[1] - e1[1] * e2[0]) * static_cast<float>(image.cols) *
+                                 static_cast<float>(image.rows);
+                }
+                m.triangles.push_back(tri);
+            }
+        }
+    }
+    if (m.triangles.empty()) refuse(path, "it has no mesh");
+
+    m.dominant.resize(m.rest.size());
+    for (std::size_t v = 0; v < m.rest.size(); ++v) {
+        int best = 0;
+        for (int k = 1; k < 4; ++k)
+            if (m.weights[v][k] > m.weights[v][best]) best = k;
+        m.dominant[v] = m.joints[v][static_cast<std::size_t>(best)];
+    }
+
+    // A person, in metres, standing up in glTF's axes.
+    float low = std::numeric_limits<float>::max(), high = std::numeric_limits<float>::lowest();
+    for (const auto& p : m.rest) low = std::min(low, p[1]), high = std::max(high, p[1]);
+    m.height = high - low;
+    if (!(m.height > 1.0 && m.height < 2.6))
+        refuse(path, "it is " + std::to_string(m.height) + " units tall; it must be a person in metres with Y up");
+    const auto& J = m.restJoints;
+    if (!(J[Head][1] > J[Hips][1] && J[Hips][1] > J[LFoot][1]) || !(J[LUpLeg][0] > J[RUpLeg][0]) ||
+        !(J[LToe][2] > J[LFoot][2]))
+        refuse(path, "it must stand upright with Y up, facing +Z with its left side on +X, as glTF expects");
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// The model
+// ---------------------------------------------------------------------------
+
+struct PlayerModel::Impl : ModelData {};
+
+PlayerModel::PlayerModel(const std::string& path) : impl_(std::make_unique<Impl>()) {
+    try {
+        load(*impl_, path);
+    } catch (const json::exception& e) {
+        refuse(path, std::string("its glTF description is not valid (") + e.what() + ")");
+    }
+}
+
+PlayerModel::~PlayerModel() = default;
+
+const std::array<cv::Vec3d, hm::JOINT_COUNT>& PlayerModel::restJoints() const { return impl_->restJoints; }
+const std::vector<cv::Vec3f>& PlayerModel::restPositions() const { return impl_->rest; }
+double PlayerModel::height() const { return impl_->height; }
+std::size_t PlayerModel::triangleCount() const { return impl_->triangles.size(); }
+
+// ---------------------------------------------------------------------------
+// Posing
+// ---------------------------------------------------------------------------
+
+PoseTargets poseTargets(const SkeletonBody& body) {
+    PoseTargets t;
+    auto vec = [](const hm::Vec3& v) { return cv::Vec3d(v.x, v.y, v.z); };
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) t.joints[static_cast<std::size_t>(j)] = vec(body.joints[static_cast<std::size_t>(j)]);
+    if (body.headTop) t.headTop = vec(*body.headTop);
+    if (body.leftToeEnd) t.leftToeEnd = vec(*body.leftToeEnd);
+    if (body.rightToeEnd) t.rightToeEnd = vec(*body.rightToeEnd);
+    t.shown.fill(true);
+    return t;
+}
+
+std::optional<PoseTargets> poseTargets(const hm::pitch::GroundedPose& body) {
+    const auto& J = body.joints;
+    auto good = [&](int i) { return J[static_cast<std::size_t>(i)].confidence >= kConfident; };
+    auto at = [&](int i) {
+        const auto& v = J[static_cast<std::size_t>(i)].position;
+        return cv::Vec3d(v.x - body.groundMetres.x, v.y - body.groundMetres.y, v.z);
+    };
+    if (!(good(kLShoulder) && good(kRShoulder) && good(kLHip) && good(kRHip))) return std::nullopt;
+    PoseTargets t;
+    t.joints[LUpLeg] = at(kLHip);
+    t.joints[RUpLeg] = at(kRHip);
+    t.joints[LArm] = at(kLShoulder);
+    t.joints[RArm] = at(kRShoulder);
+    for (int j : {Hips, Spine, Spine1, Spine2, LShoulder, RShoulder}) t.shown[static_cast<std::size_t>(j)] = true;
+    const bool head = good(kNose) || (good(kLEar) && good(kREar)) || (good(kLEye) && good(kREye));
+    t.shown[Neck] = t.shown[Head] = head;
+    struct Limb { int upper, lower, end; int k1, k2; };
+    for (const Limb& limb : {Limb{LArm, LForeArm, LHand, kLElbow, kLWrist}, Limb{RArm, RForeArm, RHand, kRElbow, kRWrist},
+                             Limb{LUpLeg, LLeg, LFoot, kLKnee, kLAnkle}, Limb{RUpLeg, RLeg, RFoot, kRKnee, kRAnkle}}) {
+        if (!good(limb.k1)) continue;
+        t.joints[static_cast<std::size_t>(limb.lower)] = at(limb.k1);
+        t.shown[static_cast<std::size_t>(limb.upper)] = true;
+        if (!good(limb.k2)) continue;
+        t.joints[static_cast<std::size_t>(limb.end)] = at(limb.k2);
+        t.shown[static_cast<std::size_t>(limb.lower)] = true;
+        // The hand or foot below: drawn, at its rest angle to the forearm or shin.
+        t.shown[static_cast<std::size_t>(limb.end)] = true;
+        if (limb.end == LFoot) t.shown[LToe] = true;
+        if (limb.end == RFoot) t.shown[RToe] = true;
+    }
+    return t;
+}
+
+PosedModel PlayerModel::pose(const PoseTargets& targets) const {
+    const Impl& m = *impl_;
+    const auto& R = m.points;
+    std::array<std::optional<V>, PointCount> T{};
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) T[static_cast<std::size_t>(j)] = targets.joints[static_cast<std::size_t>(j)];
+    T[HeadTop] = targets.headTop;
+    T[LeftToeEnd] = targets.leftToeEnd;
+    T[RightToeEnd] = targets.rightToeEnd;
+    if (!T[LUpLeg] || !T[RUpLeg] || !T[LArm] || !T[RArm])
+        throw std::invalid_argument("Posing a player model needs both hips and both shoulders");
+
+    auto mid = [](const V& a, const V& b) { return (a + b) * 0.5; };
+    // Overall size: the middle of the measured-to-rest length ratios of the
+    // long bones. Bones with no measured length use it.
+    std::vector<double> ratios;
+    for (int j : {LArm, LForeArm, RArm, RForeArm, LUpLeg, LLeg, RUpLeg, RLeg}) {
+        const int aim = kAim[j];
+        if (T[static_cast<std::size_t>(j)] && T[static_cast<std::size_t>(aim)])
+            ratios.push_back(length(*T[static_cast<std::size_t>(aim)] - *T[static_cast<std::size_t>(j)]) /
+                             length(R[static_cast<std::size_t>(aim)] - R[static_cast<std::size_t>(j)]));
+    }
+    const V hipMidT = mid(*T[LUpLeg], *T[RUpLeg]), hipMidR = mid(R[LUpLeg], R[RUpLeg]);
+    const V upT = mid(*T[LArm], *T[RArm]) - hipMidT;
+    ratios.push_back(length(upT) / length(mid(R[LArm], R[RArm]) - hipMidR));
+    std::nth_element(ratios.begin(), ratios.begin() + static_cast<std::ptrdiff_t>(ratios.size() / 2), ratios.end());
+    const double overall = std::clamp(ratios[ratios.size() / 2], 0.7, 1.4);
+
+    // Side-to-side directions of the hips and the shoulders, measured and at
+    // rest; the spine turns gradually from one to the other.
+    const V hipLeftT = *T[LUpLeg] - *T[RUpLeg], hipLeftR = R[LUpLeg] - R[RUpLeg];
+    const V shoulderLeftT = *T[LArm] - *T[RArm], shoulderLeftR = R[LArm] - R[RArm];
+    auto blend = [](const V& a, const V& b, double f) {
+        return unitOf(unit(a) * (1 - f) + unit(b) * f).value_or(unit(b));
+    };
+
+    std::array<M3, hm::JOINT_COUNT> G;   // turn of each bone, model axes to pitch axes
+    std::array<M3, hm::JOINT_COUNT> A;   // the turn with the bone's stretch
+    std::array<V, hm::JOINT_COUNT> P;    // where each joint goes
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) {
+        const auto js = static_cast<std::size_t>(j);
+        const int parent = hm::JOINT_PARENT[j];
+        const auto ps = static_cast<std::size_t>(std::max(parent, 0));
+        const int aim = kAim[j];
+        const auto as = static_cast<std::size_t>(aim);
+        if (T[js]) P[js] = *T[js];
+        else if (parent >= 0) P[js] = P[ps] + A[ps] * (R[js] - R[ps]);
+        const bool aimed = T[as].has_value() && m.hasPoint[as];
+
+        if (j <= Spine2) {
+            // Spine: up the measured spine when there is one, otherwise along
+            // the line from the hips to the shoulders (the model's own torso
+            // stays upright to it, since that line's depth is not measured).
+            const double f = j / 3.0;
+            V primaryT = upT, primaryR(0, 1, 0);
+            if (T[js] && T[as]) primaryT = *T[as] - *T[js], primaryR = R[as] - R[js];
+            const auto ft = frame(primaryT, blend(hipLeftT, shoulderLeftT, f));
+            const auto fr = frame(primaryR, blend(hipLeftR, shoulderLeftR, f));
+            // Without a usable frame, face along +x, as a stand-in.
+            G[js] = ft && fr ? *ft * fr->t() : parent >= 0 ? G[ps] : M3(0, 0, 1, 1, 0, 0, 0, 1, 0);
+        } else if (j == LArm || j == RArm || j == LUpLeg || j == RUpLeg) {
+            // Upper arm or thigh: the smallest turn from the parent, then
+            // twisted so the elbow or knee bends about its natural hinge.
+            G[js] = G[ps];
+            const auto dT = aimed ? unitOf(*T[as] - P[js]) : std::nullopt;
+            const auto dR = unitOf(R[as] - R[js]);
+            if (dT && dR) {
+                const M3 least = swing(G[ps] * *dR, *dT) * G[ps];
+                G[js] = least;
+                const auto end = static_cast<std::size_t>(kAim[aim]);
+                const auto eT = T[end] ? unitOf(*T[end] - *T[as]) : std::nullopt;
+                if (eT) {
+                    const bool arm = j == LArm || j == RArm;
+                    // Rest hinge: an elbow bends the forearm forward, a knee
+                    // the shin backward, both about the side-to-side axis.
+                    const V h0 = arm ? V(-1, 0, 0) : V(1, 0, 0);
+                    const auto hR = unitOf(h0 - *dR * h0.dot(*dR));
+                    const auto hT = unitOf(dT->cross(*eT));
+                    const double bend = std::acos(std::clamp(dT->dot(*eT), -1.0, 1.0));
+                    const double weight = smoothstep(12.0 * CV_PI / 180, 35.0 * CV_PI / 180, bend);
+                    if (hR && hT && weight > 0) {
+                        const V hP = least * *hR;
+                        const double limit = (arm ? 150.0 : 70.0) * CV_PI / 180;
+                        const double twist = std::clamp(std::atan2(hP.cross(*hT).dot(*dT), hP.dot(*hT)), -limit, limit);
+                        G[js] = axisAngle(*dT, weight * twist) * least;
+                    }
+                }
+            }
+        } else {
+            // Every other bone: the smallest turn from its parent's. A bone
+            // with nothing to aim at (hands; COCO-17 feet) keeps its rest angle.
+            G[js] = G[ps];
+            const auto dT = aimed ? unitOf(*T[as] - P[js]) : std::nullopt;
+            const auto dR = unitOf(R[as] - R[js]);
+            if (dT && dR) G[js] = swing(G[ps] * *dR, *dT) * G[ps];
+        }
+
+        // Stretch along the bone to its measured length; across, the overall size.
+        double along = overall;
+        const bool oneChild = j != Hips && j != Spine2;
+        if (aimed && oneChild) {
+            const double rest = length(R[as] - R[js]);
+            if (rest > 1e-6) along = std::clamp(length(*T[as] - P[js]) / rest, 0.5, 1.6);
+        }
+        const auto axis = unitOf(R[as] - R[js]);
+        const M3 stretch = M3::eye() * overall + (axis ? outer(*axis, *axis) * (along - overall) : M3::zeros());
+        A[js] = G[js] * stretch;
+        if (j == Hips && !T[js]) P[js] = hipMidT + A[js] * (R[js] - hipMidR);
+    }
+
+    PosedModel out;
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) out.joints[static_cast<std::size_t>(j)] = P[static_cast<std::size_t>(j)];
+    for (int e = 0; e < PointCount - hm::JOINT_COUNT; ++e) {
+        const auto es = static_cast<std::size_t>(hm::JOINT_COUNT + e);
+        const auto owner = static_cast<std::size_t>(std::find(std::begin(kAim), std::end(kAim), hm::JOINT_COUNT + e) - std::begin(kAim));
+        out.ends[static_cast<std::size_t>(e)] = P[owner] + A[owner] * (R[es] - R[owner]);
+    }
+    out.shown = targets.shown;
+
+    std::array<cv::Matx34d, hm::JOINT_COUNT> skinning;
+    for (std::size_t j = 0; j < static_cast<std::size_t>(hm::JOINT_COUNT); ++j) {
+        const V t = P[j] - A[j] * R[j];
+        skinning[j] = cv::Matx34d(A[j](0, 0), A[j](0, 1), A[j](0, 2), t[0], A[j](1, 0), A[j](1, 1), A[j](1, 2), t[1],
+                                  A[j](2, 0), A[j](2, 1), A[j](2, 2), t[2]);
+    }
+    const std::size_t n = m.rest.size();
+    out.positions.resize(n);
+    out.normals.resize(n);
+    for (std::size_t v = 0; v < n; ++v) {
+        const cv::Vec4d x(m.rest[v][0], m.rest[v][1], m.rest[v][2], 1.0);
+        const V nr(m.restNormals[v][0], m.restNormals[v][1], m.restNormals[v][2]);
+        V p(0, 0, 0), nv(0, 0, 0);
+        for (int k = 0; k < 4; ++k) {
+            const float w = m.weights[v][k];
+            if (w <= 0) continue;
+            const std::size_t j = m.joints[v][static_cast<std::size_t>(k)];
+            p += (skinning[j] * x) * static_cast<double>(w);
+            nv += (G[j] * nr) * static_cast<double>(w);
+        }
+        out.positions[v] = cv::Vec3f(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
+        const V nu = unitOf(nv).value_or(V(0, 0, 1));
+        out.normals[v] = cv::Vec3f(static_cast<float>(nu[0]), static_cast<float>(nu[1]), static_cast<float>(nu[2]));
+    }
+    out.drawn.resize(m.triangles.size());
+    for (std::size_t t = 0; t < m.triangles.size(); ++t) {
+        const auto& tri = m.triangles[t].v;
+        out.drawn[t] = targets.shown[m.dominant[tri[0]]] && targets.shown[m.dominant[tri[1]]] &&
+                       targets.shown[m.dominant[tri[2]]];
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Triangles on a pixel grid, nearest one wins. Rows are split into bands that
+/// are filled at the same time; each pixel belongs to one band, so the result
+/// is the same as drawing them in turn.
+struct Raster {
+    int width = 0, height = 0;
+    std::vector<float> depth;
+    std::vector<int> id;            ///< triangle, or -1
+    std::vector<cv::Vec2f> bary;    ///< weights of the triangle's second and third corners
+};
+
+struct Corner {
+    float x, y, z;
+};
+
+void rasterize(Raster& r, const std::vector<Corner>& corners, const ModelData& m,
+               const std::vector<std::uint8_t>& drawn, const std::vector<float>& lod, bool keepIds) {
+    const int bands = std::max(1, std::min(r.height, cv::getNumThreads() * 4));
+    cv::parallel_for_(cv::Range(0, bands), [&](const cv::Range& range) {
+        for (int band = range.start; band < range.end; ++band) {
+            const int y0 = r.height * band / bands, y1 = r.height * (band + 1) / bands;
+            for (std::size_t t = 0; t < m.triangles.size(); ++t) {
+                if (!drawn[t]) continue;
+                const auto& tri = m.triangles[t];
+                const Corner &a = corners[tri.v[0]], &b = corners[tri.v[1]], &c = corners[tri.v[2]];
+                const float minY = std::min({a.y, b.y, c.y}), maxY = std::max({a.y, b.y, c.y});
+                if (maxY < static_cast<float>(y0) || minY > static_cast<float>(y1)) continue;
+                const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                if (std::abs(area) < 1e-8f) continue;
+                const float inv = 1.0f / area;
+                const int xs = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+                const int xe = std::min(r.width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+                const int ys = std::max(y0, static_cast<int>(std::floor(minY)));
+                const int ye = std::min(y1 - 1, static_cast<int>(std::ceil(maxY)));
+                const Material& mat = m.materials[static_cast<std::size_t>(tri.material)];
+                const Texture* alpha = mat.masked && mat.texture >= 0 ? &m.textures[static_cast<std::size_t>(mat.texture)] : nullptr;
+                for (int y = ys; y <= ye; ++y)
+                    for (int x = xs; x <= xe; ++x) {
+                        const float px = x + 0.5f, py = y + 0.5f;
+                        const float w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) * inv;
+                        const float w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) * inv;
+                        const float w2 = 1.0f - w0 - w1;
+                        if (w0 < -1e-5f || w1 < -1e-5f || w2 < -1e-5f) continue;
+                        const float z = w0 * a.z + w1 * b.z + w2 * c.z;
+                        const std::size_t at = static_cast<std::size_t>(y) * r.width + x;
+                        if (z >= r.depth[at]) continue;
+                        if (alpha) {
+                            const cv::Vec2f uv = m.uv[tri.v[0]] * w0 + m.uv[tri.v[1]] * w1 + m.uv[tri.v[2]] * w2;
+                            if (sample(*alpha, uv[0], uv[1], lod[t])[3] * mat.factor[3] < mat.cutoff) continue;
+                        }
+                        r.depth[at] = z;
+                        if (keepIds) {
+                            r.id[at] = static_cast<int>(t);
+                            r.bary[at] = cv::Vec2f(w1, w2);
+                        }
+                    }
+            }
+        }
+    });
+}
+
+double segmentDistance(const V& p, const V& a, const V& b) {
+    const V ab = b - a;
+    const double len2 = ab.dot(ab);
+    const double h = len2 > 1e-12 ? std::clamp((p - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
+    return length(p - (a + ab * h));
+}
+
+} // namespace
+
+void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& view) const {
+    const Impl& m = *impl_;
+    CV_Assert(panel.type() == CV_8UC3);
+    constexpr int ss = 2;   // 2x2 samples per pixel
+    const int W = panel.cols * ss, H = panel.rows * ss;
+
+    // The capsule body's view and light, so the two can be compared.
+    const V R = unit(view.right), U = unit(view.up);
+    const V into = unit(U.cross(R));
+    const V light = unit(U * 0.75 - R * 0.45 - into * 0.55);
+    const V half = unit(light - into);
+    const double s = view.pixelsPerMetre * ss;
+
+    const cv::Vec3b bg = panel.empty() ? cv::Vec3b(23, 31, 40) : panel.at<cv::Vec3b>(0, 0);
+    const V ground = V(bg[0], bg[1], bg[2]) / 255.0;
+    const V floor = ground * 1.18 + V(0.015, 0.012, 0.01);
+    const V gridMinor = V(41, 55, 72) / 255.0, gridMajor = V(66, 88, 108) / 255.0;
+
+    const bool posedOk = posed.positions.size() == m.rest.size() && posed.drawn.size() == m.triangles.size();
+    const std::size_t n = posedOk ? m.rest.size() : 0;
+
+    // Corners on screen; depth grows away from the viewer.
+    std::vector<Corner> screen(n);
+    for (std::size_t v = 0; v < n; ++v) {
+        const V p(posed.positions[v][0], posed.positions[v][1], posed.positions[v][2]);
+        screen[v] = {static_cast<float>(view.origin.x * ss + s * p.dot(R)),
+                     static_cast<float>(view.origin.y * ss - s * p.dot(U)), static_cast<float>(p.dot(into))};
+    }
+    std::vector<std::uint8_t> drawn = posedOk ? posed.drawn : std::vector<std::uint8_t>(m.triangles.size(), 0);
+    // Texture detail level per triangle: how many texels land on each sample.
+    std::vector<float> lod(m.triangles.size(), 0.f);
+    for (std::size_t t = 0; t < m.triangles.size() && n; ++t) {
+        const auto& tri = m.triangles[t];
+        const Corner &a = screen[tri.v[0]], &b = screen[tri.v[1]], &c = screen[tri.v[2]];
+        const float area = 0.5f * std::abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+        if (tri.texels > 0) lod[t] = 0.5f * std::log2(std::max(tri.texels, 1e-6f) / std::max(area, 1e-3f)) - 0.25f;
+    }
+
+    // The grass at each sample, and how far away it is: the body is drawn
+    // only above it.
+    Raster body;
+    body.width = W, body.height = H;
+    body.depth.assign(static_cast<std::size_t>(W) * H, std::numeric_limits<float>::max());
+    body.id.assign(body.depth.size(), -1);
+    body.bary.assign(body.depth.size(), cv::Vec2f(0, 0));
+    std::vector<cv::Vec3d> grass(body.depth.size());
+    std::vector<std::uint8_t> onGrass(body.depth.size(), 0);
+    cv::parallel_for_(cv::Range(0, H), [&](const cv::Range& rows) {
+    for (int y = rows.start; y < rows.end; ++y)
+        for (int x = 0; x < W; ++x) {
+            const double X = ((x + 0.5) / ss - view.origin.x) / view.pixelsPerMetre;
+            const double Y = (view.origin.y - (y + 0.5) / ss) / view.pixelsPerMetre;
+            const V ro = R * X + U * Y - into * 20.0;
+            if (into[2] < -1e-6) {
+                const double t = -ro[2] / into[2];
+                const V g = ro + into * t;
+                const std::size_t at = static_cast<std::size_t>(y) * W + x;
+                grass[at] = g;
+                onGrass[at] = 1;
+                body.depth[at] = static_cast<float>(g.dot(into));
+            }
+        }
+    });
+    if (n) rasterize(body, screen, m, drawn, lod, true);
+
+    // Shadows: depth of the body as seen from the light.
+    const V lw = -light;
+    const V la = unitOf(lw.cross(V(0, 0, 1))).value_or(V(1, 0, 0));
+    const V lb = lw.cross(la);
+    double aMin = 1e30, aMax = -1e30, bMin = 1e30, bMax = -1e30;
+    for (std::size_t t = 0; t < m.triangles.size() && n; ++t) {
+        if (!drawn[t]) continue;
+        for (std::uint32_t v : m.triangles[t].v) {
+            const V p(posed.positions[v][0], posed.positions[v][1], posed.positions[v][2]);
+            aMin = std::min(aMin, p.dot(la)), aMax = std::max(aMax, p.dot(la));
+            bMin = std::min(bMin, p.dot(lb)), bMax = std::max(bMax, p.dot(lb));
+        }
+    }
+    Raster shadow;
+    double texel = 0.004;
+    if (aMax > aMin) {
+        aMin -= 0.05, aMax += 0.05, bMin -= 0.05, bMax += 0.05;
+        texel = std::max(texel, std::max(aMax - aMin, bMax - bMin) / 1024.0);
+        shadow.width = static_cast<int>(std::ceil((aMax - aMin) / texel));
+        shadow.height = static_cast<int>(std::ceil((bMax - bMin) / texel));
+        shadow.depth.assign(static_cast<std::size_t>(shadow.width) * shadow.height, std::numeric_limits<float>::max());
+        std::vector<Corner> fromLight(n);
+        for (std::size_t v = 0; v < n; ++v) {
+            const V p(posed.positions[v][0], posed.positions[v][1], posed.positions[v][2]);
+            fromLight[v] = {static_cast<float>((p.dot(la) - aMin) / texel), static_cast<float>((p.dot(lb) - bMin) / texel),
+                            static_cast<float>(p.dot(lw))};
+        }
+        rasterize(shadow, fromLight, m, drawn, std::vector<float>(m.triangles.size(), 2.f), false);
+    }
+    auto inShadow = [&](const V& p, const V& normal) {   // 0 lit .. 1 in shadow
+        if (shadow.width == 0) return 0.0;
+        const V q = p + normal * 0.012;
+        const int u = static_cast<int>(std::floor((q.dot(la) - aMin) / texel));
+        const int v = static_cast<int>(std::floor((q.dot(lb) - bMin) / texel));
+        const float d = static_cast<float>(q.dot(lw) - 0.015);
+        int hits = 0;
+        for (int dv = -1; dv <= 1; ++dv)
+            for (int du = -1; du <= 1; ++du) {
+                const int x = u + du, y = v + dv;
+                if (x < 0 || y < 0 || x >= shadow.width || y >= shadow.height) continue;
+                hits += shadow.depth[static_cast<std::size_t>(y) * shadow.width + x] < d;
+            }
+        return hits / 9.0;
+    };
+
+    // Where the legs come close to the grass, it darkens (as with the capsules).
+    struct Segment { V a, b; double r; };
+    std::vector<Segment> legs;
+    if (n) {
+        const auto& P = posed.joints;
+        for (auto [up, knee, ankle, toe, end] : {std::array<int, 5>{LUpLeg, LLeg, LFoot, LToe, 3},
+                                                std::array<int, 5>{RUpLeg, RLeg, RFoot, RToe, 4}}) {
+            if (posed.shown[static_cast<std::size_t>(up)]) legs.push_back({P[static_cast<std::size_t>(up)], P[static_cast<std::size_t>(knee)], 0.07});
+            if (posed.shown[static_cast<std::size_t>(knee)]) legs.push_back({P[static_cast<std::size_t>(knee)], P[static_cast<std::size_t>(ankle)], 0.05});
+            if (posed.shown[static_cast<std::size_t>(ankle)]) {
+                legs.push_back({P[static_cast<std::size_t>(ankle)], P[static_cast<std::size_t>(toe)], 0.045});
+                if (m.hasPoint[static_cast<std::size_t>(hm::JOINT_COUNT + end)])
+                    legs.push_back({P[static_cast<std::size_t>(toe)], posed.ends[static_cast<std::size_t>(end)], 0.035});
+            }
+        }
+    }
+
+    cv::Mat big(H, W, CV_8UC3);
+    cv::parallel_for_(cv::Range(0, H), [&](const cv::Range& rows) {
+        for (int y = rows.start; y < rows.end; ++y) {
+            auto* row = big.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < W; ++x) {
+                const std::size_t at = static_cast<std::size_t>(y) * W + x;
+                V colour;
+                if (body.id[at] >= 0) {
+                    const auto& tri = m.triangles[static_cast<std::size_t>(body.id[at])];
+                    const float w1 = body.bary[at][0], w2 = body.bary[at][1], w0 = 1.0f - w1 - w2;
+                    auto mix = [&](const std::vector<cv::Vec3f>& data) {
+                        const cv::Vec3f v = data[tri.v[0]] * w0 + data[tri.v[1]] * w1 + data[tri.v[2]] * w2;
+                        return V(v[0], v[1], v[2]);
+                    };
+                    const V p = mix(posed.positions);
+                    V normal = unitOf(mix(posed.normals)).value_or(-into);
+                    if (normal.dot(into) > 0) normal = -normal;   // the inside of a surface
+                    const Material& mat = m.materials[static_cast<std::size_t>(tri.material)];
+                    cv::Vec4f albedo = mat.factor;
+                    if (mat.texture >= 0) {
+                        const cv::Vec2f uv = m.uv[tri.v[0]] * w0 + m.uv[tri.v[1]] * w1 + m.uv[tri.v[2]] * w2;
+                        const cv::Vec4f c = sample(m.textures[static_cast<std::size_t>(mat.texture)], uv[0], uv[1],
+                                                   lod[static_cast<std::size_t>(body.id[at])]);
+                        albedo = cv::Vec4f(c[0] * albedo[0], c[1] * albedo[1], c[2] * albedo[2], c[3] * albedo[3]);
+                    }
+                    const double diffuse = std::max(0.0, normal.dot(light));
+                    const double rim = std::pow(1.0 - std::max(0.0, -normal.dot(into)), 3.0);
+                    const double spec = std::pow(std::max(0.0, normal.dot(half)), 40.0);
+                    const double key = diffuse * (1.0 - 0.75 * inShadow(p, normal));
+                    colour = V(albedo[0], albedo[1], albedo[2]) * (0.34 + 0.74 * key) + V(1, 1, 1) * (0.06 * spec + 0.08 * rim);
+                } else if (onGrass[at]) {
+                    const V& g = grass[at];
+                    const bool onFloor = std::abs(g[0]) <= 2.5 && std::abs(g[1]) <= 2.5;
+                    colour = onFloor ? floor : ground;
+                    if (onFloor) {
+                        const double px = 0.6 / view.pixelsPerMetre;
+                        auto line = [&](double v) { return std::abs(v * 2.0 - std::round(v * 2.0)) / 2.0 < px; };
+                        if (std::abs(g[0]) < px || std::abs(g[1]) < px) colour = gridMajor;
+                        else if (line(g[0]) || line(g[1])) colour = gridMinor;
+                    }
+                    double contact = 1.0;
+                    for (const auto& seg : legs)
+                        contact = std::min(contact, 0.45 + 0.55 * std::min(1.0, std::max(0.0, segmentDistance(g, seg.a, seg.b) - seg.r) / 0.12));
+                    colour = colour * ((1.0 - 0.45 * inShadow(g, V(0, 0, 1))) * contact);
+                } else {
+                    colour = ground;
+                }
+                row[x] = cv::Vec3b(cv::saturate_cast<uchar>(255 * colour[0]), cv::saturate_cast<uchar>(255 * colour[1]),
+                                   cv::saturate_cast<uchar>(255 * colour[2]));
+            }
+        }
+    });
+    cv::resize(big, panel, panel.size(), 0, 0, cv::INTER_AREA);
+}
+
+} // namespace preview

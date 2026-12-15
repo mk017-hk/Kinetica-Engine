@@ -1,8 +1,15 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Stage B authorised.** Codex tested camera stabilisation against Stage A at `3500571`. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Stage C1 authorised.** Codex tested camera stabilisation against Stage A at `3500571`. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
-## Resume here
+## Live handoff to Claude Code
+
+- Codex owns the C1 player and preview files on `codex/m4-fixed-rig` from Stage B `6491a53`. The owner requested continuous handoffs. Fetch this branch for updates. No agent is running automatically.
+- Integrated the rig tool, loader and preview changes from Claude's `45eaaad`, `84f3b66` and `ee323cf`. Kept Stage B camera, log reuse, workers and video flags. Use the owner's test GLB from `c69835b` privately. It cannot ship. No assets were copied into this branch.
+- Linux build passed. Four loader and five Python rig tests passed. Replayed all 107 saved poses at historical scale 1.06587 on the 1.853 m rig. Across the 21 joint links the old median absolute length mismatch against rest is 5.76%, worst 23.49% on Hips to Spine. Maximum change within the clip is only 3.31 mm. Look for mesh distortion as well.
+- Next Codex task is fixed-length rotation transfer, then compare the same clip with the ball. Claude can review the baseline and test criteria independently. Leave foot locks and ball inference untouched.
+
+## Prior Stage B checkpoint
 
 - Use `codex/m4-shot-camera` from `codex/m4-motion-audit` and the pushed `codex/m4-coordination` at `0cb3847`. The pre-upgrade baseline is `55469e8` on `codex/m4-red-rig`. Record the full current commit with `git rev-parse HEAD`. The dated branch notes in earlier handoffs describe earlier snapshots.
 - At handoff, GitHub main and `claude/start-claude-md-i15Nu` pointed to `7b093b7`. That history diverges at `69e3979`. The bundle preserves it as `reference/main-7b093b7`. Check `git log --left-right --cherry-mark --oneline 7b093b7...HEAD` before any future integration. Two changes have equivalents on both sides. Compare the other preview, camera, speed and GEM-X changes independently. Keep both histories intact.

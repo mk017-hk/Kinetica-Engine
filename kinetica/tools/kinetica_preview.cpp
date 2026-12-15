@@ -18,6 +18,7 @@
 #include <future>
 #include <thread>
 #include <chrono>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -26,7 +27,7 @@ using namespace hm::pitch;
 using json = nlohmann::json;
 
 struct Args {
-    std::filesystem::path input, output, models = "models", motion, reuse;
+    std::filesystem::path input, output, models = "models", motion, reuse, playerModel;
     int start = 0, count = 0, focus = -1;
     int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
     bool render = true, requireCuda = false, useGrass = true;
@@ -53,6 +54,8 @@ Args parse(int argc, char** argv) {
             args.reuse = value;
         else if (flag == "--motion")
             args.motion = value;
+        else if (flag == "--player-model")
+            args.playerModel = value;
         else {
             size_t n;
             int number = std::stoi(value, &n);
@@ -295,6 +298,13 @@ int run(const Args& args) {
 #endif
     const auto started = std::chrono::steady_clock::now();
     cv::setNumThreads(args.workers);
+    // Load the player model first, so a bad file stops the run before any work.
+    std::unique_ptr<preview::PlayerModel> playerModel;
+    if (!args.playerModel.empty()) {
+        playerModel = std::make_unique<preview::PlayerModel>(args.playerModel.string());
+        std::cout << "Player model: " << args.playerModel.string() << ", " << playerModel->triangleCount()
+                  << " triangles, " << playerModel->height() << " m tall at rest\n";
+    }
     pose::PlayerDetectorConfig dc;
     if (args.reuse.empty()) dc.modelPath = modelFile(args, "yolox_s_coco.onnx");
     dc.format = pose::DetectorFormat::YOLOX;
@@ -600,7 +610,7 @@ int run(const Args& args) {
         }
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, camera.pitch(), players, focus,
-                                    hero ? &*hero : nullptr));
+                                    hero ? &*hero : nullptr, playerModel.get()));
         ++frames;
         populated += !players.empty();
         poses += static_cast<int>(players.size());
@@ -636,7 +646,7 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {

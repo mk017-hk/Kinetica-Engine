@@ -151,6 +151,65 @@ without guessing, when the camera is unknown for longer than
 frames the preview saw. The last command runs the stage's tests; they need
 only numpy. [STATUS.md](STATUS.md) has the first result and its limits.
 
+## Fast preview and RTX setup
+
+For a new build use the Release instructions above. For NVIDIA acceleration
+point `ONNXRUNTIME_ROOT` at the **GPU C++ distribution** in a fresh build
+directory. Make its provider libraries and the matching CUDA and cuDNN
+libraries visible to the executable (PATH on Windows, LD_LIBRARY_PATH on Linux).
+A CUDA compiler is optional for these sessions. Check that the runtime and
+driver support the card, including Blackwell for an RTX PRO 6000 Blackwell.
+The C++ preview logs each provider. ONNX Runtime may assign individual
+operators to the CPU even in a CUDA session.
+
+For a compatible CUDA 12.8 machine use these commands from the repo root
+with an activated, fresh Python environment and Git. Read [MODELS.md](MODELS.md)
+before fetching the registered models. Keep the source video, features and
+output private. The example assumes the original full match at 1920×1080.
+
+```sh
+python -m pip install "torch==2.10.*" --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r tools/gemx_requirements.txt
+python -c "from tools.fast_preview import check_cuda; print(check_cuda())"
+python tools/download_models.py
+python tools/download_models.py --verify
+python tools/download_models.py --profile gemx
+python tools/download_models.py --profile gemx --verify
+python tools/fast_preview.py match.mp4 out/run1 --preview build/bin/kinetica_preview --start 91513 --frames 134 --seed-px 91563:493,548 --workers 8 --feature-cache out/features
+```
+
+Use `--preview build/bin/Release/kinetica_preview.exe` for Visual Studio.
+The pixel selects the same box as P4 on the reference frame. Local IDs may
+change across builds. Verify the overlay before judging the motion.
+The launcher checks a PyTorch GPU calculation and requires the CUDA provider
+for both new ONNX sessions. The first pass only measures. GEM-X runs on the
+followed range between calibrated frames. The final pass checks the saved
+frames against the video, renders once, and checks frame counts, coverage
+and the 22 placed joints. See `out/run1/result/preview.mp4` and
+`out/run1/timing.json`. A failed run only records completed stages.
+
+- For CPU-only testing use the CPU dependencies above with `--device cpu`.
+  This selects CPU for GEM-X. The C++ engine still selects available providers.
+- With at least 64 GiB of free VRAM, the default GEM-X batch is 32 frames.
+  Otherwise it is 4. These are starting values. Compare `--batch-size 16`
+  and `--batch-size 32` on the same GPU with separate empty caches. The
+  default decoded RGB budget is 1024 MiB. Use `--frame-cache-mb 0` to stream.
+- For a shorter check add `--first 91563 --last 91578`. For a second run use
+  a fresh output path and add `--measurements out/run1/measurements/frames.jsonl`
+  for the same start and frame count. Keep the same feature cache to reuse
+  compatible neural network results. The cache key includes the RGB frames,
+  crops, model weights, device type, batch size and model configuration,
+  plus camera intrinsics for body features. Clear it after changing GEM-X code.
+- To redraw without any inference, pass `--reuse out/run1/measurements/frames.jsonl`
+  and `--motion out/run1/motion.json` to `kinetica_preview` with the same
+  source, start, frame count and a fresh output directory. The log must be
+  from a recent first pass. Frame numbers, timestamps, dimensions, frame rate
+  and thumbnail fingerprints must agree. Use `--video off` to measure only.
+- For a strict regression check on the same decoder, encoder and machine,
+  run `python tools/compare_previews.py OLD_DIR NEW_DIR`. It compares every
+  original measurement and the video file hash. See [STATUS.md](STATUS.md)
+  for the CPU results and the limits of this test.
+
 ## Architecture
 
 The diagram below describes the intended full pipeline. The working

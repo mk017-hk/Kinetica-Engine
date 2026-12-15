@@ -15,7 +15,13 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def check(directory):
+def check(directory, motion=None):
+    expected = {}
+    if motion is not None:
+        samples = json.loads(motion.read_text(encoding="utf-8"))["frames"]
+        expected = {sample["frame"]: sample["camera"]["calibrated"] for sample in samples}
+        require(expected and len(expected) == len(samples), "Empty or duplicate motion frames")
+    placed = 0
     cap = cv2.VideoCapture(str(directory / "preview.mp4"))
     fps = cap.get(cv2.CAP_PROP_FPS)
     require(cap.isOpened() and fps > 0, "Missing or undecodable preview.mp4")
@@ -38,6 +44,20 @@ def check(directory):
                 require(previous and previous["calibrated"] and row["calibrated"]
                         and not row["cut"] and previous["segment"] == row["segment"],
                         f"Invalid continuation at {frame}")
+            if motion is not None:
+                require(("motion" in row) == (frame in expected), f"Motion coverage at {frame}")
+                if frame in expected:
+                    body = row["motion"]
+                    require(body["placed"] == expected.pop(frame) == row["calibrated"],
+                            f"Incorrect body placement at {frame}")
+                    if body["placed"]:
+                        joints = body["kinetica22_xyz_m"]
+                        require(len(joints) == 22 and all(len(j) == 3 and all(
+                            math.isfinite(v) for v in j) for j in joints),
+                            f"Invalid motion joints at {frame}")
+                        placed += 1
+                    else:
+                        require("kinetica22_xyz_m" not in body, f"Uncalibrated body at {frame}")
             players = row["players"]
             if not row["calibrated"]:
                 require(not players and row.get("reason"), f"Invalid refusal at {frame}")
@@ -70,6 +90,9 @@ def check(directory):
     require(not cap.read()[0], "More decoded frames than measurements")
     cap.release()
     require(errors, "No lifted poses")
+    if motion is not None:
+        require(not expected and placed, "Missing motion frames or no placed body")
+        counts["placed_bodies"] = placed
     return dict(**counts, fps=fps, cuts=cuts, max_lower_ankle_offset_m=max(offsets),
                 median_worst_joint_error_px=statistics.median(errors),
                 worst_joint_error_px=max(errors))
@@ -78,4 +101,6 @@ def check(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    print(json.dumps(check(parser.parse_args().directory), indent=2))
+    parser.add_argument("--motion", type=Path, help="also check motion coverage and the 22 joints")
+    args = parser.parse_args()
+    print(json.dumps(check(args.directory, args.motion), indent=2))

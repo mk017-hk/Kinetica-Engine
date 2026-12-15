@@ -2,6 +2,7 @@
 
 #include "Kinetica/core/Types.h"
 
+#include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <filesystem>
 #include <optional>
@@ -39,6 +40,7 @@ std::optional<Vec2> projectThrough(const MotionCamera& camera, const std::array<
 /// One frame of one player's body, as the 3D body model saw it.
 struct BodyMotionFrame {
     int frame = 0;            ///< frame number in the source video
+    std::optional<double> ptsMs;  ///< Decoder timestamp, absent on early files
     BBox box;                 ///< the player's box, pixels
     bool boxDetected = true;  ///< false: bridged between two detections
     MotionCamera camera;
@@ -70,12 +72,15 @@ struct BodyMotion {
     std::optional<double> heightAboveSole(std::string_view joint) const;
 };
 
+/// If supplied, document receives the complete validated input for lossless
+/// export, including model fields that the pitch solver does not use.
 /// Reads a body-motion file. Returns nothing, and says why, when the file is
 /// missing, is another format, or does not hold together: joint lists of the
 /// wrong length, frames out of order, a camera that is not a rotation, or a
 /// joint behind the camera.
 std::optional<BodyMotion> loadBodyMotion(const std::filesystem::path& path,
-                                         std::string* error = nullptr);
+                                         std::string* error = nullptr,
+                                         nlohmann::json* document = nullptr);
 std::optional<BodyMotion> parseBodyMotion(const std::string& text, std::string* error = nullptr);
 
 } // namespace hm::pitch

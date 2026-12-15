@@ -425,3 +425,16 @@ TEST(BodyMotionFile, RefusesMirroredCamera) {
     EXPECT_FALSE(parseBodyMotion(file.dump(), &why));
     EXPECT_NE(why.find("mirrors"), std::string::npos) << why;
 }
+
+TEST(BodyMotionFile, KeepsDecoderTimeAndRejectsPartialTiming) {
+    auto file = validFile();
+    ASSERT_FALSE(parseBodyMotion(file.dump())->frames[0].ptsMs);
+    file["frames"][0]["pts_ms"] = 20000.0;
+    EXPECT_FALSE(parseBodyMotion(file.dump()));
+    file["frames"][1]["pts_ms"] = 20040.25;
+    auto motion = parseBodyMotion(file.dump());
+    ASSERT_TRUE(motion);
+    EXPECT_EQ(motion->frames[1].ptsMs, 20040.25);
+    file["frames"][1]["frame"] = 501.25;
+    EXPECT_FALSE(parseBodyMotion(file.dump()));
+}

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -88,12 +89,22 @@ BodyMotion read(const json& root) {
 
     const auto& frames = root.at("frames");
     if (!frames.is_array() || frames.empty()) fail("no frames");
+    const bool timed = frames.front().contains("pts_ms");
     for (const auto& f : frames) {
         BodyMotionFrame frame;
-        frame.frame = f.at("frame").get<int>();
+        const auto& id = f.at("frame");
+        if (!id.is_number_integer() || id < 0 || id > std::numeric_limits<int>::max())
+            fail("invalid source frame index");
+        frame.frame = id.get<int>();
         if (!motion.frames.empty() && frame.frame <= motion.frames.back().frame)
             fail("frames are out of order at frame " + std::to_string(frame.frame));
         const std::string where = "frame " + std::to_string(frame.frame);
+        if (timed != f.contains("pts_ms")) fail(where + " inconsistent timestamp coverage");
+        if (timed) {
+            frame.ptsMs = number(f.at("pts_ms"), "timestamp");
+            if (!motion.frames.empty() && *frame.ptsMs <= *motion.frames.back().ptsMs)
+                fail(where + " timestamp did not increase");
+        }
         const auto& box = f.at("box_px");
         if (!box.is_array() || box.size() != 4) fail(where + " box is not 4 numbers");
         const double x0 = number(box[0], "box"), y0 = number(box[1], "box");
@@ -101,7 +112,10 @@ BodyMotion read(const json& root) {
         if (x1 <= x0 || y1 <= y0) fail(where + " box is empty");
         frame.box = BBox{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0),
                          static_cast<float>(y1 - y0), 1.0f};
-        frame.boxDetected = f.at("box_source").get<std::string>() == "detected";
+        const auto& source = f.at("box_source");
+        if (source != "detected" && source != "interpolated")
+            fail(where + " has unknown box_source");
+        frame.boxDetected = source == "detected";
         frame.camera = readCamera(f.at("camera"), frame.frame);
 
         const auto& joints = f.at("joints_cam_m");
@@ -154,9 +168,12 @@ std::optional<double> BodyMotion::heightAboveSole(std::string_view joint) const 
     return std::nullopt;
 }
 
-std::optional<BodyMotion> parseBodyMotion(const std::string& text, std::string* error) {
+static std::optional<BodyMotion> decode(const std::string& text, std::string* error, json* document) {
     try {
-        return read(json::parse(text));
+        auto root = json::parse(text);
+        auto motion = read(root);
+        if (document) *document = std::move(root);
+        return motion;
     } catch (const Invalid& invalid) {
         if (error) *error = invalid.why;
     } catch (const json::exception& e) {
@@ -165,7 +182,12 @@ std::optional<BodyMotion> parseBodyMotion(const std::string& text, std::string* 
     return std::nullopt;
 }
 
-std::optional<BodyMotion> loadBodyMotion(const std::filesystem::path& path, std::string* error) {
+std::optional<BodyMotion> parseBodyMotion(const std::string& text, std::string* error) {
+    return decode(text, error, nullptr);
+}
+
+std::optional<BodyMotion> loadBodyMotion(const std::filesystem::path& path, std::string* error,
+                                         json* document) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         if (error) *error = "cannot open " + path.string();
@@ -173,7 +195,7 @@ std::optional<BodyMotion> loadBodyMotion(const std::filesystem::path& path, std:
     }
     std::ostringstream text;
     text << in.rdbuf();
-    auto motion = parseBodyMotion(text.str(), error);
+    auto motion = decode(text.str(), error, document);
     if (!motion && error) *error = path.string() + ": " + *error;
     return motion;
 }

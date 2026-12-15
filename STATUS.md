@@ -101,11 +101,21 @@ byte-identical to the code before the speed-up.
 
 - Linux x86-64 CPU, GCC 14.2, OpenCV 4.10 and ONNX Runtime 1.20.1. The
   Release suite passed 377 tests with both registered weights present.
-  With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 395,
-  including 15 for reading and placing GEM-X's body and 4 for refusing bad
+  With the GEM-X work (GCC 13.3, OpenCV 4.6, Release) it passes 399,
+  including 19 for reading and placing GEM-X's body and 4 for refusing bad
   player-model files; the GEM-X stage passes its 12 Python tests
   (`python3 -m unittest tools/test_kinetica_gemx.py`) and the rigging tool
   its 5 (`tools/test_rig_player_model.py`).
+- Body-only mode (`kinetica_gemx.py --body-only`): for shots where no pitch
+  camera can be worked out. First real run: a private licensed close-up
+  (97 frames, 1080p, a midfielder receiving, turning and passing) where the
+  normal path refused 96 of 97 frames for too few pitch lines. Body-only
+  ran in 11 min 04 s on 4 CPU cores; 2D fit median 12.4 px (p95 29.5);
+  rest height 1.70 m; the preview drew all 97 frames in under 6 s with the
+  player model. Not measured: position, speed and foot sliding. The lens
+  is assumed and "up" is GEM-X's estimate; the lowest foot's height varies
+  by 43.5 cm across the clip (`floor_disagreement_cm`), so the floor is
+  only roughly right. The footage is not in the repository.
 - Player model (`--player-model`): a user-supplied textured character,
   rigged by `tools/rig_player_model.py`, can replace the rounded body in the
   3D player view. On the number 42 clip (frames 91513-91619 with the GEM-X

@@ -157,6 +157,24 @@ without guessing, when the camera is unknown for longer than
 frames the preview saw. The last command runs the stage's tests; they need
 only numpy. [STATUS.md](STATUS.md) has the first result and its limits.
 
+### Body only: shots with no pitch camera
+
+Tight close-ups often show too few pitch lines to work out the camera, so
+the normal path refuses every frame. `--body-only` still measures the body's
+3D pose, but nothing about where the player is on the pitch:
+
+```sh
+.venv-gemx/bin/python tools/kinetica_gemx.py match.mp4 out/frames/frames.jsonl out/motion.json --seed-px 2073:820,600 --body-only
+./build/bin/kinetica_preview match.mp4 out/body --motion out/motion.json
+```
+
+In plain terms: you get the shape of the movement (arms, legs, turning,
+bending), not the distance covered. The lens is assumed (`--focal-px`,
+default the image diagonal), the camera is treated as not turning, and "up"
+is GEM-X's own estimate. The preview says "NO PITCH CAMERA", leaves the
+overhead map empty and shows "--" for position and speed. No foot-slide
+check is possible, so feet can drift.
+
 ## Your own 3D player in the preview
 
 The 03 PLAYER view normally draws a plain body made of rounded shapes. You can

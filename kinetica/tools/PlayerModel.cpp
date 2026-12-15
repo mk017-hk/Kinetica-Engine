@@ -551,7 +551,7 @@ void load(ModelData& m, const std::string& path) {
 
 struct PlayerModel::Impl : ModelData {};
 
-PlayerModel::PlayerModel(const std::string& path) : impl_(std::make_unique<Impl>()) {
+PlayerModel::PlayerModel(const std::string& path, RigMode mode) : impl_(std::make_unique<Impl>()), mode_(mode) {
     try {
         load(*impl_, path);
     } catch (const json::exception& e) {
@@ -614,7 +614,64 @@ std::optional<PoseTargets> poseTargets(const hm::pitch::GroundedPose& body) {
     return t;
 }
 
-RigPose retarget(const RestRig& rig, const PoseTargets& targets) {
+namespace {
+constexpr double degree = CV_PI / 180.0;
+
+// Two-link IK in pitch space. Keep the measured bend as a prior so a
+// difference in character height does not turn a standing pose into a squat.
+void fitLimb(RigPose& pose, const RestRig& rig, int start, const V& goal) {
+    const bool leg = start == LUpLeg || start == RUpLeg;
+    const int mid = start + 1, end = mid + 1;
+    auto& g = pose.rotations;
+    const auto& p = pose.joints;
+    const auto& r = rig.joints;
+    const V a = r[mid] - r[start], b = r[end] - r[mid];
+    const double l = length(a), m = length(b);
+    const V upper = g[start] * unit(a), lower = g[mid] * unit(b);
+    const V delta = goal - p[start];
+
+    const double limit = (leg ? 155 : 150) * degree;
+    const double prior = std::min(limit, std::acos(std::clamp(upper.dot(lower), -1., 1.)));
+    if (prior < 1e-6) return; // No bend plane. Keep the straight C1 direction.
+    const V original = l * upper + m * lower;
+    const double weight = smoothstep(0, 15 * degree, prior);
+    const V axis = unitOf((1 - weight) * original + weight * delta).value_or(upper);
+    const double desired = std::acos(std::clamp((delta.dot(delta) - l * l - m * m) / (2 * l * m), -1., 1.));
+    const double margin = std::min(8 * degree, prior * .5 * weight);
+    const double bend = std::clamp(desired, prior - margin, std::min(limit, prior + margin));
+
+    // The knee points forward, the elbow back. Transport that reference
+    // with the parent, then allow the measured bend plane to turn around
+    // the reach axis. A straight or folded chain has no reliable plane.
+    const M3 parent = g[hm::JOINT_PARENT[start]];
+    const V reference = swing(parent * V(0, -1, 0), axis) * parent * V(0, 0, leg ? 1 : -1);
+    V pole = reference;
+    if (const auto seen = unitOf(upper - axis * upper.dot(axis))) {
+        const double roll = std::atan2(reference.cross(*seen).dot(axis), reference.dot(*seen));
+        const double bound = (leg ? 70. : 150.) * degree;
+        pole = axisAngle(axis, std::clamp(roll, -bound, bound)) * reference;
+    }
+    const double reach = std::sqrt(l * l + m * m + 2 * l * m*std::cos(bend));
+    const double along = (l * l - m * m + reach * reach) / (2 * reach);
+    const V elbow = along * axis + (l * m * std::sin(bend) / reach) * pole;
+    g[start] = swing(upper, unit(elbow)) * g[start];
+    g[mid] = swing(lower, unit(reach * axis - elbow)) * g[mid];
+}
+
+// Limit swing from the parent-relative bind direction. The incoming
+// rotation here has only swing, so there is no independent twist to lose.
+M3 limitedSwing(const M3& parent, const M3& proposed, const V& offset, double degrees) {
+    const auto dir = unitOf(offset);
+    if (!dir) return parent;
+    const V a = parent * *dir, b = proposed * *dir;
+    if (a.dot(b) >= std::cos(degrees * degree)) return proposed;
+    const auto axis = unitOf(a.cross(b));
+    if (!axis) return parent;
+    return axisAngle(*axis, degrees * degree) * parent;
+}
+} // namespace
+
+RigPose retarget(const RestRig& rig, const PoseTargets& targets, RigMode mode) {
     std::array<V, PointCount> R{};
     std::copy(rig.joints.begin(), rig.joints.end(), R.begin());
     for (std::size_t i = 0; i < rig.ends.size(); ++i)
@@ -716,6 +773,18 @@ RigPose retarget(const RestRig& rig, const PoseTargets& targets) {
             if (dT && dR) G[js] = swing(G[ps] * *dR, *dT) * G[ps];
         }
 
+        if (mode == RigMode::Constrained && aimed) {
+            const bool hinge = j == LLeg || j == RLeg || j == LForeArm || j == RForeArm;
+            if (hinge && T[ps]) {
+                // The hinge position has not been emitted yet. Refit its
+                // parent, then propagate the new pose through all children.
+                fitLimb(out, rig, parent, *T[as]);
+            } else if (j == LFoot || j == RFoot || j == LToe || j == RToe || j == Neck || j == Head) {
+                const double cap = (j == LFoot || j == RFoot) ? 55 : (j == Neck || j == Head) ? 40 : 45;
+                G[js] = limitedSwing(G[ps], G[js], R[as] - R[js], cap);
+            }
+        }
+
         // Forward kinematics. Each parent rotates its entire set of child
         // offsets together, including the hips and the shoulder girdle.
         if (parent < 0) P[js] = T[js].value_or(hipMidT + G[js] * (R[js] - hipMidR));
@@ -730,7 +799,7 @@ RigPose retarget(const RestRig& rig, const PoseTargets& targets) {
 
 PosedModel PlayerModel::pose(const PoseTargets& targets) const {
     const Impl& m = *impl_;
-    const auto pose = retarget(m.rig, targets);
+    const auto pose = retarget(m.rig, targets, mode_);
     const auto& G = pose.rotations;
     PosedModel out;
     out.joints = pose.joints;

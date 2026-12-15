@@ -46,6 +46,10 @@ BodyMotionLifter::BodyMotionLifter(const Config& config) : config_(config) {}
 
 std::optional<PlacedMotion> BodyMotionLifter::place(const BodyMotion& motion,
                                                     std::string* failureReason) const {
+    if (motion.bodyOnly) {
+        refuse(failureReason, "Body-only motion cannot be placed on a pitch");
+        return std::nullopt;
+    }
     const int hips = motion.jointIndex("Hips");
     if (hips < 0) {
         refuse(failureReason, "the motion has no Hips joint");

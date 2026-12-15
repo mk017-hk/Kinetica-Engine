@@ -236,8 +236,9 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     body.setTo(panel);
     if (motion) {
         if (model) {
-            model->draw(body, model->pose(poseTargets(motion->body)), kBodyView);
-            text(body, "Fixed bone lengths", {14, 448}, .48, muted);
+            if (motion->posed) model->draw(body, *motion->posed, kBodyView);
+            else model->draw(body, model->pose(poseTargets(motion->body)), kBodyView);
+            text(body, model->mode() == RigMode::Fixed ? "C1 fixed bones" : "C2 joint limits", {14, 448}, .48, muted);
         } else {
             const Kit kit = sampleKit(video, cocoPixels(*motion, video));
             renderBody(body, motion->body, kit, kBodyView);
@@ -246,7 +247,7 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     } else if (hero && model) {
         if (const auto targets = poseTargets(hero->body)) {
             model->draw(body, model->pose(*targets), kBodyView);
-            text(body, "Fixed bone lengths", {14, 448}, .48, muted);
+            text(body, model->mode() == RigMode::Fixed ? "C1 fixed bones" : "C2 joint limits", {14, 448}, .48, muted);
         } else {
             text(body, "Torso not seen", {58, 230}, .62, muted);
         }

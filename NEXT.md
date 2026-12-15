@@ -2,6 +2,16 @@
 
 **Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
+## Stage C2 checkpoint
+
+The implementation is ready for independent review. See STATUS.md for
+the comparison including worse high-end slide and ball error. Replay
+both modes with --rig c1 and --rig c2. Check the worst stance steps in
+/workspace/Kinetica-C2/validate.py and the four assisted ball contacts.
+The 161-frame body-only pass has no pitch or ball trajectory. The
+107-frame comparison has an assisted ball and is private. Training on
+reviewed Arsenal player crops follows as a separate experiment.
+
 ## Body-only and C1 checkpoint
 
 Ported Claude's ecda31b body-only path onto 085ce8e. Replayed the 161-frame

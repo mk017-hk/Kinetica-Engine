@@ -36,6 +36,7 @@ struct MotionHero {
     /// The shot had no calibrated camera: only the body's pose is known.
     /// `ground` and `speed` mean nothing and the overhead view stays empty.
     bool bodyOnly = false;
+    std::optional<PosedModel> posed;  ///< same rig output as the measurements
 };
 
 constexpr int width = 1920, height = 1080;

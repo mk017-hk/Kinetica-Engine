@@ -28,6 +28,7 @@ using json = nlohmann::json;
 
 struct Args {
     std::filesystem::path input, output, models = "models", motion, reuse, playerModel;
+    preview::RigMode rig = preview::RigMode::Constrained;
     int start = 0, count = 0, focus = -1;
     int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
     bool render = true, requireCuda = false, useGrass = true;
@@ -54,6 +55,8 @@ Args parse(int argc, char** argv) {
             args.reuse = value;
         else if (flag == "--motion")
             args.motion = value;
+        else if (flag == "--rig" && (value == "c1" || value == "c2"))
+            args.rig = value == "c1" ? preview::RigMode::Fixed : preview::RigMode::Constrained;
         else if (flag == "--player-model")
             args.playerModel = value;
         else {
@@ -151,6 +154,13 @@ double quantile(std::vector<double> v, double q) {
 
 /// A body-only motion: the pose alone, drawn over its own frames. Nothing is
 /// detected, calibrated or placed here, so no pitch position or speed exists.
+void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json& record) {
+    h.posed = model.pose(preview::poseTargets(h.body));
+    record["rig"] = model.mode() == preview::RigMode::Fixed ? "c1" : "c2";
+    auto& joints = record["rig_local_m"] = json::array();
+    for (const auto& p : h.posed->joints) joints.push_back({p[0], p[1], p[2]});
+}
+
 int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFile, const preview::PlayerModel* model) {
     for (const char* name : {"HeadEnd", "LeftToeEnd", "RightToeEnd"})
         if (motion.jointIndex(name) < 0)
@@ -230,23 +240,23 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         for (int k = 0; k < 4; ++k)
             for (std::size_t c = 0; c < motion.contactJoints.size(); ++c)
                 if (motion.contactJoints[c] == feet[k] && source.contact[c] >= 0.5f) h.planted[static_cast<std::size_t>(k)] = true;
-        log << json{{"frame", index}, {"time_s", index / fps}, {"calibrated", false}, {"body_only", true},
-                    {"box_px", box(source.box)}, {"joints_body_m", joints}}.dump() << '\n';
+        json record{{"frame", index}, {"time_s", index / fps}, {"calibrated", false}, {"body_only", true},
+                    {"box_px", box(source.box)}, {"joints_body_m", joints}};
+        if (model) posePlayer(h, *model, record);
+        log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }
     std::cout << (last - first + 1) << " frames processed, body only\n";
     return 0;
 }
 
-Motion loadMotion(const std::filesystem::path& path) {
+Motion placeMotion(BodyMotion source, json document) {
     Motion m;
     std::string why;
-    auto source = loadBodyMotion(path, &why, &m.document);
-    if (!source) throw std::runtime_error(why);
-    if (source->bodyOnly) throw std::runtime_error("Body-only motion cannot be placed on a pitch");
-    auto placed = BodyMotionLifter().place(*source, &why);
+    m.document = std::move(document);
+    auto placed = BodyMotionLifter().place(source, &why);
     if (!placed) throw std::runtime_error("Cannot place the body on the pitch: " + why);
-    m.source = std::move(*source);
+    m.source = std::move(source);
     m.placed = std::move(*placed);
     for (std::size_t i = 0; i < m.source.frames.size(); ++i) m.byFrame[m.source.frames[i].frame] = i;
     for (const char* name : {"HeadEnd", "LeftToeEnd", "RightToeEnd"})
@@ -388,16 +398,18 @@ int run(const Args& args) {
     // Load the player model first, so a bad file stops the run before any work.
     std::unique_ptr<preview::PlayerModel> playerModel;
     if (!args.playerModel.empty()) {
-        playerModel = std::make_unique<preview::PlayerModel>(args.playerModel.string());
+        playerModel = std::make_unique<preview::PlayerModel>(args.playerModel.string(), args.rig);
         std::cout << "Player model: " << args.playerModel.string() << ", " << playerModel->triangleCount()
                   << " triangles, " << playerModel->height() << " m tall at rest\n";
     }
+    std::optional<Motion> motion;
     if (!args.motion.empty()) {
         std::string why;
         json sourceFile;
-        const auto source = loadBodyMotion(args.motion, &why, &sourceFile);
+        auto source = loadBodyMotion(args.motion, &why, &sourceFile);
         if (!source) throw std::runtime_error(why);
         if (source->bodyOnly) return runBodyOnly(args, *source, sourceFile, playerModel.get());
+        motion = placeMotion(std::move(*source), std::move(sourceFile));
     }
 #ifndef HM_HAS_ONNXRUNTIME
     throw std::runtime_error("MoveNet requires an ONNX Runtime build. Set ONNXRUNTIME_ROOT.");
@@ -428,10 +440,8 @@ int run(const Args& args) {
     if (args.requireCuda && (!detector.usingCuda() || !estimator.usingCuda()))
         throw std::runtime_error("--device cuda requires CUDA ONNX Runtime for both models and is incompatible with --reuse");
 
-    std::optional<Motion> motion;
     Args range = args;
-    if (!args.motion.empty()) {
-        motion = loadMotion(args.motion);
+    if (motion) {
         const int first = motion->source.frames.front().frame, last = motion->source.frames.back().frame;
         if (!args.start && !args.count) {
             range.start = first;
@@ -685,7 +695,8 @@ int run(const Args& args) {
                 json skeleton = json::array();
                 for (const auto& v : *joints) skeleton.push_back({v.x, v.y, v.z});
                 m["kinetica22_xyz_m"] = skeleton;
-                hero = h;
+                if (playerModel) posePlayer(h, *playerModel, m);
+                hero = std::move(h);
                 // The followed player is drawn from the 3D body; leave out the
                 // same player's 2D-only lift so it is not drawn twice.
                 const BBox followed = source.box;
@@ -743,12 +754,16 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {
         if (argc != 4) throw std::invalid_argument("Expected --place-only MOTION_JSON OUTPUT_JSON");
-        auto motion = loadMotion(argv[2]);
+        json document;
+        std::string why;
+        auto source = loadBodyMotion(argv[2], &why, &document);
+        if (!source) throw std::runtime_error(why);
+        auto motion = placeMotion(std::move(*source), std::move(document));
         writeMotionRecord(motion, argv[3]);
         std::cout << motion.source.frames.size() << " frames, " << motion.source.jointNames.size()
                   << " source joints, " << motion.placed.placedFrames << " frames placed\n";

@@ -21,6 +21,7 @@ def check(directory, motion=None):
     expected = {}
     upright = {}
     body_only = None
+    rig_samples = []
     if motion is not None:
         document = json.loads(motion.read_text(encoding="utf-8"))
         samples = document["frames"]
@@ -53,6 +54,10 @@ def check(directory, motion=None):
                     f"Timestamp mismatch at {frame}")
             if previous is not None:
                 require(frame == previous["frame"] + 1, f"Frame gap at {frame}")
+            pose = row.get("motion", row)
+            if "rig_local_m" in pose or "rig" in pose:
+                require(pose["rig"] in ("c1", "c2"), "Unknown rig mode")
+                rig_samples.append((pose["rig"], pose["rig_local_m"]))
             if body_only is None:
                 body_only = row.get("body_only", False)
             require(body_only == row.get("body_only", False), f"Mixed playback modes at {frame}")
@@ -135,6 +140,25 @@ def check(directory, motion=None):
             previous = row
     require(not cap.read()[0], "More decoded frames than measurements")
     cap.release()
+    if rig_samples:
+        from rig.skin import PARENTS
+        modes, positions = zip(*rig_samples)
+        p = np.array(positions)
+        require(len(set(modes)) == 1 and p.shape == (len(positions), 22, 3) and np.isfinite(p).all(),
+                "Inconsistent rig output")
+        require(len(p) == (counts["frames"] if body_only else placed if motion else len(p)),
+                "Incomplete rig playback")
+        bones = p[:, 1:] - p[:, PARENTS[1:]]
+        lengths = np.linalg.norm(bones, axis=2)
+        require(np.min(lengths) > 0 and np.max(np.ptp(lengths, axis=0)) < 1e-6, "Bone length changed")
+        if modes[0] == "c2":
+            directions = bones / lengths[:, :, None]
+            for j in (8, 12, 15, 19):
+                cosine = np.sum(directions[:, j-1] * directions[:, j], axis=1)
+                limit = 150 if j < 15 else 155
+                require(np.min(cosine) >= math.cos(math.radians(limit)) - 1e-6,
+                        f"Joint {j} exceeds flexion limit")
+        counts["rig_frames"] = len(p)
     if body_only:
         require(counts["frames"] and not expected, "Missing body frames")
         return dict(**counts, fps=fps, body_only=True)

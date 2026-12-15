@@ -48,9 +48,11 @@ struct RigPose {
     std::array<cv::Vec3d, 5> ends{};  ///< absent endpoints stay at their parent
 };
 
+enum class RigMode { Fixed, Constrained };
+
 /// Transfer source directions to a different character using rigid transforms.
 /// Preserve the source root. No floor snapping or camera-space edits.
-RigPose retarget(const RestRig& rig, const PoseTargets& targets);
+RigPose retarget(const RestRig& rig, const PoseTargets& targets, RigMode mode = RigMode::Constrained);
 
 /// A character posed: every vertex in pitch metres relative to the ground
 /// point, and which triangles are drawn.
@@ -74,7 +76,8 @@ struct PosedModel {
 class PlayerModel {
 public:
     /// Throws std::runtime_error, saying why, when the file cannot be used.
-    explicit PlayerModel(const std::string& path);
+    explicit PlayerModel(const std::string& path, RigMode mode = RigMode::Constrained);
+    RigMode mode() const { return mode_; }
     ~PlayerModel();
     PlayerModel(const PlayerModel&) = delete;
     PlayerModel& operator=(const PlayerModel&) = delete;
@@ -97,6 +100,7 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    RigMode mode_;
 };
 
 } // namespace preview

@@ -131,7 +131,7 @@ TEST(PlayerModel, DifferentBuildsKeepTheirOwnBonesAndTheSameKickDirection) {
     t.joints[17] = *t.joints[16] + V(0, 0, .09);
     t.leftToeEnd = *t.joints[17] + V(0, -.02, .3);
     for (const auto& rig : {standing(.14, .35, .23), standing(.24, .52, .35)}) {
-        const auto pose = retarget(rig, t);
+        const auto pose = retarget(rig, t, preview::RigMode::Fixed);
         checkRigid(rig, pose);
         EXPECT_EQ(pose.joints[0], *t.joints[0]);
         for (int j : {8, 9, 15, 16, 17}) {
@@ -193,4 +193,61 @@ TEST(PlayerModel, SurfaceCorrectionProtectsSeamsAndLeavesRigidMotionAlone) {
     EXPECT_LT(cv::norm(moved[1] - moved[0]), .051);
     moved.clear();
     EXPECT_THROW(surface.relax(moved), std::invalid_argument);
+}
+
+namespace {
+double degreesBetween(V a, V b) {
+    return std::acos(std::clamp(a.dot(b) / (cv::norm(a) * cv::norm(b)), -1., 1.)) * 180 / CV_PI;
+}
+} // namespace
+
+TEST(PlayerModel, LimitsFoldedLimbsEvenWhenEndCoincidesWithOrigin) {
+    auto t = source();
+    for (int start : {7, 11, 14, 18}) t.joints[start + 2] = t.joints[start];
+    const auto rig = standing(.17, .43, .28);
+    const auto pose = retarget(rig, t);
+    checkRigid(rig, pose);
+    const auto& p = pose.joints;
+    for (int i : {7, 11, 14, 18}) {
+        EXPECT_NEAR(degreesBetween(p[i + 1] - p[i], p[i + 2] - p[i + 1]), i < 14 ? 150 : 155, 1.e-6);
+    }
+}
+
+TEST(PlayerModel, CorrectsBackwardsKneeAndPreservesRoot) {
+    auto t = source();
+    t.joints[15] = *t.joints[14] + V(0, -.36, -.2);
+    t.joints[16] = *t.joints[14] + V(0, -.72, 0);
+    const auto rig = standing(.17, .43, .28);
+    const auto pose = retarget(rig, t);
+    checkRigid(rig, pose);
+    EXPECT_EQ(pose.joints[0], *t.joints[0]);
+    EXPECT_GT(pose.joints[15][2], pose.joints[14][2]);
+}
+
+TEST(PlayerModel, BoundsHeadAndBootSwingInParentSpace) {
+    auto t = source();
+    t.joints[5] = *t.joints[4] + V(.05, -.16, 0);
+    t.headTop = *t.joints[5] + V(0, -.16, .02);
+    t.joints[17] = *t.joints[16] + V(.02, 0, -.16);
+    t.leftToeEnd = *t.joints[17] + V(0, -.2, 0);
+    const auto rig = standing(.17, .43, .28);
+    const auto pose = retarget(rig, t);
+    checkRigid(rig, pose);
+    for (int j : {4, 5, 16, 17}) {
+        const V offset = (j == 5 ? *rig.ends[0] : j == 17 ? *rig.ends[3] : rig.joints[j + 1]) - rig.joints[j];
+        EXPECT_LE(degreesBetween(pose.rotations[j - 1] * offset, pose.rotations[j] * offset),
+                  (j == 16 ? 55 : j == 17 ? 45 : 40) + 1.e-6);
+    }
+}
+
+TEST(PlayerModel, ImprovesReachOnDifferentBuildsWithoutChangingBoneLengths) {
+    auto t = source();
+    t.joints[15] = *t.joints[14] + V(0, -.32, .25);
+    t.joints[16] = *t.joints[14] + V(0, -.64, 0);
+    for (const auto& rig : {standing(.14, .35, .23), standing(.24, .52, .35)}) {
+        const auto fixed = retarget(rig, t, preview::RigMode::Fixed);
+        const auto pose = retarget(rig, t);
+        checkRigid(rig, pose);
+        EXPECT_LT(cv::norm(pose.joints[16] - *t.joints[16]), cv::norm(fixed.joints[16] - *t.joints[16]));
+    }
 }

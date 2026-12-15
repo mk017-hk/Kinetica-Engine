@@ -1,7 +1,37 @@
 # Kinetica Engine status
 
-Updated 15 December 2026. Milestone 4 is in progress. Stage C1 is ready for
-independent review. Milestones 3 and 5 remain on hold.
+Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
+
+## Stage C2 • Joint limits and character reach
+
+Claude's body-only path now uses C1 or C2. C2 fits a two-link chain to
+each wrist and ankle. The bend can change by up to 8 degrees from the
+capped source bend, with less correction near extension. Knee and elbow
+flexion stop at 155 and 150 degrees. The bend plane can turn by 70 and
+150 degrees respectively. Parent-relative swing is limited to 55 degrees
+at the ankle, 45 at the toes and 40 each at the neck and head. These are
+engineering estimates for this humanoid bind convention. There is no
+muscle model, temporal foot lock or collision solver.
+
+| No. 42 check | C1 | C2 |
+|---|---:|---:|
+| Body-only, median wrist and ankle distance to source targets | 7.34 cm | 4.14 cm |
+| Calibrated replay, median difference from source projection | 1.99 px | 1.62 px |
+| Same, 95th percentile | 3.40 px | 2.63 px |
+| Local stance speed median, 15 joint steps | 0.645 m/s | 0.604 m/s |
+| Same, 95th percentile | 1.514 m/s | 1.567 m/s |
+| Same, maximum | 2.237 m/s | 2.303 m/s |
+| Assisted ball projection difference, median | 0.58 px | 0.66 px |
+
+Body-only used 161 frames at 30 Hz with the saved No. 42 crop features,
+a new static-camera temporal run and SOMA. The calibrated comparison
+used the earlier 107-frame 25 Hz source and the same local root track,
+25 ball labels and four assisted touches. Fifty camera samples were
+interpolated. The projection check compares the rig against model targets
+with the same root, not independent human labels. Foot sliding persists.
+All 21 links stayed fixed within 1 micrometre. The 16-frame calibrated
+regression reproduced the Stage A motion record byte for byte. 418 C++
+tests passed. No later milestones started.
 
 ## Stage C1 • Character proportions and surface deformation
 

@@ -559,3 +559,14 @@ hips. Gravity is estimated and the floor uses the tenth percentile of
 lowest sole height. Camera motion can bias both. The separate camera-space
 observations remain available. This mode cannot report pitch speed, locate
 the ball in 3D or drive calibrated pitch placement.
+
+### Stage C2 character limits
+
+Use `--player-model PLAYER.glb --rig c2` (the default with a rig) or
+`--rig c1` for the original fixed-length transfer. Both use the same
+source motion. For the followed player, `frames.jsonl` includes the rig
+mode and `rig_local_m`, in model playback order, relative to the same
+ground point as the displayed skeleton. In calibrated mode these fields
+are inside `motion`. The original 77 joints remain unchanged.
+`tools/check_preview.py` checks link lengths and C2 elbow and knee angles
+when those fields are present. C2 adjusts the C++ rigged preview only.

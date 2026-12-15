@@ -139,7 +139,7 @@ std::array<Keypoint2D, COCO_KEYPOINTS> cocoPixels(const MotionHero& hero, const 
 
 cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraFrame& camera,
                const pitch::PitchModel& pitch, const std::vector<Player>& players, int focus,
-               const MotionHero* motion) {
+               const MotionHero* motion, const PlayerModel* model) {
     cv::Mat out(height, width, CV_8UC3, ink);
     const auto& fit = camera.fit;
     const Player* hero = nullptr;
@@ -233,9 +233,21 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
     cv::Mat body = out(cv::Rect(1584, 128, 312, 460));
     body.setTo(panel);
     if (motion) {
-        const Kit kit = sampleKit(video, cocoPixels(*motion, video));
-        renderBody(body, motion->body, kit, kBodyView);
-        text(body, kit.sampled ? "Kit colour from frame" : "Kit not visible", {14, 448}, .48, muted);
+        if (model) {
+            model->draw(body, model->pose(poseTargets(motion->body)), kBodyView);
+            text(body, "Posed by measured joints", {14, 448}, .48, muted);
+        } else {
+            const Kit kit = sampleKit(video, cocoPixels(*motion, video));
+            renderBody(body, motion->body, kit, kBodyView);
+            text(body, kit.sampled ? "Kit colour from frame" : "Kit not visible", {14, 448}, .48, muted);
+        }
+    } else if (hero && model) {
+        if (const auto targets = poseTargets(hero->body)) {
+            model->draw(body, model->pose(*targets), kBodyView);
+            text(body, "Posed by measured joints", {14, 448}, .48, muted);
+        } else {
+            text(body, "Torso not seen", {58, 230}, .62, muted);
+        }
     } else if (hero) {
         // Kit colours come from the full-resolution frame, not the letterbox.
         const Kit kit = sampleKit(video, hero->pixels);

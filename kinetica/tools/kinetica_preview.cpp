@@ -17,6 +17,7 @@
 #include <fstream>
 #include <future>
 #include <map>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -25,7 +26,7 @@ using namespace hm::pitch;
 using json = nlohmann::json;
 
 struct Args {
-    std::filesystem::path input, output, models = "models", motion;
+    std::filesystem::path input, output, models = "models", motion, playerModel;
     int start = 0, count = 0, focus = -1;
 };
 
@@ -42,6 +43,8 @@ Args parse(int argc, char** argv) {
             args.models = value;
         else if (flag == "--motion")
             args.motion = value;
+        else if (flag == "--player-model")
+            args.playerModel = value;
         else {
             size_t n;
             int number = std::stoi(value, &n);
@@ -203,6 +206,13 @@ int run(const Args& args) {
 #ifndef HM_HAS_ONNXRUNTIME
     throw std::runtime_error("MoveNet requires an ONNX Runtime build. Set ONNXRUNTIME_ROOT.");
 #endif
+    // Load the player model first, so a bad file stops the run before any work.
+    std::unique_ptr<preview::PlayerModel> playerModel;
+    if (!args.playerModel.empty()) {
+        playerModel = std::make_unique<preview::PlayerModel>(args.playerModel.string());
+        std::cout << "Player model: " << args.playerModel.string() << ", " << playerModel->triangleCount()
+                  << " triangles, " << playerModel->height() << " m tall at rest\n";
+    }
     pose::PlayerDetectorConfig dc;
     dc.modelPath = modelFile(args, "yolox_s_coco.onnx");
     dc.format = pose::DetectorFormat::YOLOX;
@@ -503,10 +513,10 @@ int run(const Args& args) {
         if (drawing.valid()) drawing.get();
         drawing = std::async(std::launch::async, [&video, &drawTimes, &pitchModel, fps, index,
                                                   image = frame.clone(), view, players, focus,
-                                                  hero] {
+                                                  hero, model = playerModel.get()] {
             auto start = StageTimes::Clock::now();
             const cv::Mat canvas = preview::render(image, index, fps, view, pitchModel, players,
-                                                   focus, hero ? &*hero : nullptr);
+                                                   focus, hero ? &*hero : nullptr, model);
             drawTimes.add("draw", start);
             start = StageTimes::Clock::now();
             video.write(canvas);
@@ -544,7 +554,8 @@ int run(const Args& args) {
 int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n";
+                     "[--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON]\n"
+                     "                 [--player-model RIGGED_GLB]   (from tools/rig_player_model.py)\n";
         return argc == 1 ? 2 : 0;
     }
     return run(parse(argc, argv));

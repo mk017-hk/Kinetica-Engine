@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BodyRenderer.h"
+#include "PlayerModel.h"
 #include "Kinetica/pitch/GroundLifter.h"
 #include "Kinetica/pitch/ShotCamera.h"
 
@@ -38,6 +39,6 @@ constexpr int width = 1920, height = 1080;
 
 cv::Mat render(const cv::Mat& video, int frame, double fps, const hm::pitch::CameraFrame& camera,
                const hm::pitch::PitchModel& pitch, const std::vector<Player>& players, int focus,
-               const MotionHero* motion = nullptr);
+               const MotionHero* motion = nullptr, const PlayerModel* model = nullptr);
 
 } // namespace preview

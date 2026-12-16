@@ -34,6 +34,7 @@ struct Args {
     int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
     bool render = true, requireCuda = false, useGrass = true, bodyInput = false;
     bool nativePose = false;   ///< --pose native: play GEM-X's own rotations
+    bool meshViews = false;    ///< --mesh-views on: the posed character from four sides
 };
 
 Args parse(int argc, char** argv) {
@@ -65,6 +66,8 @@ Args parse(int argc, char** argv) {
             args.nativePose = value == "native";
         else if (flag == "--player-model")
             args.playerModel = value;
+        else if (flag == "--mesh-views" && (value == "on" || value == "off"))
+            args.meshViews = value == "on";
         else {
             size_t n;
             int number = std::stoi(value, &n);
@@ -162,10 +165,10 @@ double quantile(std::vector<double> v, double q) {
 
 /// A body-only motion: the pose alone, drawn over its own frames. Nothing is
 /// detected, calibrated or placed here, so no pitch position or speed exists.
-void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json& record,
-                int frame, hm::skeleton::QuaternionTrack& signs) {
-    h.posed = model.pose(preview::poseTargets(h.body));
-    record["rig"] = model.mode() == preview::RigMode::Fixed ? "c1" : "c2";
+void logPosed(const preview::MotionHero& h, const std::string& rig, json& record, int frame,
+              hm::skeleton::QuaternionTrack& signs) {
+    record["rig"] = rig;
+    record["rig_stretch"] = {{"median", h.posed->stretch[0]}, {"p95", h.posed->stretch[1]}, {"max", h.posed->stretch[2]}};
     auto& joints = record["rig_local_m"] = json::array();
     for (const auto& p : h.posed->joints) joints.push_back({p[0], p[1], p[2]});
     // Each bone's rotation from the model's rest axes, {w, x, y, z}, so the
@@ -183,6 +186,12 @@ void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json&
         const auto w = hm::skeleton::toWxyz(q);
         rotations.push_back({w[0], w[1], w[2], w[3]});
     }
+}
+
+void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json& record,
+                int frame, hm::skeleton::QuaternionTrack& signs) {
+    h.posed = model.pose(preview::poseTargets(h.body));
+    logPosed(h, model.mode() == preview::RigMode::Fixed ? "c1" : "c2", record, frame, signs);
 }
 
 /// GEM-X's own rotations played on SOMA's skeleton, checked against the
@@ -299,6 +308,58 @@ NativePlayback nativePlayback(const BodyMotion& motion) {
     return n;
 }
 
+/// GEM-X's rotations moved onto the player model's own skeleton (C4):
+/// each Kinetica joint follows the SOMA joint the body lifter reads it from,
+/// with rest bones lined up by what they aim at.
+hm::skeleton::RotationTransfer nativeTransfer(const NativePlayback& n, const preview::PlayerModel& model) {
+    std::vector<std::string> names{"Root"};
+    names.insert(names.end(), somaJointNames().begin(), somaJointNames().end());
+    auto source = hm::skeleton::nativeRigProfile(n.rest, names);
+    auto target = model.rigProfile();
+    std::map<std::string, std::string> sourceOf{{"HeadTop", "HeadEnd"},
+                                                {"LeftHandEnd", "LeftHandMiddle1"},
+                                                {"RightHandEnd", "RightHandMiddle1"},
+                                                {"LeftToeEnd", "LeftToeEnd"},
+                                                {"RightToeEnd", "RightToeEnd"}};
+    for (int j = 0; j < JOINT_COUNT; ++j) sourceOf[JOINT_NAMES[j]] = bodyModelJointNames()[static_cast<std::size_t>(j)];
+    const auto sourceIndex = [&](const std::string& targetName) {
+        const int s = source.index(sourceOf.at(targetName));
+        if (s < 0) throw std::runtime_error("SOMA has no joint for " + targetName);
+        return s;
+    };
+    std::vector<hm::skeleton::JointLink> links(target.names.size());
+    for (std::size_t j = 0; j < target.names.size(); ++j) {
+        links[j].source = sourceIndex(target.names[j]);
+        // Aim each bone at the SOMA joint its own aim follows, so a bone that
+        // spans SOMA's extra joints (one neck for SOMA's two) still points there.
+        if (!target.aimNames[j].empty()) links[j].sourceAimJoint = sourceIndex(target.aimNames[j]);
+    }
+    return hm::skeleton::RotationTransfer(std::move(source), std::move(target), std::move(links));
+}
+
+/// The posed character turned about the vertical in quarter turns, 2 x 2.
+cv::Mat meshViews(const preview::PlayerModel& model, const preview::PosedModel& posed, int frame, const std::string& rig) {
+    cv::Mat grid(2 * 460, 2 * 312, CV_8UC3, cv::Scalar(36, 28, 22));
+    const preview::BodyView base;
+    for (int k = 0; k < 4; ++k) {
+        const double a = k * CV_PI / 2;
+        const cv::Matx33d turn(std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a), 0, 0, 0, 1);
+        preview::BodyView v = base;
+        v.right = turn * base.right;
+        v.up = turn * base.up;
+        // Centre each view on the hips.
+        const cv::Vec3d hips = posed.joints[0];
+        v.origin = cv::Point2d(156.0 - v.pixelsPerMetre * hips.dot(v.right), 215.0 + v.pixelsPerMetre * hips.dot(v.up));
+        cv::Mat cell = grid(cv::Rect((k % 2) * 312, (k / 2) * 460, 312, 460));
+        model.draw(cell, posed, v);
+        cv::putText(cell, "turned " + std::to_string(90 * k) + " deg", {12, 28}, cv::FONT_HERSHEY_SIMPLEX, .55,
+                    cv::Scalar(220, 220, 220), 1, cv::LINE_AA);
+    }
+    cv::putText(grid, rig + "   frame " + std::to_string(frame), {12, 2 * 460 - 14}, cv::FONT_HERSHEY_SIMPLEX, .6,
+                cv::Scalar(120, 220, 255), 1, cv::LINE_AA);
+    return grid;
+}
+
 int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFile, const preview::PlayerModel* model) {
     for (const char* name : {"HeadEnd", "LeftToeEnd", "RightToeEnd"})
         if (motion.jointIndex(name) < 0)
@@ -344,6 +405,19 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                   << *std::max_element(native->levellingMm.begin(), native->levellingMm.end()) << " mm\n";
     }
     hm::skeleton::QuaternionTrack rigSigns;
+    std::optional<hm::skeleton::RotationTransfer> transfer;
+    if (native && model) {
+        transfer = nativeTransfer(*native, *model);
+        std::cout << "Native rotations drive the player model (C4): pelvis height ratio "
+                  << transfer->heightRatio() << "\n";
+    }
+    cv::VideoWriter views;
+    if (args.meshViews) {
+        if (!model) throw std::runtime_error("--mesh-views needs --player-model");
+        if (!views.open((args.output / "mesh_views.mp4").string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
+                        {2 * 312, 2 * 460}))
+            throw std::runtime_error("No MP4 video writer available for mesh_views.mp4");
+    }
     const ShotCamera noCamera;
     const CameraFrame view{};
     cv::Mat frame;
@@ -419,7 +493,24 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                                 {"check_vs_saved_mm", native->checkMm[t]},
                                 {"levelling", native->levellingRecovered ? "recovered" : "saved"}};
         }
-        if (model) posePlayer(h, *model, record, index, rigSigns);
+        if (transfer) {
+            // C4: the player model takes GEM-X's rotations directly; the
+            // hips rise or drop with the character's own leg length.
+            std::vector<Eigen::Matrix3d> world(native->uprightRotation[t].begin(), native->uprightRotation[t].end());
+            const auto g = transfer->transfer(world);
+            std::array<cv::Matx33d, JOINT_COUNT> rotations;
+            for (int j = 0; j < JOINT_COUNT; ++j)
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) rotations[static_cast<std::size_t>(j)](a, b) = g[static_cast<std::size_t>(j)](a, b);
+            const auto& hips = native->upright[t][1];
+            std::array<bool, JOINT_COUNT> shown;
+            shown.fill(true);
+            h.posed = model->poseRotations(rotations, {hips.x(), hips.y(), hips.z() * transfer->heightRatio()}, shown);
+            logPosed(h, "native", record, index, rigSigns);
+        } else if (model) {
+            posePlayer(h, *model, record, index, rigSigns);
+        }
+        if (views.isOpened()) views.write(meshViews(*model, *h.posed, index, transfer ? "Native rotations (C4)" : "C2 joint limits"));
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }
@@ -946,7 +1037,7 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2] [--pose positions|native]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2] [--pose positions|native] [--mesh-views on|off]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {

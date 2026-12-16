@@ -586,3 +586,63 @@ TEST(PlayerModelBoots, SoleMarkersSitUnderEachBootFromHeelToToe) {
     }
     EXPECT_THROW(preview::PlayerModel(tinyCharacter()).bootMarkers(), std::runtime_error);   // one tiny triangle per foot
 }
+
+// The ball and cones (--ball) are drawn by the same renderer as the player:
+// shaded in their own colours, hidden behind whatever is nearer the viewer.
+namespace {
+cv::Point projected(const preview::BodyView& v, const V& p) {
+    const V r = cv::normalize(v.right), u = cv::normalize(v.up);
+    return {cvRound(v.origin.x + v.pixelsPerMetre * p.dot(r)), cvRound(v.origin.y - v.pixelsPerMetre * p.dot(u))};
+}
+cv::Mat drawProps(const preview::PlayerModel& model, std::vector<preview::SceneProp> props) {
+    cv::Mat panel(460, 312, CV_8UC3, cv::Scalar(36, 28, 22));
+    preview::PosedModel posed;   // no body: only the floor and the props
+    posed.props = std::move(props);
+    preview::BodyView view;
+    view.origin = {156, 300};
+    model.draw(panel, posed, view);
+    return panel;
+}
+} // namespace
+
+TEST(PlayerModelProps, BallAndConeAreDrawnInTheirOwnColoursAndOccludeEachOther) {
+    const preview::PlayerModel model(tinyCharacter());
+    preview::BodyView view;
+    view.origin = {156, 300};
+    preview::SceneProp ball;
+    ball.at = V(0, 0, 0.11);
+    preview::SceneProp cone;
+    cone.kind = preview::SceneProp::Kind::Cone;
+    cone.radius = 0.12, cone.height = 0.1;
+    cone.colour = V(0.0, 0.4, 1.0);   // orange (BGR)
+    cone.at = V(0.8, 0.6, 0);
+
+    const cv::Mat empty = drawProps(model, {});
+    const cv::Mat both = drawProps(model, {ball, cone});
+    const cv::Point b = projected(view, ball.at), c = projected(view, cone.at + V(0, 0, 0.04));
+    // The ball is white or black panels, never the floor; the cone is orange.
+    const cv::Vec3b ballPx = both.at<cv::Vec3b>(b), conePx = both.at<cv::Vec3b>(c);
+    double brightest = 0, floorBrightest = 0;   // white panels round the centre; the floor has none
+    for (int dy = -6; dy <= 6; ++dy)
+        for (int dx = -6; dx <= 6; ++dx) {
+            const cv::Vec3b p = both.at<cv::Vec3b>(b + cv::Point(dx, dy)), q = empty.at<cv::Vec3b>(b + cv::Point(dx, dy));
+            brightest = std::max(brightest, (p[0] + p[1] + p[2]) / 3.0);
+            floorBrightest = std::max(floorBrightest, (q[0] + q[1] + q[2]) / 3.0);
+        }
+    EXPECT_GT(brightest, 150.0);
+    EXPECT_LT(floorBrightest, 110.0);
+    EXPECT_LT(std::abs(int(ballPx[0]) - int(ballPx[2])), 25);   // grey: no hue
+    EXPECT_GT(int(conePx[2]), int(conePx[0]) + 60);              // red over blue: the cone's own colour
+    // Far from both, nothing changes (apart from soft shadows near them).
+    EXPECT_EQ(both.at<cv::Vec3b>(20, 20), empty.at<cv::Vec3b>(20, 20));
+
+    // A cone right in front of the ball (towards the viewer) hides its centre.
+    const V towards = -cv::normalize(cv::normalize(view.up).cross(cv::normalize(view.right)));
+    preview::SceneProp shield = cone;
+    shield.radius = 0.3, shield.height = 0.5;
+    shield.at = ball.at + towards * 0.6;
+    shield.at[2] = 0;
+    const cv::Mat hidden = drawProps(model, {ball, shield});
+    const cv::Vec3b front = hidden.at<cv::Vec3b>(b);
+    EXPECT_GT(int(front[2]), int(front[0]) + 60) << "the ball shows through the cone in front of it";
+}

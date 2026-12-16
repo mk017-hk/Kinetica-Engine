@@ -2,6 +2,38 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Ball and cones • body-only clips (`--ball`)
+
+`tools/kinetica_ball.py` finds the ball (YOLOX-s, COCO "sports ball",
+on the whole frame and on a magnified crop round the player) and white
+training cones (shape and colour, followed through camera pans), and
+places them in GEM-X's upright frame. `kinetica_preview --ball` draws
+them in all panels: the ball as a football, cones as cones, both shaded,
+shadowed and hidden behind the body where they should be.
+
+Trial on a coach's training clip (used with permission, kept private),
+four shots joined up to just after the shot:
+
+| Shot | Frames | Ball seen | Bridged | Missing | Cones |
+|------|-------:|----------:|--------:|--------:|------:|
+| 1 | 28 | 0 | 0 | 28 | 3 |
+| 2 | 43 | 24 | 0 | 19 | 4 |
+| side | 95 | 61 | 3 | 31 | 4 |
+| behind | 75 | 7 | 0 | 68 | 3 |
+
+- In shot 1 the only ball is about 3.3 m away and the player never
+  reaches it, so it is left out (correct).
+- Behind: the ball is at the boot on frames 169–173, struck at ~175,
+  then a blur the detector never finds again; it is not drawn after.
+- `check_preview.py --native` passes on all four runs with the ball on.
+- Limits: no ball flight after a strike; cones further than 6 m or seen
+  in fewer than five sampled frames are dropped; very close cones that
+  touch the frame edge or a watermark can be missed; pitch (calibrated)
+  clips are not supported yet.
+- Tests: `tools/test_kinetica_ball.py` (11: placement, path, ownership,
+  bridging, cone shape, pan tracking) and
+  `PlayerModelProps.BallAndConeAreDrawnInTheirOwnColoursAndOccludeEachOther`.
+
 ## C6 • Planted feet (`--plant on`)
 
 Each boot now knows when it is on the ground and stays there

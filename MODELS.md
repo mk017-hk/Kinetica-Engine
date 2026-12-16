@@ -52,7 +52,9 @@ when a required model is absent — it never substitutes synthetic output.
 ### Detection — cleared for commercial use
 
 Megvii's YOLOX, Apache-2.0, trained on COCO 2017. We use the `person` class and
-map it to our internal `player` class. COCO annotations are CC-BY-4.0; the
+map it to our internal `player` class. `tools/kinetica_ball.py` uses the same
+YOLOX-s weights' `sports ball` class (COCO 32) to find the ball; no other
+model or data is involved (training cones are found by shape and colour). COCO annotations are CC-BY-4.0; the
 images carry their own Flickr terms, which is the normal arrangement for
 detection weights.
 

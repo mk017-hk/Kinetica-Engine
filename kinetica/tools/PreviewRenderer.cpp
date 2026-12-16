@@ -209,6 +209,25 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
             std::optional<Point> rightToe() const { return m.rightToePixel ? std::optional(at(*m.rightToePixel)) : std::nullopt; }
         } pixel{*motion, scale};
         fullSkeleton(view, *motion, pixel, false);
+        for (const auto& mk : motion->marks) {
+            const Point c = pixel.at(mk.centre);
+            if (mk.ball) {
+                const int r = std::max(6, cvRound(0.5 * mk.width * scale) + 4);
+                const Scalar ring = mk.estimated ? Scalar(150, 150, 150) : Scalar(255, 255, 255);
+                cv::circle(view, c, r + 1, Scalar(0, 0, 0), 3, cv::LINE_AA);
+                cv::circle(view, c, r, ring, 2, cv::LINE_AA);
+                text(view, mk.estimated ? "Ball (est.)" : "Ball", c + Point(r + 4, -r), .46, ring, 1);
+            } else {
+                const int hw = std::max(5, cvRound(0.5 * mk.width * scale) + 3);
+                const int ht = std::max(8, cvRound(mk.height * scale) + 5);
+                const Scalar cone(0, 200, 255);
+                std::vector<Point> tri{c + Point(-hw, 3), c + Point(hw, 3), c + Point(0, -ht)};
+                cv::polylines(view, tri, true, Scalar(0, 0, 0), 3, cv::LINE_AA);
+                cv::polylines(view, tri, true, cone, 1, cv::LINE_AA);
+                text(view, "Cone", c + Point(-hw, 17), .4, cone, 1);
+            }
+        }
+        if (!motion->ballStatus.empty()) text(out, motion->ballStatus, {34, 128 + bh - 12}, .5, Scalar(255, 255, 255), 1);
         const Point tag = pixel(static_cast<int>(Joint::Head)) + Point(-36, -34);
         cv::rectangle(view, tag - Point(5, 17), tag + Point(78, 5), amber, -1);
         text(view, subject, tag, .46, ink, 1);

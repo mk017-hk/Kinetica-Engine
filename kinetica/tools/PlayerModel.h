@@ -65,6 +65,15 @@ RigPose retarget(const RestRig& rig, const PoseTargets& targets, RigMode mode = 
 
 /// A character posed: every vertex in pitch metres relative to the ground
 /// point, and which triangles are drawn.
+/// A ball or a training cone standing on the floor next to the player.
+struct SceneProp {
+    enum class Kind { Ball, Cone } kind = Kind::Ball;
+    cv::Vec3d at;          ///< ball: centre; cone: centre of its base
+    double radius = 0.11;  ///< ball radius, or the cone's base radius
+    double height = 0.0;   ///< cone only: base to tip
+    cv::Vec3d colour{1, 1, 1};   ///< BGR 0..1, like the panel (cones keep the colour seen in the video)
+};
+
 struct PosedModel {
     std::vector<cv::Vec3f> positions, normals;
     std::vector<std::uint8_t> drawn;                   ///< one per triangle
@@ -88,7 +97,10 @@ struct PosedModel {
     std::array<float, 3> thickness{1.f, 1.f, 1.f};
     std::vector<cv::Vec3d> detailJoints;  ///< Preview-only helper and phalanx centres.
     Skinning skinning = Skinning::Linear;              ///< how the skin followed the joints
+    /// Objects drawn with the player, in the same axes (preview only).
+    std::vector<SceneProp> props;
 };
+
 
 /// Two points on the sole of each boot, at rest in the model's own axes: the
 /// back of the heel (it follows the Foot joint) and the front of the toe (it

@@ -43,6 +43,16 @@ struct MotionHero {
     std::string handStatus;
     bool nativePose = false;
     std::string rigLabel;   ///< what drives the player, shown under it; empty: from the rig mode
+    /// The ball and training cones found in the video (--ball), marked on it:
+    /// a ring round the ball, a triangle over each cone.
+    struct Mark {
+        bool ball = true;
+        cv::Point2d centre;   ///< full-size frame pixels; a cone's base centre
+        double width = 0, height = 0;   ///< pixels (a ball's diameter is `width`)
+        bool estimated = false;         ///< bridged across a short gap, not seen
+    };
+    std::vector<Mark> marks;
+    std::string ballStatus;   ///< one line under the video, e.g. why the ball is not shown
 };
 
 constexpr int width = 1920, height = 1080;

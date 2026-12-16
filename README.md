@@ -730,3 +730,26 @@ keep each foot at the height it landed. Each frame logs a `c6` record and
 the player panel reads "Native + planted feet (C6)". `check_preview.py
 --native` checks that held boots stay within 2 cm of their anchors and
 slide at most 1 cm a frame. Results are in STATUS.md "C6".
+
+**Ball and cones (body-only clips).** `tools/kinetica_ball.py` finds the
+player's ball with the YOLOX-s detector ("sports ball") and white training
+cones by shape and colour, and places both in 3D next to the GEM-X body:
+
+```sh
+python tools/kinetica_ball.py clip.mp4 motion.json ball.json
+build/bin/kinetica_preview clip.mp4 out --motion motion.json --player-model assets/player_model/player_rigged.glb \
+    --pose native --solve on --plant on --mesh-views on --ball ball.json
+```
+
+The ball is chosen frame by frame as the one nearest the player's feet
+that moves smoothly; a ball the player never comes within a metre of is
+someone else's and is left out. It sits on the grass unless the picture
+proves it is in the air. Gaps of up to 6 frames are filled and marked
+"bridged"; longer ones stay "missing" and the ball is not drawn (nothing
+is invented, so a struck ball that turns into a blur simply disappears).
+On the video a white ring marks the ball and a yellow triangle each cone.
+In the 3D views the ball is a black-and-white football and each cone a
+cone in the colour seen. A detection sitting on a cone is never taken
+for the ball. Every frame logs a `ball` record. Without a pitch camera,
+cone positions follow GEM-X's own camera estimate, so they can shift a
+little as the player moves.

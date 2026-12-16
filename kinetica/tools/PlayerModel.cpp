@@ -1237,6 +1237,74 @@ double segmentDistance(const V& p, const V& a, const V& b) {
 
 } // namespace
 
+/// Where a ray first meets a ball or cone (distance along the ray), and the
+/// outward surface normal there. Cones stand on their base with the tip up.
+struct PropHit { double t = std::numeric_limits<double>::infinity(); V normal; };
+
+PropHit hitProp(const SceneProp& prop, const V& ro, const V& rd) {
+    PropHit hit;
+    if (prop.kind == SceneProp::Kind::Ball) {
+        const V oc = ro - prop.at;
+        const double b = oc.dot(rd), c = oc.dot(oc) - prop.radius * prop.radius;
+        const double disc = b * b - c;
+        if (disc < 0) return hit;
+        const double t = -b - std::sqrt(disc);
+        if (t <= 1e-6) return hit;
+        hit.t = t;
+        hit.normal = unit(ro + rd * t - prop.at);
+        return hit;
+    }
+    if (prop.height <= 0 || prop.radius <= 0) return hit;
+    // Side: points q with |q.xy - apex.xy| = k (apex.z - q.z), base.z <= q.z <= apex.z.
+    const V apex = prop.at + V(0, 0, prop.height);
+    const double k = prop.radius / prop.height, k2 = k * k;
+    const V o = ro - apex;
+    const double a = rd[0] * rd[0] + rd[1] * rd[1] - k2 * rd[2] * rd[2];
+    const double b = 2 * (o[0] * rd[0] + o[1] * rd[1] - k2 * o[2] * rd[2]);
+    const double c = o[0] * o[0] + o[1] * o[1] - k2 * o[2] * o[2];
+    const double disc = b * b - 4 * a * c;
+    if (std::abs(a) > 1e-12 && disc >= 0) {
+        const double sq = std::sqrt(disc);
+        for (double t : {(-b - sq) / (2 * a), (-b + sq) / (2 * a)}) {
+            if (t <= 1e-6 || t >= hit.t) continue;
+            const V q = ro + rd * t;
+            if (q[2] < prop.at[2] || q[2] > apex[2]) continue;
+            const V radial = V(q[0] - apex[0], q[1] - apex[1], 0);
+            const double len = std::sqrt(radial.dot(radial));
+            hit.t = t;
+            hit.normal = len > 1e-9 ? unit(radial / len + V(0, 0, k)) : V(0, 0, 1);
+        }
+    }
+    // Base disc, seen only from below.
+    if (std::abs(rd[2]) > 1e-9) {
+        const double t = (prop.at[2] - ro[2]) / rd[2];
+        const V q = ro + rd * t;
+        const double dx = q[0] - prop.at[0], dy = q[1] - prop.at[1];
+        if (t > 1e-6 && t < hit.t && dx * dx + dy * dy <= prop.radius * prop.radius) hit = {t, V(0, 0, -1)};
+    }
+    return hit;
+}
+
+/// Ball panels: dark where the surface faces one of the 12 directions of an
+/// icosahedron, like the black pentagons on a classic football.
+bool ballPatch(const V& normal) {
+    static const std::array<V, 12> dirs = [] {
+        const double g = (1 + std::sqrt(5.0)) / 2;
+        std::array<V, 12> d;
+        int i = 0;
+        for (double s1 : {-1.0, 1.0})
+            for (double s2 : {-1.0, 1.0}) {
+                d[i++] = unit(V(0, s1, s2 * g));
+                d[i++] = unit(V(s1, s2 * g, 0));
+                d[i++] = unit(V(s2 * g, 0, s1));
+            }
+        return d;
+    }();
+    for (const V& d : dirs)
+        if (normal.dot(d) > 0.93) return true;
+    return false;
+}
+
 void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& view) const {
     const Impl& m = *impl_;
     CV_Assert(panel.type() == CV_8UC3);
@@ -1347,6 +1415,13 @@ void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& 
         return hits / 9.0;
     };
 
+    // Balls and cones cast shadows too: is anything between p and the light?
+    auto propShadow = [&](const V& p, int skip) {
+        for (std::size_t i = 0; i < posed.props.size(); ++i)
+            if (static_cast<int>(i) != skip && std::isfinite(hitProp(posed.props[i], p, light).t)) return 1.0;
+        return 0.0;
+    };
+
     // Where the legs come close to the grass, it darkens (as with the capsules).
     struct Segment { V a, b; double r; };
     std::vector<Segment> legs;
@@ -1371,7 +1446,32 @@ void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& 
             for (int x = 0; x < W; ++x) {
                 const std::size_t at = static_cast<std::size_t>(y) * W + x;
                 V colour;
-                if (body.id[at] >= 0) {
+                // A ball or cone nearer than the body or grass covers them.
+                int prop = -1;
+                PropHit near;
+                if (!posed.props.empty()) {
+                    const double X = ((x + 0.5) / ss - view.origin.x) / view.pixelsPerMetre;
+                    const double Y = (view.origin.y - (y + 0.5) / ss) / view.pixelsPerMetre;
+                    const V ro = R * X + U * Y - into * 20.0;
+                    for (std::size_t i = 0; i < posed.props.size(); ++i) {
+                        const PropHit h = hitProp(posed.props[i], ro, into);
+                        if (h.t < near.t && (ro + into * h.t).dot(into) < body.depth[at]) near = h, prop = static_cast<int>(i);
+                    }
+                    if (prop >= 0) {
+                        const SceneProp& sp = posed.props[static_cast<std::size_t>(prop)];
+                        const V p = ro + into * near.t;
+                        const V& nrm = near.normal;
+                        V albedo = sp.colour;
+                        if (sp.kind == SceneProp::Kind::Ball) albedo = ballPatch(nrm) ? V(0.08, 0.08, 0.09) : V(0.93, 0.93, 0.92);
+                        const double diffuse = std::max(0.0, nrm.dot(light));
+                        const double spec = std::pow(std::max(0.0, nrm.dot(half)), 40.0);
+                        const double rim = std::pow(1.0 - std::max(0.0, -nrm.dot(into)), 3.0);
+                        const double key = diffuse * (1.0 - 0.75 * std::max(inShadow(p, nrm), propShadow(p + nrm * 0.004, prop)));
+                        colour = albedo * (0.34 + 0.74 * key) + V(1, 1, 1) * (0.10 * spec + 0.08 * rim);
+                    }
+                }
+                if (prop >= 0) {
+                } else if (body.id[at] >= 0) {
                     const auto& tri = m.triangles[static_cast<std::size_t>(body.id[at])];
                     const float w1 = body.bary[at][0], w2 = body.bary[at][1], w0 = 1.0f - w1 - w2;
                     auto mix = [&](const std::vector<cv::Vec3f>& data) {
@@ -1392,7 +1492,7 @@ void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& 
                     const double diffuse = std::max(0.0, normal.dot(light));
                     const double rim = std::pow(1.0 - std::max(0.0, -normal.dot(into)), 3.0);
                     const double spec = std::pow(std::max(0.0, normal.dot(half)), 40.0);
-                    const double key = diffuse * (1.0 - 0.75 * inShadow(p, normal));
+                    const double key = diffuse * (1.0 - 0.75 * std::max(inShadow(p, normal), propShadow(p + normal * 0.004, -1)));
                     colour = V(albedo[0], albedo[1], albedo[2]) * (0.34 + 0.74 * key) + V(1, 1, 1) * (0.06 * spec + 0.08 * rim);
                 } else if (onGrass[at]) {
                     const V& g = grass[at];
@@ -1407,7 +1507,14 @@ void PlayerModel::draw(cv::Mat& panel, const PosedModel& posed, const BodyView& 
                     double contact = 1.0;
                     for (const auto& seg : legs)
                         contact = std::min(contact, 0.45 + 0.55 * std::min(1.0, std::max(0.0, segmentDistance(g, seg.a, seg.b) - seg.r) / 0.12));
-                    colour = colour * ((1.0 - 0.45 * inShadow(g, V(0, 0, 1))) * contact);
+                    for (const auto& sp : posed.props) {   // props darken the grass right under them too
+                        const double r = sp.kind == SceneProp::Kind::Ball ? sp.radius : sp.radius * 0.9;
+                        const double dx = g[0] - sp.at[0], dy = g[1] - sp.at[1];
+                        const double lift = sp.kind == SceneProp::Kind::Ball ? std::max(0.0, sp.at[2] - sp.radius) : 0.0;
+                        const double d = std::sqrt(dx * dx + dy * dy) - r;
+                        contact = std::min(contact, 0.5 + 0.5 * std::min(1.0, std::max(0.0, d + lift * 0.8) / 0.06 + lift * 2.0));
+                    }
+                    colour = colour * ((1.0 - 0.45 * std::max(inShadow(g, V(0, 0, 1)), propShadow(g + V(0, 0, 0.002), -1))) * contact);
                 } else {
                     colour = ground;
                 }

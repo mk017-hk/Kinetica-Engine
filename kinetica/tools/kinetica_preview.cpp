@@ -32,6 +32,7 @@ using json = nlohmann::json;
 
 struct Args {
     std::filesystem::path input, output, models = "models", motion, reuse, playerModel;
+    std::filesystem::path ball;   ///< --ball FILE: ball and cones from tools/kinetica_ball.py
     preview::RigMode rig = preview::RigMode::Constrained;
     preview::Skinning skinning = preview::Skinning::DualQuaternion;  ///< --skinning dq|linear
     int start = 0, count = 0, focus = -1;
@@ -75,6 +76,8 @@ Args parse(int argc, char** argv) {
             args.nativePose = value == "native";
         else if (flag == "--player-model")
             args.playerModel = value;
+        else if (flag == "--ball")
+            args.ball = value;
         else if (flag == "--hand-image" && (value=="on" || value=="off"))
             args.handImage=value=="on";
         else if (flag == "--mesh-views" && (value == "on" || value == "off"))
@@ -106,6 +109,8 @@ Args parse(int argc, char** argv) {
         throw std::invalid_argument("--solve on works on native rotations on the player: add --pose native and --player-model");
     if (args.plant && !args.solve)
         throw std::invalid_argument("--plant on holds the boots through the whole-body solve: add --solve on");
+    if (!args.ball.empty() && (args.motion.empty() || args.playerModel.empty() || !args.nativePose))
+        throw std::invalid_argument("--ball places the ball beside the player model: add --motion, --pose native and --player-model");
     return args;
 }
 
@@ -835,9 +840,11 @@ hm::skeleton::SolverCamera handCamera(const Eigen::Matrix3d& toCamera, double sc
 }
 
 /// The posed character turned about the vertical in quarter turns, 2 x 2.
-cv::Mat meshViews(const preview::PlayerModel& model, const preview::PosedModel& posed, int frame, const std::string& rig) {
+cv::Mat meshViews(const preview::PlayerModel& model, const preview::PosedModel& posed, int frame, const std::string& rig,
+                  double pixelsPerMetre = 0) {
     cv::Mat grid(2 * 460, 2 * 312, CV_8UC3, cv::Scalar(36, 28, 22));
-    const preview::BodyView base;
+    preview::BodyView base;
+    if (pixelsPerMetre > 0) base.pixelsPerMetre = pixelsPerMetre;
     for (int k = 0; k < 4; ++k) {
         const double a = k * CV_PI / 2;
         const cv::Matx33d turn(std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a), 0, 0, 0, 1);
@@ -903,6 +910,42 @@ cv::Mat handViews(const preview::PlayerModel& model, const preview::PosedModel& 
         label(640, "3D   /   wrist view");
     }
     return grid;
+}
+
+/// The ball and cones found by tools/kinetica_ball.py, in the motion file's
+/// upright frame (hips above the origin, floor at z = 0).
+struct BallTrack {
+    json document;
+    std::vector<json> frames;   ///< one per motion frame
+    double radius = 0.11;
+    double extent = 0;          ///< furthest ball or cone from the hips, metres
+};
+
+BallTrack loadBall(const std::filesystem::path& path, const BodyMotion& motion) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("Cannot open the ball file " + path.string());
+    BallTrack b;
+    b.document = json::parse(in);
+    if (b.document.value("schema", "") != "kinetica.ball/1")
+        throw std::runtime_error(path.string() + " is not a kinetica.ball/1 file from tools/kinetica_ball.py");
+    b.radius = b.document.at("radius_m").get<double>();
+    const auto& frames = b.document.at("frames");
+    if (frames.size() != motion.frames.size())
+        throw std::runtime_error("The ball file has " + std::to_string(frames.size()) + " frames; the motion has " +
+                                 std::to_string(motion.frames.size()) + ". Make it from the same motion file.");
+    for (std::size_t t = 0; t < frames.size(); ++t) {
+        if (frames[t].at("frame").get<int>() != motion.frames[t].frame)
+            throw std::runtime_error("The ball file's frames do not match the motion's");
+        b.frames.push_back(frames[t]);
+    }
+    auto reach = [&](const json& p) {
+        if (p.is_array()) b.extent = std::max(b.extent, std::hypot(p[0].get<double>(), p[1].get<double>()));
+    };
+    for (const auto& f : b.frames)
+        if (f.contains("upright_m")) reach(f["upright_m"]);
+    for (const auto& c : b.document.at("cones"))
+        for (const auto& p : c.at("base_upright_m")) reach(p);
+    return b;
 }
 
 int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFile, const preview::PlayerModel* model) {
@@ -974,6 +1017,16 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                           motion.frames[t].contact, motion.frames[t].frame, t == 0);
         }
         finishPlanting(*plant);
+    }
+    std::optional<BallTrack> ball;
+    double viewScale = 0;   // mesh views: zoomed out to keep the ball and cones in frame
+    if (!args.ball.empty()) {
+        if (!transfer) throw std::runtime_error("--ball needs --pose native and --player-model");
+        ball = loadBall(args.ball, motion);
+        const double reach = std::min(2.2, ball->extent * transfer->heightRatio() + 0.3);
+        viewScale = std::clamp(150.0 / std::max(reach, 0.95), 80.0, preview::BodyView{}.pixelsPerMetre);
+        std::cout << "Ball file: " << ball->document.at("cones").size() << " cones; furthest prop "
+                  << ball->extent << " m from the hips\n";
     }
     cv::VideoWriter views, handVideo;
     if (args.meshViews) {
@@ -1085,6 +1138,65 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                                                 native->camera[t][1], root, source.camera),
                                      hands, args.handImage, record, h);
             }
+            if (ball) {
+                // Upright metres to the player model's: positions round the
+                // hips scale with the model's leg length (so a ball at the
+                // boot stays at the boot); heights stand on the model's floor.
+                const double ratio = transfer->heightRatio();
+                const double floorZ = root.z() - ratio * hips.z();
+                auto toRender = [&](const json& p) {
+                    return cv::Vec3d(root.x() + ratio * (p[0].get<double>() - hips.x()),
+                                     root.y() + ratio * (p[1].get<double>() - hips.y()), floorZ + p[2].get<double>());
+                };
+                const json& bf = ball->frames[t];
+                json out{{"state", bf.at("state")}};
+                if (bf.contains("upright_m")) {
+                    preview::SceneProp prop;
+                    prop.kind = preview::SceneProp::Kind::Ball;
+                    prop.at = toRender(bf["upright_m"]);
+                    prop.at[2] = std::max(prop.at[2], floorZ + ball->radius);
+                    prop.radius = ball->radius;
+                    h.posed->props.push_back(prop);
+                    out["upright_m"] = bf["upright_m"];
+                    out["render_m"] = {prop.at[0], prop.at[1], prop.at[2]};
+                    if (bf.contains("method")) out["method"] = bf["method"];
+                }
+                if (bf.contains("px")) {
+                    const auto& px = bf["px"];
+                    h.marks.push_back({true, {px[0].get<double>(), px[1].get<double>()}, px[2].get<double>(), 0,
+                                       bf.at("state") == "bridged"});
+                }
+                json cones = json::array();
+                for (const auto& c : ball->document.at("cones")) {
+                    const auto& p = c.at("base_upright_m").at(t);
+                    if (p.is_array()) {
+                        preview::SceneProp prop;
+                        prop.kind = preview::SceneProp::Kind::Cone;
+                        prop.at = toRender(p);
+                        prop.at[2] = floorZ;
+                        prop.radius = c.at("radius_m").get<double>();
+                        prop.height = c.at("height_m").get<double>();
+                        const auto& rgb = c.at("colour_rgb");
+                        prop.colour = {rgb[2].get<double>(), rgb[1].get<double>(), rgb[0].get<double>()};
+                        h.posed->props.push_back(prop);
+                        cones.push_back({prop.at[0], prop.at[1], prop.at[2]});
+                    } else {
+                        cones.push_back(nullptr);
+                    }
+                    if (c.contains("px") && c["px"].at(t).is_array()) {
+                        const auto& q = c["px"][t];
+                        h.marks.push_back({false, {q[0].get<double>(), q[1].get<double>()}, q[2].get<double>(),
+                                           q[3].get<double>(), false});
+                    }
+                }
+                out["cones_render_m"] = std::move(cones);
+                record["ball"] = std::move(out);
+                const std::string state = bf.at("state");
+                h.ballStatus = state == "seen"      ? "Ball: seen (YOLOX), placed on the grass"
+                               : state == "bridged" ? "Ball: hidden for a moment, filled in between sightings"
+                                                    : "Ball: not seen near the player on this frame (not drawn)";
+                if (state == "seen" && bf.value("method", "") == "size") h.ballStatus = "Ball: seen (YOLOX), off the ground";
+            }
             logPosed(h, plant ? "native_c6" : fit ? "native_c5" : "native", record, index, rigSigns);
         } else if (model) {
             posePlayer(h, *model, record, index, rigSigns);
@@ -1097,7 +1209,8 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                                   : plant               ? "Native + planted feet (C6)"
                                   : fit                 ? "Native + whole body (C5)"
                                   : transfer            ? "Native rotations (C4)"
-                                                        : "C2 joint limits"));
+                                                        : "C2 joint limits",
+                                  viewScale));
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }

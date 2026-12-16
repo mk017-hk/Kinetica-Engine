@@ -6,6 +6,7 @@
 #include "Kinetica/pose/PoseTracker.h"
 #include "Kinetica/pose/SinglePoseEstimator.h"
 #include "Kinetica/skeleton/BodySolver.h"
+#include "Kinetica/motion/FootPlanting.h"
 #include "Kinetica/skeleton/NativePose.h"
 
 #include <nlohmann/json.hpp>
@@ -38,6 +39,7 @@ struct Args {
     bool nativePose = false;   ///< --pose native: play GEM-X's own rotations
     bool meshViews = false;    ///< --mesh-views on: the posed character from four sides
     bool solve = false;        ///< --solve on: whole-body constraints on the native pose (C5)
+    bool plant = false;        ///< --plant on: hold planted boots where they land (C6)
 };
 
 Args parse(int argc, char** argv) {
@@ -75,6 +77,8 @@ Args parse(int argc, char** argv) {
             args.meshViews = value == "on";
         else if (flag == "--solve" && (value == "on" || value == "off"))
             args.solve = value == "on";
+        else if (flag == "--plant" && (value == "on" || value == "off"))
+            args.plant = value == "on";
         else {
             size_t n;
             int number = std::stoi(value, &n);
@@ -96,6 +100,8 @@ Args parse(int argc, char** argv) {
         throw std::invalid_argument("--measure body needs --video off and a fresh detection pass");
     if (args.solve && (!args.nativePose || args.playerModel.empty()))
         throw std::invalid_argument("--solve on works on native rotations on the player: add --pose native and --player-model");
+    if (args.plant && !args.solve)
+        throw std::invalid_argument("--plant on holds the boots through the whole-body solve: add --solve on");
     return args;
 }
 
@@ -468,7 +474,8 @@ struct BodySolve {
 
 BodySolve solveBody(BodyFit& fit, int frame, const std::vector<Eigen::Matrix3d>& world,
                                     const Eigen::Vector3d& hips, const std::vector<Eigen::Vector3d>& camera,
-                                    const Eigen::Matrix3d& toCamera, double ratio, const BodyMotionFrame& f) {
+                                    const Eigen::Matrix3d& toCamera, double ratio, const BodyMotionFrame& f,
+                                    const std::vector<hm::skeleton::PointTarget>& points = {}) {
     hm::skeleton::SolveInput in;
     in.world = world;
     in.root = hips;
@@ -483,6 +490,13 @@ BodySolve solveBody(BodyFit& fit, int frame, const std::vector<Eigen::Matrix3d>&
             in.observations[static_cast<std::size_t>(j)] = hm::skeleton::Observation{{o[0], o[1]}, o[2]};
         }
     }
+    // A planted boot (C6) is held by its sole points. A fully held point
+    // replaces GEM-X's target for its joint (heel: Foot, toe: ToeBase); a
+    // point fading in or out is blended with GEM-X's target instead, so a
+    // lifting foot keeps GEM-X's shape and cannot twist about the toe.
+    in.points = points;
+    for (const auto& pt : points)
+        if (pt.weight >= 1) in.targets[static_cast<std::size_t>(pt.joint)].reset();
     hm::skeleton::SolverCamera cam;
     cam.linear = toCamera / ratio;
     cam.offset = cameraHips - toCamera * hips / ratio;
@@ -507,8 +521,9 @@ json bodyFitRecord(const BodyFit& fit, const BodySolve& solved) {
     const auto& r = solved.result;
     const auto& in = solved.input;
     const auto terms = [](const hm::skeleton::SolverTerms& t) {
-        return json{{"targets", t.targets}, {"image", t.image},     {"deviation", t.deviation},
-                    {"pelvis", t.pelvis},   {"limits", t.limits},   {"temporal", t.temporal}, {"total", t.total()}};
+        return json{{"targets", t.targets}, {"image", t.image},       {"deviation", t.deviation},
+                    {"pelvis", t.pelvis},   {"limits", t.limits},     {"temporal", t.temporal},
+                    {"contact", t.contact}, {"total", t.total()}};
     };
     const auto& names = fit.solver.rig().names;
     const auto excess = [&](const std::vector<hm::skeleton::LimitExcess>& list) {
@@ -553,6 +568,174 @@ json bodyFitRecord(const BodyFit& fit, const BodySolve& solved) {
             {"largest_move_joint", r.largestMoveJoint >= 0 ? names[static_cast<std::size_t>(r.largestMoveJoint)] : ""},
             {"target_cm_before_after", std::move(target)},
             {"image_px_before_after", std::move(image)}};
+}
+
+/// Foot planting (C6). A first pass over the whole motion places the boot
+/// soles from the C4 pose, decides each foot's contact state and solves the
+/// anchors and root offsets (hm::motion::planFootAnchors); playback then adds
+/// each frame's offset to the root and hands the anchors to the C5 solve as
+/// point targets. Positions are in the solver's world axes: the upright
+/// frame for body-only clips, pitch metres for calibrated ones.
+struct Planting {
+    std::array<int, 2> foot{}, toe{};                 ///< rig joints the heel and toe follow
+    std::array<Eigen::Vector3d, 2> heelRest, toeRest; ///< sole points at rest, rig axes
+    std::vector<std::array<hm::motion::FootObservation, 2>> obs;
+    std::vector<std::array<hm::motion::FootPhase, 2>> phases;
+    std::vector<bool> breaks;
+    std::vector<Eigen::Vector3d> roots;
+    std::vector<int> frames;                          ///< source frame number of each entry
+    hm::motion::FootPlan plan;
+    double fps = 25;
+    /// Body-only clips have no pitch and no world path (the joints are
+    /// centred on the hips every frame) and only an estimated floor: a foot
+    /// is judged against the lower sole of the frame, anchors keep the height
+    /// they land at, and the root change becomes the path the steps imply.
+    bool bodyOnly = false;
+};
+
+Planting planting(const preview::PlayerModel& model, double fps, bool bodyOnly) {
+    Planting p;
+    p.bodyOnly = bodyOnly;
+    const auto rig = model.rigProfile();
+    const auto boots = model.bootMarkers();
+    const auto eig = [](const cv::Vec3d& v) { return Eigen::Vector3d(v[0], v[1], v[2]); };
+    p.foot = {rig.index("LeftFoot"), rig.index("RightFoot")};
+    p.toe = {rig.index("LeftToeBase"), rig.index("RightToeBase")};
+    p.heelRest = {eig(boots.left.heel), eig(boots.right.heel)};
+    p.toeRest = {eig(boots.left.toe), eig(boots.right.toe)};
+    p.fps = fps;
+    return p;
+}
+
+/// The heel and toe sole points of both boots for a pose (solver axes).
+std::array<std::array<Eigen::Vector3d, 2>, 2> soles(const Planting& p, const hm::skeleton::RigProfile& rig,
+                                                    const std::vector<Eigen::Vector3d>& positions,
+                                                    const std::vector<Eigen::Matrix3d>& world) {
+    std::array<std::array<Eigen::Vector3d, 2>, 2> out;
+    for (std::size_t f = 0; f < 2; ++f) {
+        const auto a = static_cast<std::size_t>(p.foot[f]), b = static_cast<std::size_t>(p.toe[f]);
+        out[f][0] = positions[a] + world[a] * (p.heelRest[f] - rig.restPositions[a]);
+        out[f][1] = positions[b] + world[b] * (p.toeRest[f] - rig.restPositions[b]);
+    }
+    return out;
+}
+
+/// GEM-X's contact probability for one contact joint; the file must have it.
+double contactOf(const BodyMotion& motion, const std::vector<float>& contact, const char* name) {
+    for (std::size_t c = 0; c < motion.contactJoints.size() && c < contact.size(); ++c)
+        if (motion.contactJoints[c] == name) return contact[c];
+    throw std::runtime_error(std::string("--plant on needs GEM-X's contact probability for ") + name);
+}
+
+/// Add one frame of the C4 pose: world turns, root and contact chances.
+void addPlantFrame(Planting& p, const hm::skeleton::RotationTransfer& transfer, const std::vector<Eigen::Matrix3d>& g,
+                   const Eigen::Vector3d& root, const BodyMotion& motion, const std::vector<float>& contact, int frame,
+                   bool startsShot) {
+    const auto positions = transfer.positions(g, root);
+    const auto s = soles(p, transfer.target(), positions, g);
+    std::array<hm::motion::FootObservation, 2> o;
+    const char* heel[2] = {"LeftFoot", "RightFoot"};
+    const char* toe[2] = {"LeftToeBase", "RightToeBase"};
+    const bool first = startsShot || p.obs.empty();
+    const double lowest = std::min({s[0][0].z(), s[0][1].z(), s[1][0].z(), s[1][1].z()});
+    for (std::size_t f = 0; f < 2; ++f) {
+        o[f].heel = s[f][0];
+        o[f].toe = s[f][1];
+        o[f].heelProb = contactOf(motion, contact, heel[f]);
+        o[f].toeProb = contactOf(motion, contact, toe[f]);
+        o[f].floor = p.bodyOnly ? lowest : 0.0;
+        if (!first) {
+            // Swing speed relative to the pelvis: from the pose alone, so
+            // camera noise does not reach it.
+            const auto& q = p.obs.back()[f];
+            const Eigen::Vector3d& r0 = p.roots.back();
+            const double heelSpeed = ((s[f][0] - root) - (q.heel - r0)).norm() * p.fps;
+            const double toeSpeed = ((s[f][1] - root) - (q.toe - r0)).norm() * p.fps;
+            o[f].swingSpeed = std::max(heelSpeed, toeSpeed);
+        }
+    }
+    p.obs.push_back(o);
+    p.roots.push_back(root);
+    p.breaks.push_back(first);
+    p.frames.push_back(frame);
+}
+
+void finishPlanting(Planting& p) {
+    p.phases = hm::motion::trackFootContact(p.obs, p.breaks);
+    hm::motion::PlantSettings settings;
+    if (p.bodyOnly) {
+        settings.anchorToFloor = false;
+        settings.prior = 1e-4;   // no world path to stay near: the steps make one
+    }
+    p.plan = hm::motion::planFootAnchors(p.roots, p.obs, p.phases, p.breaks, settings);
+    int held = 0;
+    for (const auto& f : p.plan.weight)
+        for (const auto& foot : f) held += foot[0] > 0 || foot[1] > 0;
+    double worst = 0;
+    for (const auto& o : p.plan.offset) worst = std::max(worst, o.norm());
+    std::cout << "Foot planting (C6): " << p.plan.anchors.size() << " anchors over " << p.obs.size()
+              << " frames, " << held << " foot-frames held; largest root change " << worst * 100 << " cm\n";
+}
+
+/// The anchors held at entry t as point targets, shifted into the solver's
+/// axes by `toSolver` (subtracted).
+std::vector<hm::skeleton::PointTarget> plantTargets(const Planting& p, std::size_t t, const Eigen::Vector3d& toSolver) {
+    std::vector<hm::skeleton::PointTarget> out;
+    for (std::size_t f = 0; f < 2; ++f)
+        for (int k = 0; k < 2; ++k) {
+            const int a = p.plan.anchorOf[t][f][static_cast<std::size_t>(k)];
+            const double w = p.plan.weight[t][f][static_cast<std::size_t>(k)];
+            if (a < 0 || w <= 0) continue;
+            out.push_back({k == 0 ? p.foot[f] : p.toe[f], k == 0 ? p.heelRest[f] : p.toeRest[f],
+                           p.plan.anchors[static_cast<std::size_t>(a)].at - toSolver, w});
+        }
+    return out;
+}
+
+/// The C6 record for one frame. `toWorld` turns solver positions into the
+/// world (added).
+json plantRecord(const Planting& p, std::size_t t, const hm::skeleton::RigProfile& rig, const hm::skeleton::SolveResult& r,
+                 const Eigen::Vector3d& toWorld) {
+    const auto v = [](const Eigen::Vector3d& x) { return json{x.x(), x.y(), x.z()}; };
+    const auto after = soles(p, rig, r.positions, r.world);
+    const char* side[2] = {"left", "right"};
+    json state = json::array(), heelW = json::array(), toeW = json::array(), why = json::array();
+    json before = json::object(), solved = json::object(), anchors = json::object();
+    std::vector<Eigen::Vector3d> support;
+    for (std::size_t f = 0; f < 2; ++f) {
+        const auto& ph = p.phases[t][f];
+        state.push_back(hm::motion::toString(ph.state));
+        heelW.push_back(p.plan.weight[t][f][0]);
+        toeW.push_back(p.plan.weight[t][f][1]);
+        why.push_back(ph.why);
+        const Eigen::Vector3d heel = after[f][0] + toWorld, toe = after[f][1] + toWorld;
+        before[side[f]] = {{"heel", v(p.obs[t][f].heel)}, {"toe", v(p.obs[t][f].toe)}};
+        solved[side[f]] = {{"heel", v(heel)}, {"toe", v(toe)}};
+        for (int k = 0; k < 2; ++k) {
+            const int a = p.plan.anchorOf[t][f][static_cast<std::size_t>(k)];
+            anchors[std::string(side[f]) + (k == 0 ? "_heel" : "_toe")] =
+                a >= 0 ? v(p.plan.anchors[static_cast<std::size_t>(a)].at) : json(nullptr);
+        }
+        if (p.plan.weight[t][f][0] >= 0.5) support.push_back(heel);
+        if (p.plan.weight[t][f][1] >= 0.5) support.push_back(toe);
+    }
+    const auto end = [&](const char* joint) {
+        const auto j = static_cast<std::size_t>(rig.index(joint));
+        return Eigen::Vector3d(r.positions[j] + r.world[j] * (*rig.restAim[j] - rig.restPositions[j]));
+    };
+    const Eigen::Vector3d com = hm::motion::centreOfMass(r.positions, end("Head"), end("LeftHand"), end("RightHand"),
+                                                         end("LeftToeBase"), end("RightToeBase")) + toWorld;
+    const auto outside = hm::motion::outsideSupport(com, support);
+    return {{"state", std::move(state)},
+            {"heel_weight", std::move(heelW)},
+            {"toe_weight", std::move(toeW)},
+            {"why", std::move(why)},
+            {"root_change_m", v(p.plan.offset[t])},
+            {"anchors_m", std::move(anchors)},
+            {"soles_before_m", std::move(before)},
+            {"soles_after_m", std::move(solved)},
+            {"centre_of_mass_m", v(com)},
+            {"com_outside_support_m", outside ? json(*outside) : json(nullptr)}};
 }
 
 std::array<cv::Matx33d, JOINT_COUNT> toCv(const std::vector<Eigen::Matrix3d>& g) {
@@ -642,6 +825,18 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         if (!transfer) throw std::runtime_error("--solve on needs --pose native and --player-model");
         fit = bodyFit(motion, *model);
         std::cout << "Whole-body constraints (C5) on; picture points are GEM-X's own keypoints\n";
+    }
+    std::optional<Planting> plant;
+    if (args.plant) {
+        plant = planting(*model, fps, true);
+        for (std::size_t t = 0; t < motion.frames.size(); ++t) {
+            std::vector<Eigen::Matrix3d> world(native->uprightRotation[t].begin(), native->uprightRotation[t].end());
+            const auto& hips = native->upright[t][1];
+            addPlantFrame(*plant, *transfer, transfer->transfer(world),
+                          Eigen::Vector3d(hips.x(), hips.y(), hips.z() * transfer->heightRatio()), motion,
+                          motion.frames[t].contact, motion.frames[t].frame, t == 0);
+        }
+        finishPlanting(*plant);
     }
     cv::VideoWriter views;
     if (args.meshViews) {
@@ -737,22 +932,28 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             const auto& hips = native->upright[t][1];
             std::array<bool, JOINT_COUNT> shown;
             shown.fill(true);
-            const Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
+            Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
+            if (plant) root += plant->plan.offset[t];
             if (fit) {
                 const auto solved = solveBody(*fit, index, g, root, native->camera[t], native->levelling[t].transpose(),
-                                              transfer->heightRatio(), source);
+                                              transfer->heightRatio(), source,
+                                              plant ? plantTargets(*plant, t, Eigen::Vector3d::Zero())
+                                                    : std::vector<hm::skeleton::PointTarget>{});
                 const auto& r = solved.result;
                 h.posed = model->poseRotations(toCv(r.world), {r.root.x(), r.root.y(), r.root.z()}, shown);
                 record["c5"] = bodyFitRecord(*fit, solved);
+                if (plant) record["c6"] = plantRecord(*plant, t, fit->solver.rig(), r, Eigen::Vector3d::Zero());
             } else {
                 h.posed = model->poseRotations(rotations, {root.x(), root.y(), root.z()}, shown);
             }
-            logPosed(h, fit ? "native_c5" : "native", record, index, rigSigns);
+            logPosed(h, plant ? "native_c6" : fit ? "native_c5" : "native", record, index, rigSigns);
         } else if (model) {
             posePlayer(h, *model, record, index, rigSigns);
         }
-        if (views.isOpened()) views.write(meshViews(*model, *h.posed, index,
-                                                       fit ? "Native + whole body (C5)" : transfer ? "Native rotations (C4)" : "C2 joint limits"));
+        if (views.isOpened())
+            views.write(meshViews(*model, *h.posed, index,
+                                  plant ? "Native + planted feet (C6)" : fit ? "Native + whole body (C5)"
+                                  : transfer ? "Native rotations (C4)" : "C2 joint limits"));
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }
@@ -915,6 +1116,8 @@ int run(const Args& args) {
     std::optional<Motion> motion;
     std::optional<PitchNative> native;
     std::optional<BodyFit> pitchFit;
+    std::optional<Planting> plant;
+    std::map<std::size_t, std::size_t> plantAt;   ///< motion frame -> planting entry
     if (args.nativePose && args.motion.empty()) throw std::runtime_error("--pose native needs --motion");
     if (!args.motion.empty()) {
         std::string why;
@@ -933,6 +1136,28 @@ int run(const Args& args) {
             if (args.solve) {
                 pitchFit = bodyFit(motion->source, *playerModel);
                 std::cout << "Whole-body constraints (C5) on; picture points are GEM-X's own keypoints\n";
+            }
+            if (args.plant) {
+                // Plan over the placed frames; a gap or an unplaced frame starts a new shot.
+                plant = planting(*playerModel, motion->source.fps, false);
+                std::optional<int> previous;
+                for (std::size_t at = 0; at < motion->source.frames.size(); ++at) {
+                    const auto& placed = motion->placed.frames[at];
+                    const auto joints = placed.placed ? kineticaJoints(motion->source, placed) : std::nullopt;
+                    if (!joints) {
+                        previous.reset();
+                        continue;
+                    }
+                    const auto& hips = (*joints)[0];
+                    const int frame = motion->source.frames[at].frame;
+                    plantAt[at] = plant->obs.size();
+                    addPlantFrame(*plant, native->transfer, native->transfer.transfer(native->rotation[at]),
+                                  Eigen::Vector3d(hips.x, hips.y,
+                                                  hips.z * native->transfer.heightRatio() / motion->placed.bodyScale),
+                                  motion->source, placed.contact, frame, !previous || *previous != frame - 1);
+                    previous = frame;
+                }
+                finishPlanting(*plant);
             }
         }
     }
@@ -1241,14 +1466,30 @@ int run(const Args& args) {
                                     rotations[static_cast<std::size_t>(j)](a, b) = g[static_cast<std::size_t>(j)](a, b);
                         std::array<bool, JOINT_COUNT> shown;
                         shown.fill(true);
-                        const double hipsHeight = hips.z * native->transfer.heightRatio() / motion->placed.bodyScale;
+                        double hipsHeight = hips.z * native->transfer.heightRatio() / motion->placed.bodyScale;
+                        // C6: the root change moves the body on the pitch; the
+                        // solver works relative to the (moved) hips.
+                        const auto planted = plant ? plantAt.find(at) : plantAt.end();
+                        Eigen::Vector3d toSolver(hips.x, hips.y, 0);
+                        if (planted != plantAt.end()) {
+                            const Eigen::Vector3d& off = plant->plan.offset[planted->second];
+                            toSolver += Eigen::Vector3d(off.x(), off.y(), 0);
+                            hipsHeight += off.z();
+                            h.ground = Vec2(static_cast<float>(toSolver.x()), static_cast<float>(toSolver.y()));
+                            if (view.cut && !plant->breaks[planted->second]) m["c6_cut_inside_plan"] = true;
+                        }
                         if (pitchFit) {
                             const auto solved = solveBody(*pitchFit, index, g, Eigen::Vector3d(0, 0, hipsHeight),
                                                           native->playback.camera[at], native->toPitch[at].transpose(),
-                                                          native->transfer.heightRatio(), source);
+                                                          native->transfer.heightRatio(), source,
+                                                          planted != plantAt.end()
+                                                              ? plantTargets(*plant, planted->second, toSolver)
+                                                              : std::vector<hm::skeleton::PointTarget>{});
                             const auto& r = solved.result;
                             h.posed = playerModel->poseRotations(toCv(r.world), {r.root.x(), r.root.y(), r.root.z()}, shown);
                             m["c5"] = bodyFitRecord(*pitchFit, solved);
+                            if (planted != plantAt.end())
+                                m["c6"] = plantRecord(*plant, planted->second, pitchFit->solver.rig(), r, toSolver);
                         } else {
                             h.posed = playerModel->poseRotations(rotations, {0.0, 0.0, hipsHeight}, shown);
                         }
@@ -1277,7 +1518,7 @@ int run(const Args& args) {
                                        {"pitch_m", std::move(positions)},
                                        {"check_vs_saved_mm", native->playback.checkMm[at]},
                                        {"check_vs_placed_mm", native->placedMm[at]}};
-                        logPosed(h, pitchFit ? "native_c5" : "native", m, index, rigSigns);
+                        logPosed(h, plant ? "native_c6" : pitchFit ? "native_c5" : "native", m, index, rigSigns);
                     } else {
                         posePlayer(h, *playerModel, m, index, rigSigns);
                     }

@@ -898,6 +898,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                     {"box_px", box(source.box)}, {"joints_body_m", joints}};
         if (native) {
             h.nativePose = true;
+            h.rigLabel = plant ? "Native + planted feet (C6)" : fit ? "Native + whole body (C5)" : "";
             for (const auto& [joint, column] : native->marks) {
                 const auto& p = native->upright[t][static_cast<std::size_t>(joint)];
                 const Eigen::Vector3d e = p + 0.09 * native->uprightRotation[t][static_cast<std::size_t>(joint)].col(column);
@@ -1494,6 +1495,9 @@ int run(const Args& args) {
                             h.posed = playerModel->poseRotations(rotations, {0.0, 0.0, hipsHeight}, shown);
                         }
                         h.nativePose = true;
+                        h.rigLabel = planted != plantAt.end() ? "Native + planted feet (C6)"
+                                     : pitchFit              ? "Native + whole body (C5)"
+                                                             : "";
                         for (const auto& [joint, column] : native->playback.marks) {
                             const auto& p = native->position[at][static_cast<std::size_t>(joint)];
                             const Eigen::Vector3d e = p + 0.09 * rot[static_cast<std::size_t>(joint)].col(column);

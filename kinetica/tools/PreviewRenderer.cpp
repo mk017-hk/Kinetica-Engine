@@ -258,8 +258,11 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
         if (model) {
             if (motion->posed) model->draw(body, *motion->posed, bodyView);
             else model->draw(body, model->pose(poseTargets(motion->body)), bodyView);
-            text(body, motion->nativePose && motion->posed ? "Native rotations (C4)"
-                       : model->mode() == RigMode::Fixed ? "C1 fixed bones" : "C2 joint limits", {14, 448}, .48, muted);
+            text(body, !motion->rigLabel.empty()                ? motion->rigLabel
+                       : motion->nativePose && motion->posed      ? std::string("Native rotations (C4)")
+                       : model->mode() == RigMode::Fixed          ? std::string("C1 fixed bones")
+                                                                  : std::string("C2 joint limits"),
+                 {14, 448}, .48, muted);
         } else {
             const Kit kit = sampleKit(video, cocoPixels(*motion, video));
             renderBody(body, motion->body, kit, bodyView);

@@ -41,6 +41,7 @@ struct MotionHero {
     /// the same axes as `body`, that turn with the bone's measured twist.
     std::vector<std::pair<hm::Vec3, hm::Vec3>> twistMarks;
     bool nativePose = false;
+    std::string rigLabel;   ///< what drives the player, shown under it; empty: from the rig mode
 };
 
 constexpr int width = 1920, height = 1080;

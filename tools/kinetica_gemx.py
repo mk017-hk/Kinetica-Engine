@@ -549,9 +549,19 @@ def body_geometry(result, soma: Path, device="cpu"):
             "scale_params": params["scale_params"].mean(1, keepdim=True),
         }
         out = geometry(rest)
+        # The skeleton native rotations are played on: SOMA's T-pose joint
+        # orientations and this body's rest offsets (see tools/rig/native.py).
+        skeleton = geometry.body_model(**{k: v[0] for k, v in rest.items()}, pose2rot=True,
+                                       return_joints_only=True, repose_to_bind_pose=True)
+        runtime = geometry.body_model.runtime
+        orient = runtime.procedural_transforms.source_joint_orient.double().cpu().numpy()
+        offsets = native.rest_offsets(skeleton["transforms"].double().cpu().numpy())[0]
     rest_joints = out["joints"][0, 0].numpy().astype(np.float64)
     vertices = out["vertices"][0, 0].numpy().astype(np.float64)
-    return joints, rest_joints, vertices
+    if (list(runtime.public_joint_names) != ["Root"] + native.NAMES
+            or runtime.batched_skinning.source_global_translation_joint_idx != 1):
+        raise Refusal("SOMA's public skeleton differs from the one native playback expects")
+    return joints, rest_joints, vertices, {"joint_orient": orient, "rest_offsets_m": offsets}
 
 
 def assumed_camera(count, width, height, focal=None):
@@ -563,13 +573,18 @@ def assumed_camera(count, width, height, focal=None):
             np.zeros((count, 3)), [False] * count)
 
 
-def upright_joints(joints_cam, world, names, above_sole):
-    """Align to estimated gravity. Floor spread is P90 minus P10 of the lowest sole."""
+def upright_joints(joints_cam, world, names, above_sole, return_transforms=False):
+    """Align to estimated gravity. Floor spread is P90 minus P10 of the lowest sole.
+
+    With return_transforms, also return each frame's levelling rotation and
+    offset: upright = rotation @ camera + offset (rows of rotation are the
+    upright x, y, z axes in camera coordinates)."""
     if (joints_cam.shape != world.shape or joints_cam.shape[1:] != (len(names), 3)
             or not np.isfinite(world).all() or not np.isfinite(joints_cam).all()):
         raise Refusal("Invalid body-only geometry")
     index = {n: i for i, n in enumerate(names)}
     out = np.zeros_like(joints_cam)
+    rotations = np.zeros((len(joints_cam), 3, 3))
     lowest = []
     for t in range(len(joints_cam)):
         # The rotation taking this frame's camera-space body onto the world body.
@@ -587,6 +602,7 @@ def upright_joints(joints_cam, world, names, above_sole):
         ahead /= np.linalg.norm(ahead)
         left = np.cross(up, ahead)
         frame = np.stack([ahead, left, up])                    # rows: new x, y, z
+        rotations[t] = frame
         out[t] = joints_cam[t] @ frame.T
         soles = [out[t, index[n], 2] - above_sole[n] for n in FOOT_JOINTS]
         lowest.append(min(soles))
@@ -595,7 +611,11 @@ def upright_joints(joints_cam, world, names, above_sole):
     out[..., 2] -= floor
     hips = out[:, index["Hips"], :2].copy()
     out[..., :2] -= hips[:, None, :]
-    return out, float(np.percentile(lowest, 90) - floor) * 100.0
+    spread = float(np.percentile(lowest, 90) - floor) * 100.0
+    if not return_transforms:
+        return out, spread
+    offsets = np.concatenate([-hips, np.full((len(out), 1), -floor)], axis=1)
+    return out, spread, rotations, offsets
 
 
 def rest_measurements(rest_joints, vertices, names):
@@ -697,13 +717,14 @@ def main(argv=None) -> int:
     if len(contact_joints) != len(CONTACT_NAMES):
         raise Refusal("this GEM-X version reports a different set of contacts")
     _, soma = gemx_paths(args.models)
-    joints, rest_joints, vertices = body_geometry(result, soma, device)
+    joints, rest_joints, vertices, soma_rest = body_geometry(result, soma, device)
     standing, above_sole = rest_measurements(rest_joints, vertices, names)
     contacts = torch.sigmoid(result["static_conf_logits"][0]).numpy()
 
     if args.body_only:
-        world, _, _ = body_geometry({"pred_soma_params_incam": result["pred_soma_params_global"]}, soma, device)
-        upright, spread = upright_joints(joints, world, names, above_sole)
+        world = body_geometry({"pred_soma_params_incam": result["pred_soma_params_global"]}, soma, device)[0]
+        upright, spread, level, level_offset = upright_joints(joints, world, names, above_sole,
+                                                              return_transforms=True)
 
     # How well GEM-X's 3D joints land on its own 2D observations.
     projected = joints[..., :2] / joints[..., 2:3] * K[:, None, [0, 1], [0, 1]] + K[:, None, [0, 1], [2, 2]]
@@ -757,6 +778,23 @@ def main(argv=None) -> int:
     }
     params = {k: v.detach().cpu().numpy() for k, v in result["pred_soma_params_incam"].items()
               if k in ("global_orient", "body_pose", "transl", "scale_params", "identity_coeffs")}
+    decoded = native.forward_kinematics(
+        native.native_local_rotations(params["global_orient"][0], params["body_pose"][0], soma_rest["joint_orient"]),
+        soma_rest["rest_offsets_m"], params["transl"][0])[:, 1:, :3, 3]
+    native_mm = float(np.abs(decoded - joints).max() * 1000) if len(decoded) == len(joints) else np.inf
+    if not native_mm <= 1.0:
+        raise Refusal(f"Native rotations do not reproduce SOMA's joints (worst {native_mm:.3f} mm)")
+    log(f"native rotations reproduce SOMA's joints to {native_mm:.4f} mm")
+    out["soma_rest"] = {
+        "space": "SOMA public skeleton with virtual Root first; metres; column vectors",
+        "convention": "L[j] = O[parent]^T exp(aa[j]) O[j]; world[j] = world[parent] [L[j] | t[j]]; "
+                      "t[Hips] = transl; Root identity",
+        "public_joint_names": ["Root"] + native.NAMES,
+        "public_parents": native.PUBLIC_PARENTS,
+        "joint_orient": soma_rest["joint_orient"].reshape(-1, 9).tolist(),
+        "rest_offsets_m": soma_rest["rest_offsets_m"].tolist(),
+    }
+    out["diagnostics"]["native_vs_soma_mm_max"] = native_mm
     channels = native.prediction_channels(params, keypoints, [clip.pts_ms[i] for i in range(len(frames))])
     for i, f in enumerate(frames):
         out["frames"].append({
@@ -778,7 +816,9 @@ def main(argv=None) -> int:
             "joints_cam_m": joints[i].tolist(),
         })
         if args.body_only:
-            out["frames"][-1].update(joints_upright_m=upright[i].tolist(), fingerprint=rows[f]["fingerprint"])
+            out["frames"][-1].update(joints_upright_m=upright[i].tolist(), fingerprint=rows[f]["fingerprint"],
+                                     upright_from_camera={"rotation": level[i].ravel().tolist(),
+                                                          "offset_m": level_offset[i].tolist()})
     if args.body_only:
         out["diagnostics"]["floor_disagreement_cm"] = spread
     native.validate_layout(out)

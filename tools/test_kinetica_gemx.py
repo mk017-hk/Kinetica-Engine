@@ -193,6 +193,19 @@ class BodyOnlyTest(unittest.TestCase):
         with self.assertRaises(gx.Refusal):
             gx.upright_joints(camera * 0, world, names, sole)
 
+    def test_saved_levelling_reproduces_the_upright_joints(self):
+        names = ["Hips"] + gx.FOOT_JOINTS
+        sole = dict.fromkeys(gx.FOOT_JOINTS, .05)
+        world = np.array([[[0, 1, 0]] + [[x, .05, z] for x in [-.1, .1] for z in [0, .1, .2]]])
+        world = np.concatenate([world, world + [2, .1, 4]])
+        camera = world @ turn_about_z(25) + [0, 0, 10]
+        result, spread, rotation, offset = gx.upright_joints(camera, world, names, sole, return_transforms=True)
+        self.assertEqual(spread, gx.upright_joints(camera, world, names, sole)[1])
+        for t in range(len(camera)):
+            np.testing.assert_allclose(rotation[t] @ rotation[t].T, np.eye(3), atol=1e-12)
+            self.assertAlmostEqual(np.linalg.det(rotation[t]), 1.0)
+            np.testing.assert_allclose(camera[t] @ rotation[t].T + offset[t], result[t], atol=1e-12)
+
 
 if __name__ == "__main__":
     unittest.main()

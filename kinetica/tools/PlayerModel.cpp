@@ -1,5 +1,6 @@
 #include "PlayerModel.h"
 #include "SurfaceConstraints.h"
+#include "RotationSkin.h"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/core/utility.hpp>
@@ -397,6 +398,7 @@ struct ModelData {
     std::vector<Texture> textures;
     RestRig rig;
     SurfaceConstraints surface;
+    std::unique_ptr<RotationSkin> rotationSkin;
     double height = 0;
 };
 
@@ -593,6 +595,14 @@ void load(ModelData& m, const std::string& path) {
     }
     if (m.triangles.empty()) refuse(path, "it has no mesh");
     m.surface.prepare(m.rest, m.triangles);
+    if (doc.contains("asset") && doc["asset"].contains("extras")) {
+        const auto& extras = doc["asset"]["extras"];
+        if (extras.is_object() && extras.contains("kineticaSkin") && extras["kineticaSkin"] == "fitted-kit-v1") {
+            m.surface.orderForSkinning();
+            m.rotationSkin = std::make_unique<RotationSkin>();
+            m.rotationSkin->prepare(m.surface, .09);
+        }
+    }
 
     m.dominant.resize(m.rest.size());
     for (std::size_t v = 0; v < m.rest.size(); ++v) {
@@ -945,6 +955,8 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
         if (rigid[j]) dual[j] = DualQuaternion::of(G[j], t);
     }
     const bool blendTurns = skinning_ == Skinning::DualQuaternion;
+    std::vector<DualQuaternion> turns;
+    if (m.rotationSkin && blendTurns) turns.resize(m.rest.size());
     out.skinning = skinning_;
     const std::size_t n = m.rest.size();
     out.positions.resize(n);
@@ -958,6 +970,7 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
         for (int k = 0; k < 4 && !linear; ++k)
             if (m.weights[v][k] > 0 && !rigid[m.joints[v][static_cast<std::size_t>(k)]]) linear = true;
         if (linear) {
+            turns.clear();
             for (int k = 0; k < 4; ++k) {
                 const float w = m.weights[v][k];
                 if (w <= 0) continue;
@@ -978,6 +991,7 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
                 sum.add(d, first->real.dot(d.real) < 0 ? -static_cast<double>(w) : static_cast<double>(w));
             }
             p = sum.apply(xr);
+            if (!turns.empty()) turns[v] = sum;
             nv = sum.turn(nr);
         }
         out.positions[v] = cv::Vec3f(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
@@ -992,6 +1006,25 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
         if (!m.rig.ends[e]) return std::nullopt;
         return posed ? pose.ends[e] : *m.rig.ends[e];
     };
+    const bool fitted = !turns.empty();
+
+    if (fitted) {
+        out.beforeFit = m.surface.stretch(out.positions);
+        m.rotationSkin->pose(m.surface, m.rest, turns, out.positions);
+        std::vector<SurfaceConstraints::Support> supports;
+        for (std::size_t v = 0; v < n; ++v) {
+            const auto j = m.dominant[v];
+            const auto restEnd = boneEnd(j, false), posedEnd = boneEnd(j, true);
+            if (!restEnd || !posedEnd) continue;
+            const double radius = fromSegment(m.rest[v], m.rig.joints[j], *restEnd);
+            const V axis = *posedEnd - pose.joints[j];
+            if (axis.dot(axis) < 1e-10) continue;
+            const V offset = V(out.positions[v]) - pose.joints[j];
+            const V centre = pose.joints[j] + axis * std::clamp(offset.dot(axis) / axis.dot(axis), 0., 1.);
+            supports.push_back({v, cv::Vec3f(centre), static_cast<float>(.968 * radius)});
+        }
+        m.surface.constrain(out.positions, supports);
+    }
     std::vector<float> ratios;
     for (std::size_t v = 0; v < n; ++v) {
         float top = 0;
@@ -1014,9 +1047,9 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
         out.thickness = {at(0.5), at(0.05), *std::min_element(ratios.begin(), ratios.end())};
     }
     std::size_t worst = 0;
-    out.stretch = m.surface.stretch(out.positions, &worst);
+    out.stretch = m.surface.stretch(out.positions, &worst, &out.edgeRatio);
     if (worst < m.dominant.size()) out.stretchJoint = m.dominant[worst];
-    m.surface.relax(out.positions);
+    if (!fitted) m.surface.relax(out.positions);
     out.drawn.resize(m.triangles.size());
     for (std::size_t t = 0; t < m.triangles.size(); ++t) {
         const auto& tri = m.triangles[t].v;

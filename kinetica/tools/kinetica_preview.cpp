@@ -173,6 +173,11 @@ void logPosed(const preview::MotionHero& h, const std::string& rig, json& record
     record["rig"] = rig;
     record["rig_stretch"] = {{"median", h.posed->stretch[0]}, {"p95", h.posed->stretch[1]}, {"max", h.posed->stretch[2]},
                              {"worst_joint", h.posed->stretchJoint >= 0 ? JOINT_NAMES[h.posed->stretchJoint] : ""}};
+    record["rig_edge_ratio"] = {{"min", h.posed->edgeRatio[0]}, {"max", h.posed->edgeRatio[1]}};
+    if (h.posed->beforeFit) {
+        const auto& raw = *h.posed->beforeFit;
+        record["rig_stretch_before_fit"] = {{"median", raw[0]}, {"p95", raw[1]}, {"max", raw[2]}};
+    }
     record["rig_thickness"] = {{"median", h.posed->thickness[0]}, {"p5", h.posed->thickness[1]}, {"min", h.posed->thickness[2]}};
     record["rig_skinning"] = h.posed->skinning == preview::Skinning::DualQuaternion ? "dq" : "linear";
     auto& joints = record["rig_local_m"] = json::array();

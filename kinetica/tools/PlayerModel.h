@@ -78,6 +78,8 @@ struct PosedModel {
     /// Skinning's edge stretch |l / l_rest - 1| before the display mesh is
     /// relaxed: median, 95th percentile, worst.
     std::array<float, 3> stretch{};
+    std::array<float, 2> edgeRatio{1.f, 1.f};  ///< minimum and maximum posed/rest lengths
+    std::optional<std::array<float, 3>> beforeFit;   ///< uncorrected dual-quaternion strain
     int stretchJoint = -1;   ///< the joint the worst-stretched edge mostly follows
     /// For skin shared between joints (no joint over 90 %) at least 1 cm from
     /// its main bone: distance from that bone posed / at rest. 1 keeps its

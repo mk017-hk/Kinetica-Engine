@@ -1,5 +1,6 @@
 // The preview's player model loader refuses files it cannot use, with a reason.
 #include "../tools/PlayerModel.h"
+#include "../tools/RotationSkin.h"
 #include "../tools/SurfaceConstraints.h"
 
 #include <gtest/gtest.h>
@@ -515,4 +516,50 @@ TEST(PlayerModelSkinning, OppositeSignedTurnsBlendTheShortWayRound) {
         const cv::Vec3d want = turn(axis, -75) * (cv::Vec3d(dq.restPositions()[v]) - J[8]) + elbow;
         EXPECT_LT(cv::norm(cv::Vec3d(posed.positions[v]) - want), 1e-5);
     }
+}
+
+TEST(PlayerModelSkinning, FittedKitPreservesRigidMotionAndLimitsSeamStrain) {
+    struct Face { int v[3]; };
+    std::vector<cv::Vec3f> rest{{0,0,0}, {.03f,0,0}, {0,.03f,0}, {0,0,0}};
+    preview::SurfaceConstraints surface;
+    surface.prepare(rest, std::vector<Face>{{0,1,2}, {3,2,1}});
+    surface.orderForSkinning();
+    preview::RotationSkin skin;
+    skin.prepare(surface, .09);
+    struct QuarterTurn {
+        cv::Vec3d turn(const cv::Vec3d& p) const { return {-p[1], p[0], p[2]}; }
+    };
+    std::vector<QuarterTurn> turns(4);
+    auto posed = rest;
+    for (auto& p : posed) p = cv::Vec3f(-p[1]+1, p[0]+2, p[2]);
+    auto rigid = posed;
+    skin.pose(surface, rest, turns, posed);
+    surface.constrain(posed, {});
+    for (int i = 0; i < 4; ++i) EXPECT_LT(cv::norm(posed[i]-rigid[i]), 1e-5);
+    posed[1][1] += .03f;
+    std::array<float, 2> ratios;
+    surface.stretch(posed, nullptr, &ratios);
+    EXPECT_NEAR(ratios[1], 2, 1e-4);
+    skin.pose(surface, rest, turns, posed);
+    EXPECT_LT(surface.stretch(posed)[2], .1f);
+    posed[1][1] += .02f;
+    surface.constrain(posed, {});
+    EXPECT_LT(surface.stretch(posed)[2], .02f);
+    EXPECT_EQ(posed[0], posed[3]);
+    turns.pop_back();
+    EXPECT_THROW(skin.pose(surface, rest, turns, posed), std::invalid_argument);
+}
+
+TEST(PlayerModelSkinning, FittedPlayerUsesItsOwnSkinSolver) {
+    const auto path = std::filesystem::path("assets/player_model/player_rigged.glb");
+    ASSERT_TRUE(std::filesystem::exists(path));
+    preview::PlayerModel player(path.string(), preview::RigMode::Constrained, preview::Skinning::DualQuaternion);
+    std::array<cv::Matx33d, hm::JOINT_COUNT> rotations;
+    rotations.fill(cv::Matx33d::eye());
+    std::array<bool, hm::JOINT_COUNT> shown;
+    shown.fill(true);
+    const auto pose = player.poseRotations(rotations, player.restJoints()[0], shown);
+    ASSERT_TRUE(pose.beforeFit.has_value());
+    EXPECT_LT(pose.stretch[1], .001);
+    EXPECT_NEAR(pose.edgeRatio[1], 1., .005);
 }

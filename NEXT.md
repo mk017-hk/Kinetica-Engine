@@ -11,6 +11,44 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### C3 checkpoint (Claude Code, 16 December 2026)
+
+```text
+Owner approval and scope
+  Owner assigned C3–C10 implementation to Claude Code. Working on C3 only.
+Writer, reviewer and files claimed
+  Writer Claude Code; reviewer Codex. Claimed: BodyMotion.h/.cpp,
+  test_body_motion.cpp, tools/rig/native.py, tools/soma_reference.py,
+  tools/test_native_motion.py, kinetica_gemx.py (next), new
+  kinetica/src/skeleton native pose module (next).
+Branch, last code commit, pending edits and any running process
+  claude/m4-native-motion from origin/codex/m4-body-c2 (72f1ed2).
+  a9408e2 typed native data, c9fed64 reference decoder. No process running.
+Exact command, environment, exit status and strongest result
+  Linux x86-64, 4 CPU cores, no GPU, GCC, Release. hm_tests 426 passed.
+  python3 -m unittest tools/test_kinetica_gemx.py tools/test_native_motion.py
+  tools/test_rig_player_model.py: 35 OK.
+  Direct regeneration of AFC-MF-03 frames 2073-2169 (97 frames, 25 fps)
+  with tools/fast_preview.py --body-only --seed-px 2073:840,580 from the
+  original (SHA-256 80e47827...6675c), exit 0. motion.json SHA-256
+  d4deab0d...b375, self-fit median 12.4 px, P95 29.5 px (self-fit only).
+  tools/soma_reference.py on it, exit 0: decoder vs SOMA, 97 frames x 78
+  public joints, max 0.0018 mm and 0.00002 degrees (static shape);
+  saved joints_cam_m vs SOMA max 0.004 mm. Shape spread over the clip
+  1.3e-6 (identity and scale), so one rest skeleton per clip is exact
+  to 0.0015 mm. Joint orientations are not the identity (max entry
+  difference 2.0), so the bind pose is not a T-pose of identities.
+  Convention: L[j] = O[parent]^T exp(aa[j]) O[j]; world = world[parent]
+  [L | t]; Hips offset = transl once; virtual Root identity. Public
+  joint positions do not depend on procedural twist joints (mesh only).
+Failed checks, known limits and private evidence location
+  Private: scratchpad c3/direct (motion.json, result/), c3/reference.json.
+  No C2 vs native comparison yet. No independent annotations.
+Next single action, expected result and stop condition
+  Writer stores O and rest offsets and the levelling rotation; C++
+  native pose module reproduces the reference within 1 mm / 0.1 degree.
+```
+
 ## Direct video reconstruction • verified
 
 Owner correction: generate joint data with Kinetica from the source video.

@@ -202,3 +202,148 @@ def read_record(record):
     if not count:
         raise ValueError("No pitch placements")
     return source, scale
+
+
+# ---------------------------------------------------------------------------
+# Independent checks of native playback output (C3 review).
+#
+# One distance rule everywhere: the worst joint's straight-line (Euclidean)
+# distance. A joint 0.8 mm off on both x and y is 1.13 mm away and fails a
+# 1 mm limit, even though no single coordinate is 1 mm off.
+
+PLAYBACK_LIMIT_MM = 1.0
+PLAYBACK_LIMIT_DEG = 0.1
+
+
+def worst_joint_mm(a, b):
+    """Largest per-joint Euclidean distance between two (..., 3) arrays, millimetres."""
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    if a.shape != b.shape or a.shape[-1] != 3:
+        raise ValueError(f"Cannot compare joints shaped {a.shape} and {b.shape}")
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        return np.inf
+    return float(np.linalg.norm(a - b, axis=-1).max(initial=0.0) * 1000)
+
+
+def matrices_from_wxyz(q):
+    """Unit quaternions (..., 4) as {w, x, y, z} to rotation matrices."""
+    q = np.asarray(q, dtype=np.float64)
+    w, x, y, z = np.moveaxis(q, -1, 0)
+    return np.stack([
+        np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], -1),
+        np.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], -1),
+        np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1)], -2)
+
+
+def negative_steps(q):
+    """Where consecutive quaternions (T, J, 4) point to opposite hemispheres: (frame, joint) pairs."""
+    q = np.asarray(q, dtype=np.float64)
+    t, j = np.nonzero(np.sum(q[1:] * q[:-1], axis=-1) < 0)
+    return list(zip((t + 1).tolist(), j.tolist()))
+
+
+def fit_rigid(source, target):
+    """Proper rotation R and offset c with R source + c ~ target (Kabsch, no mirror)."""
+    source, target = np.asarray(source, float), np.asarray(target, float)
+    a, b = source - source.mean(0), target - target.mean(0)
+    u, s, vt = np.linalg.svd(b.T @ a)
+    if len(source) < 3 or s[1] < 1e-9:
+        raise ValueError("Cannot fit a rigid motion to fewer than three non-collinear joints")
+    d = np.diag([1.0, 1.0, np.sign(np.linalg.det(u @ vt))])
+    r = u @ d @ vt
+    return r, target.mean(0) - r @ source.mean(0)
+
+
+def _unit_quaternions(rows, key, joints, frame_ids):
+    try:
+        q = np.asarray([r["native"][key] for r in rows], dtype=np.float64)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Native {key} is missing or ragged") from error
+    if q.shape != (len(rows), joints, 4) or not np.isfinite(q).all():
+        raise ValueError(f"Native {key} should be {joints} finite {{w,x,y,z}} per frame, got {q.shape}")
+    norm = np.abs(np.linalg.norm(q, axis=-1) - 1)
+    if norm.max() > 1e-6:
+        t, j = np.unravel_index(norm.argmax(), norm.shape)
+        raise ValueError(f"Native {key} is not a unit quaternion at frame {frame_ids[t]}, joint {j}")
+    flips = negative_steps(q)
+    if flips:
+        t, j = flips[0]
+        raise ValueError(f"Native {key} changes sign at frame {frame_ids[t]}, joint {j} "
+                         f"({len(flips)} sign reversals)")
+    return q
+
+
+def check_playback(document, rows):
+    """Rebuild native playback from the motion file alone and compare every logged value.
+
+    `document` is a body-only motion with soma_rest and native SOMA
+    parameters; `rows` are the preview's frames.jsonl rows for it. Every
+    frame needs a native block. Positions must agree to 1 mm (Euclidean),
+    rotations to 0.1 degrees, quaternions must be unit length and keep
+    their sign from frame to frame. Raises ValueError naming the frame.
+    """
+    rest = document.get("soma_rest")
+    if rest is None:
+        raise ValueError("Native playback needs soma_rest in the motion file")
+    frames = document["frames"]
+    frame_ids = [f["frame"] for f in frames]
+    if [r["frame"] for r in rows] != frame_ids:
+        raise ValueError("Native playback does not cover exactly the motion's frames")
+    missing = [r["frame"] for r in rows if "native" not in r]
+    if missing:
+        raise ValueError(f"No native playback at frame {missing[0]} ({len(missing)} frames missing)")
+    count, joints = len(frames), len(PUBLIC_PARENTS)
+    orient = np.asarray(rest["joint_orient"], dtype=np.float64).reshape(joints, 3, 3)
+    offsets = np.asarray(rest["rest_offsets_m"], dtype=np.float64)
+    soma = [f["soma_incam"] for f in frames]
+    local = native_local_rotations([s["global_orient"] for s in soma], [s["body_pose"] for s in soma], orient)
+    world = forward_kinematics(local, offsets, [s["transl"] for s in soma])
+    camera = np.asarray([f["joints_cam_m"] for f in frames], dtype=np.float64)
+    saved_mm = np.linalg.norm(world[:, 1:, :3, 3] - camera, axis=-1).max(axis=1) * 1000
+    if not saved_mm.max() <= PLAYBACK_LIMIT_MM:
+        raise ValueError(f"Native rotations miss the saved joints by {saved_mm.max():.3f} mm "
+                         f"at frame {frame_ids[int(saved_mm.argmax())]}")
+    upright_saved = np.asarray([f["joints_upright_m"] for f in frames], dtype=np.float64)
+    level_r, level_c, recovered = [], [], False
+    for i, f in enumerate(frames):
+        if "upright_from_camera" in f:
+            level_r.append(np.asarray(f["upright_from_camera"]["rotation"], float).reshape(3, 3))
+            level_c.append(np.asarray(f["upright_from_camera"]["offset_m"], float))
+        else:
+            r, c = fit_rigid(camera[i], upright_saved[i])
+            level_r.append(r), level_c.append(c)
+            recovered = True
+    level_r, level_c = np.asarray(level_r), np.asarray(level_c)
+    levelled = np.einsum("tab,tjb->tja", level_r, camera) + level_c[:, None]
+    if not worst_joint_mm(levelled, upright_saved) <= PLAYBACK_LIMIT_MM:
+        raise ValueError("The levelling does not turn the camera joints into the upright joints")
+    expect_p = np.einsum("tab,tjb->tja", level_r, world[..., :3, 3]) + level_c[:, None]
+    expect_r = level_r[:, None] @ world[..., :3, :3]
+
+    logged_local = _unit_quaternions(rows, "local_wxyz", joints, frame_ids)
+    logged_world = _unit_quaternions(rows, "upright_wxyz", joints, frame_ids)
+    try:
+        logged_p = np.asarray([r["native"]["upright_m"] for r in rows], dtype=np.float64)
+    except (KeyError, ValueError) as error:
+        raise ValueError("Native upright_m is missing or ragged") from error
+    if logged_p.shape != (count, joints, 3) or not np.isfinite(logged_p).all():
+        raise ValueError(f"Native upright_m should be {joints} finite points per frame, got {logged_p.shape}")
+    report = {"frames": count, "levelling": "recovered" if recovered else "saved",
+              "saved_joints_mm_max": float(saved_mm.max())}
+    for name, a, b in (("local_wxyz", matrices_from_wxyz(logged_local), local),
+                       ("upright_wxyz", matrices_from_wxyz(logged_world), expect_r)):
+        angle = rotation_angle_deg(a, b)
+        if not angle.max() <= PLAYBACK_LIMIT_DEG:
+            t, j = np.unravel_index(angle.argmax(), angle.shape)
+            raise ValueError(f"Native {name} is {angle.max():.3f} degrees off at frame {frame_ids[t]}, joint {j}")
+        report[f"{name}_deg_max"] = float(angle.max())
+    distance = np.linalg.norm(logged_p - expect_p, axis=-1) * 1000
+    if not distance.max() <= PLAYBACK_LIMIT_MM:
+        t, j = np.unravel_index(distance.argmax(), distance.shape)
+        raise ValueError(f"Native upright_m is {distance.max():.3f} mm off at frame {frame_ids[t]}, joint {j}")
+    report["upright_m_mm_max"] = float(distance.max())
+    for r, mm in zip(rows, saved_mm):
+        logged = r["native"].get("check_vs_saved_mm")
+        if logged is None or not abs(logged - mm) <= 0.01:
+            raise ValueError(f"Native check_vs_saved_mm disagrees with the rebuilt joints at frame {r['frame']}")
+    return report

@@ -17,8 +17,10 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def check(directory, motion=None):
+def check(directory, motion=None, require_native=False):
     expected = {}
+    document = None
+    body_rows = []
     upright = {}
     body_only = None
     rig_samples = []
@@ -67,14 +69,21 @@ def check(directory, motion=None):
                 joints = np.asarray(row["joints_body_m"])
                 require(joints.shape == (22, 3) and np.isfinite(joints).all(), f"Bad joints at {frame}")
                 # Native playback rebuilds the joints from GEM-X's rotations,
-                # so they agree with the saved ones to its 1 mm gate, not bit for bit.
+                # so they agree with the saved ones to its 1 mm gate, not bit
+                # for bit. Its full output is rebuilt and checked after the loop.
                 native_row = row.get("native")
                 if native_row is not None:
-                    require(0 <= native_row["check_vs_saved_mm"] <= 1.0, f"Native joints off by more than 1 mm at {frame}")
+                    from rig.skin import SOURCE
                     counts["native"] = counts.get("native", 0) + 1
+                    shown = np.asarray(native_row.get("upright_m", []), dtype=float)
+                    require(shown.ndim == 2 and shown.shape[0] > max(SOURCE) + 1 and
+                            native.worst_joint_mm(joints, shown[np.asarray(SOURCE) + 1]) <= 1e-3,
+                            f"Drawn joints differ from the native joints at {frame}")
+                body_rows.append(row)
                 if motion is not None:
+                    limit = native.PLAYBACK_LIMIT_MM if native_row else 1e-3
                     require(expected.pop(frame, None) is False and
-                            np.allclose(joints, upright[frame], atol=1e-3 if native_row else 1e-6, rtol=0),
+                            native.worst_joint_mm(joints, upright[frame]) <= limit,
                             f"Body mismatch at {frame}")
                 counts["frames"] += 1
                 counts["populated"] += 1
@@ -166,9 +175,25 @@ def check(directory, motion=None):
                 require(np.min(cosine) >= math.cos(math.radians(limit)) - 1e-6,
                         f"Joint {j} exceeds flexion limit")
         counts["rig_frames"] = len(p)
+    if rig_samples:
+        # Rotations exported frame by frame keep their sign within a run of
+        # consecutive frames, so interpolating them never takes the long way.
+        frames_with_rig = [r["frame"] for r in body_rows] if body_only else None
+        rotations = [r.get("rig_rotations_wxyz") for r in body_rows] if body_only else []
+        if body_only and all(q is not None for q in rotations):
+            flips = native.negative_steps(np.asarray(rotations, dtype=float))
+            require(not flips, f"rig_rotations_wxyz changes sign at frame "
+                    f"{frames_with_rig[flips[0][0]] if flips else ''}")
     if body_only:
         require(counts["frames"] and not expected, "Missing body frames")
+        if require_native or counts.get("native"):
+            require(document is not None, "Checking native playback needs --motion")
+            try:
+                counts["native_check"] = native.check_playback(document, body_rows)
+            except ValueError as error:
+                raise ValueError(f"Native playback: {error}") from error
         return dict(**counts, fps=fps, body_only=True)
+    require(not require_native, "Native playback is body-only so far")
     require(errors, "No lifted poses")
     if motion is not None:
         require(not expected and placed, "Missing motion frames or no placed body")
@@ -182,5 +207,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--motion", type=Path, help="also check motion coverage and the 22 joints")
+    parser.add_argument("--native", action="store_true",
+                        help="require native playback on every frame and rebuild it from --motion")
     args = parser.parse_args()
-    print(json.dumps(check(args.directory, args.motion), indent=2))
+    print(json.dumps(check(args.directory, args.motion, args.native), indent=2))

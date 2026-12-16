@@ -781,8 +781,8 @@ def main(argv=None) -> int:
     decoded = native.forward_kinematics(
         native.native_local_rotations(params["global_orient"][0], params["body_pose"][0], soma_rest["joint_orient"]),
         soma_rest["rest_offsets_m"], params["transl"][0])[:, 1:, :3, 3]
-    native_mm = float(np.abs(decoded - joints).max() * 1000) if len(decoded) == len(joints) else np.inf
-    if not native_mm <= 1.0:
+    native_mm = native.worst_joint_mm(decoded, joints) if decoded.shape == joints.shape else np.inf
+    if not native_mm <= native.PLAYBACK_LIMIT_MM:
         raise Refusal(f"Native rotations do not reproduce SOMA's joints (worst {native_mm:.3f} mm)")
     log(f"native rotations reproduce SOMA's joints to {native_mm:.4f} mm")
     out["soma_rest"] = {

@@ -751,3 +751,18 @@ TEST(NativeSoma, RefusesLevellingThatDoesNotMatchTheUprightJoints) {
     file["frames"][0]["upright_from_camera"]["rotation"] = {0, 0, 1, 1, 0, 0, 0, -1, 0};  // determinant -1
     EXPECT_NE(refusal(file).find("levelling rotation is a mirror"), std::string::npos);
 }
+
+TEST(NativeSoma, LevellingToleranceIsStraightLineDistance) {
+    // 0.08 mm on both x and y: no single coordinate reaches the 0.1 mm limit,
+    // but the joint is 0.113 mm away, so it is refused. 0.07 mm each (0.099 mm) passes.
+    const auto shifted = [](double each) {
+        auto file = nativeFileWithRest();
+        auto& offset = file["frames"][1]["upright_from_camera"]["offset_m"];
+        offset[0] = offset[0].get<double>() + each;
+        offset[1] = offset[1].get<double>() + each;
+        return file;
+    };
+    EXPECT_NE(refusal(shifted(0.8e-4)).find("levelling does not turn"), std::string::npos);
+    std::string why;
+    EXPECT_TRUE(parseBodyMotion(shifted(0.7e-4).dump(), &why).has_value()) << why;
+}

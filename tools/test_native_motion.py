@@ -229,3 +229,154 @@ class CompareNativeTests(unittest.TestCase):
             path.write_text(json.dumps({"frame": 1, "native": {}}) + "\n")
             with self.assertRaisesRegex(ValueError, "--pose native and --player-model"):
                 self.c.load(path)
+
+
+def _matrix_to_wxyz(m):
+    """Rotation matrices (..., 3, 3) to {w, x, y, z}, sign chosen per matrix as an exporter might."""
+    m = np.asarray(m, float)
+    out = np.zeros(m.shape[:-2] + (4,))
+    flat_m, flat_q = m.reshape(-1, 3, 3), out.reshape(-1, 4)
+    for i, r in enumerate(flat_m):
+        w = np.sqrt(max(0.0, 1 + np.trace(r))) / 2
+        x = np.copysign(np.sqrt(max(0.0, 1 + r[0, 0] - r[1, 1] - r[2, 2])) / 2, r[2, 1] - r[1, 2])
+        y = np.copysign(np.sqrt(max(0.0, 1 - r[0, 0] + r[1, 1] - r[2, 2])) / 2, r[0, 2] - r[2, 0])
+        z = np.copysign(np.sqrt(max(0.0, 1 - r[0, 0] - r[1, 1] + r[2, 2])) / 2, r[1, 0] - r[0, 1])
+        q = np.array([w, x, y, z]) / np.linalg.norm([w, x, y, z])
+        flat_q[i] = -q if i % 3 == 1 else q          # arbitrary signs
+    return out
+
+
+def _continuous(q):
+    q = q.copy()
+    for t in range(1, len(q)):
+        q[t][np.sum(q[t] * q[t - 1], -1) < 0] *= -1
+    return q
+
+
+class CheckPlaybackTests(unittest.TestCase):
+    """The checker rebuilds native playback from the motion file alone (C3 review finding 1)."""
+
+    def setUp(self):
+        rng = np.random.default_rng(3)
+        joints, count = len(native.PUBLIC_PARENTS), 6
+        orient = native.rotation_matrices(rng.normal(size=(joints, 3)) * 0.7)
+        orient[0] = np.eye(3)
+        offsets = rng.normal(size=(joints, 3)) * 0.08
+        go = rng.normal(size=(count, 3)) * 0.5
+        go[:, 2] = np.linspace(-2.9, 3.1, count)          # heading crosses 180 degrees
+        pose = rng.normal(size=(count, 228)) * 0.3
+        transl = np.c_[rng.normal(size=(count, 2)) * 0.1, np.full(count, 9.0)]
+        local = native.native_local_rotations(go, pose, orient)
+        world = native.forward_kinematics(local, offsets, transl)
+        camera = world[:, 1:, :3, 3]
+        level = native.rotation_matrices(np.array([1.3, 0.2, -0.4]))
+        shift = np.array([0.5, -0.2, 1.1])
+        upright = camera @ level.T + shift
+        self.doc = {"soma_rest": {"joint_orient": orient.reshape(-1, 9).tolist(),
+                                  "rest_offsets_m": offsets.tolist()},
+                    "frames": [{"frame": 100 + t,
+                                "soma_incam": {"global_orient": go[t].tolist(), "body_pose": pose[t].tolist(),
+                                               "transl": transl[t].tolist()},
+                                "joints_cam_m": camera[t].tolist(), "joints_upright_m": upright[t].tolist(),
+                                "upright_from_camera": {"rotation": level.ravel().tolist(),
+                                                        "offset_m": shift.tolist()}}
+                               for t in range(count)]}
+        self.raw_world = _matrix_to_wxyz(level @ world[..., :3, :3])
+        local_q = _continuous(_matrix_to_wxyz(local))
+        world_q = _continuous(self.raw_world)
+        positions = world[..., :3, 3] @ level.T + shift
+        self.rows = [{"frame": 100 + t, "native": {
+            "local_wxyz": local_q[t].tolist(), "upright_wxyz": world_q[t].tolist(),
+            "upright_m": positions[t].tolist(), "check_vs_saved_mm": 0.0}} for t in range(count)]
+
+    def rows_copy(self):
+        return json.loads(json.dumps(self.rows))
+
+    def test_accepts_faithful_playback(self):
+        report = native.check_playback(self.doc, self.rows)
+        self.assertEqual(report["frames"], 6)
+        self.assertEqual(report["levelling"], "saved")
+        self.assertLess(report["upright_m_mm_max"], 1e-6)
+        self.assertLess(report["local_wxyz_deg_max"], 1e-4)
+
+    def test_codex_corruption_of_one_frame_is_refused(self):
+        # Codex's reproduction: identity rotations at joint 14 plus 1 m on x.
+        rows = self.rows_copy()
+        rows[2]["native"]["local_wxyz"][14] = [1, 0, 0, 0]
+        rows[2]["native"]["upright_wxyz"][14] = [1, 0, 0, 0]
+        rows[2]["native"]["upright_m"][14][0] += 1.0
+        with self.assertRaisesRegex(ValueError, "frame 102, joint 14"):
+            native.check_playback(self.doc, rows)
+
+    def test_rotation_only_corruption_at_a_terminal_joint_is_refused(self):
+        # HeadEnd has no children, so its rotation moves no logged position.
+        end = native.NAMES.index("HeadEnd") + 1
+        rows = self.rows_copy()
+        q = np.asarray(rows[4]["native"]["upright_wxyz"][end])
+        turn = np.array([np.cos(0.05), 0, 0, np.sin(0.05)])        # about 5.7 degrees
+        w1, v1, w2, v2 = q[0], q[1:], turn[0], turn[1:]
+        rows[4]["native"]["upright_wxyz"][end] = [w1 * w2 - v1 @ v2, *(w1 * v2 + w2 * v1 + np.cross(v1, v2))]
+        with self.assertRaisesRegex(ValueError, f"upright_wxyz is .* off at frame 104, joint {end}"):
+            native.check_playback(self.doc, rows)
+
+    def test_missing_native_frame_is_refused(self):
+        rows = self.rows_copy()
+        del rows[3]["native"]
+        with self.assertRaisesRegex(ValueError, "No native playback at frame 103"):
+            native.check_playback(self.doc, rows)
+        with self.assertRaisesRegex(ValueError, "exactly the motion's frames"):
+            native.check_playback(self.doc, self.rows_copy()[:-1])
+
+    def test_shape_finiteness_and_unit_length_are_required(self):
+        rows = self.rows_copy()
+        rows[0]["native"]["local_wxyz"].pop()
+        with self.assertRaisesRegex(ValueError, "local_wxyz"):
+            native.check_playback(self.doc, rows)
+        rows = self.rows_copy()
+        rows[1]["native"]["upright_m"][5][2] = float("nan")
+        with self.assertRaisesRegex(ValueError, "finite"):
+            native.check_playback(self.doc, rows)
+        rows = self.rows_copy()
+        rows[1]["native"]["upright_wxyz"][5] = [2 * v for v in rows[1]["native"]["upright_wxyz"][5]]
+        with self.assertRaisesRegex(ValueError, "not a unit quaternion at frame 101, joint 5"):
+            native.check_playback(self.doc, rows)
+
+    def test_sign_reversals_across_half_a_turn_are_refused(self):
+        # Per-matrix conversion flips signs as the heading crosses 180 degrees.
+        self.assertTrue(native.negative_steps(self.raw_world))
+        self.assertEqual(native.negative_steps(_continuous(self.raw_world)), [])
+        rows = self.rows_copy()
+        for t, row in enumerate(rows):
+            row["native"]["upright_wxyz"] = self.raw_world[t].tolist()
+        with self.assertRaisesRegex(ValueError, "changes sign"):
+            native.check_playback(self.doc, rows)
+
+    def test_older_files_without_levelling_are_recovered(self):
+        for f in self.doc["frames"]:
+            del f["upright_from_camera"]
+        self.assertEqual(native.check_playback(self.doc, self.rows)["levelling"], "recovered")
+
+    def test_logged_check_must_match_the_rebuilt_joints(self):
+        rows = self.rows_copy()
+        rows[0]["native"]["check_vs_saved_mm"] = 0.5
+        with self.assertRaisesRegex(ValueError, "check_vs_saved_mm"):
+            native.check_playback(self.doc, rows)
+
+
+class DistanceRuleTests(unittest.TestCase):
+    """One 1 mm rule: straight-line distance per joint (C3 review finding 3)."""
+
+    def test_boundary_case_from_the_review(self):
+        a = np.zeros((2, 3))
+        b = a.copy()
+        b[1, :2] = 0.0008                              # 0.8 mm on x and on y
+        self.assertTrue(np.allclose(a, b, atol=1e-3, rtol=0))   # the old componentwise test passed it
+        self.assertAlmostEqual(native.worst_joint_mm(a, b), 1.1314, places=4)
+        self.assertGreater(native.worst_joint_mm(a, b), native.PLAYBACK_LIMIT_MM)
+        b[1, :2] = 0.0007
+        self.assertLessEqual(native.worst_joint_mm(a, b), native.PLAYBACK_LIMIT_MM)
+
+    def test_mismatched_or_non_finite_input(self):
+        with self.assertRaises(ValueError):
+            native.worst_joint_mm(np.zeros((2, 3)), np.zeros((3, 3)))
+        self.assertEqual(native.worst_joint_mm([[0, 0, np.nan]], [[0, 0, 0]]), np.inf)

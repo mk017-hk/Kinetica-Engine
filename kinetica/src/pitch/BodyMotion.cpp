@@ -234,12 +234,17 @@ BodyMotion read(const json& root) {
                     rotation9(l.at("rotation"), where + " levelling rotation"), triple(l.at("offset_m"), "levelling offset")};
                 const auto& r = frame.uprightFromCamera->rotation;
                 const auto& o = frame.uprightFromCamera->offset;
+                // Straight-line distance per joint, the same rule as every other joint check.
                 for (std::size_t j = 0; j < frame.jointsCamera.size(); ++j) {
                     const auto& c = frame.jointsCamera[j];
                     const auto& u = frame.jointsUpright[j];
-                    for (int a = 0; a < 3; ++a)
-                        if (std::abs(r[a * 3] * c[0] + r[a * 3 + 1] * c[1] + r[a * 3 + 2] * c[2] + o[a] - u[a]) > 1e-4)
-                            fail(where + " levelling does not turn the camera joints into the upright joints");
+                    double squared = 0;
+                    for (int a = 0; a < 3; ++a) {
+                        const double d = r[a * 3] * c[0] + r[a * 3 + 1] * c[1] + r[a * 3 + 2] * c[2] + o[a] - u[a];
+                        squared += d * d;
+                    }
+                    if (!(std::sqrt(squared) <= 1e-4))
+                        fail(where + " levelling does not turn the camera joints into the upright joints");
                 }
             }
         }

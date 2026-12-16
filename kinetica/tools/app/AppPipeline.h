@@ -125,4 +125,17 @@ struct VideoTurn {
 };
 std::optional<VideoTurn> videoTurn(const std::filesystem::path& video);
 
+/// How the app runs GEM-X: the engine and its label for the status line.
+/// Fast mode uses the 8-bit ONNX networks when they are installed. Otherwise
+/// ONNX Runtime is used when installed, except on an Apple Silicon Mac, where
+/// PyTorch runs the networks on the Apple GPU ("--device auto" picks it).
+/// `force` ("torch" or "onnx", from KINETICA_GEMX_BACKEND) overrides the
+/// choice for normal runs; ONNX is only forced when it is installed.
+struct GemxEngine {
+    std::string args;   ///< extra arguments for tools/kinetica_gemx.py
+    std::string label;  ///< e.g. "PyTorch, Apple GPU if available"
+};
+GemxEngine gemxEngine(bool onnxInstalled, bool fast, bool appleSilicon, const std::string& force = {});
+bool isAppleSilicon();
+
 } // namespace hm::app

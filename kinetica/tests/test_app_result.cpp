@@ -227,3 +227,21 @@ TEST(AppJoints, ParentsComeBeforeChildren) {
     EXPECT_STREQ(hm::app::kBodyJointNames[16], "LeftFoot");
     EXPECT_EQ(hm::app::kBodyJointParents[16], 15);
 }
+
+TEST(AppGemxEngine, AppleGpuForNormalRunsOnAppleSilicon) {
+    using hm::app::gemxEngine;
+    // Fast mode: 8-bit ONNX everywhere it is installed.
+    EXPECT_EQ(gemxEngine(true, true, true).args, " --backend onnx --onnx-precision int8");
+    EXPECT_EQ(gemxEngine(true, true, false).args, " --backend onnx --onnx-precision int8");
+    // Normal runs: ONNX on other machines, PyTorch (Apple GPU) on Apple Silicon.
+    EXPECT_EQ(gemxEngine(true, false, false).args, " --backend onnx");
+    EXPECT_EQ(gemxEngine(true, false, true).args, "");
+    EXPECT_EQ(gemxEngine(true, false, true).label, "PyTorch, Apple GPU if available");
+    // Without ONNX: PyTorch.
+    EXPECT_EQ(gemxEngine(false, false, false).args, "");
+    EXPECT_EQ(gemxEngine(false, false, false).label, "PyTorch");
+    // KINETICA_GEMX_BACKEND overrides, but cannot force a missing ONNX install.
+    EXPECT_EQ(gemxEngine(true, false, true, "onnx").args, " --backend onnx");
+    EXPECT_EQ(gemxEngine(true, false, false, "torch").args, "");
+    EXPECT_EQ(gemxEngine(false, false, false, "onnx").args, "");
+}

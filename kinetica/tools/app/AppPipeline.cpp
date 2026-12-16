@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -123,6 +124,21 @@ std::optional<VideoTurn> videoTurn(const fs::path& video) {
         return VideoTurn{degrees, int(be32(&moov[at + 36]) >> 16), int(be32(&moov[at + 40]) >> 16)};
     }
     return std::nullopt;
+}
+
+bool isAppleSilicon() {
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    return true;
+#else
+    return false;
+#endif
+}
+
+GemxEngine gemxEngine(bool onnxInstalled, bool fast, bool appleSilicon, const std::string& force) {
+    if (onnxInstalled && fast) return {" --backend onnx --onnx-precision int8", "ONNX Runtime, 8-bit"};
+    const bool onnx = onnxInstalled && (force == "onnx" || (force != "torch" && !appleSilicon));
+    if (onnx) return {" --backend onnx", "ONNX Runtime, 32-bit"};
+    return {"", appleSilicon ? "PyTorch, Apple GPU if available" : "PyTorch"};
 }
 
 fs::path findRepo(const fs::path& start) {
@@ -435,9 +451,10 @@ void Pipeline::run() {
     const fs::path motion = o.out / "motion.json";
     if (!failed_) {
         startStage(Body);
-        const bool onnx = onnxAvailable();
-        const std::string backend = !onnx ? "" : fast_ ? " --backend onnx --onnx-precision int8" : " --backend onnx";
-        say(std::string("GEM-X on ") + (!onnx ? "PyTorch" : fast_ ? "ONNX Runtime, 8-bit" : "ONNX Runtime, 32-bit"));
+        const char* force = std::getenv("KINETICA_GEMX_BACKEND");
+        const GemxEngine engine = gemxEngine(onnxAvailable(), fast_, isAppleSilicon(), force ? force : "");
+        const std::string& backend = engine.args;
+        say("GEM-X on " + engine.label);
         std::ostringstream s;
         s << int(seed[0]) << ":" << int(seed[1]) << "," << int(seed[2]);
         if (runTool(quote(o.python) + " " + quote(o.repo / "tools" / "kinetica_gemx.py") + " " + quote(clip()) + " " +

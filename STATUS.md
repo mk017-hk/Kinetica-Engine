@@ -130,6 +130,34 @@ Code changes for the Mac:
 - Not measured: speed on the Mac's i7-8700B, and 8-bit accuracy on a CPU
   without VNNI (the Mac's 8-bit instructions differ from this machine's).
 
+## Apple GPU for GEM-X (written, not yet run on a Mac)
+
+- `tools/kinetica_gemx.py --device mps` runs GEM-X's two image networks
+  (2D keypoints and body features, nearly all of its time) on an Apple
+  Silicon GPU. `--device auto` now picks an NVIDIA card, then the Apple GPU,
+  then the CPU. Asking for `mps` where there is none stops with a reason.
+- The last stage (temporal motion, under a second) and the SOMA body model
+  stay on the CPU on a Mac: GEM-X gives them 64-bit frame times, which Apple
+  GPUs cannot hold.
+- PyTorch's CPU fallback for missing Apple GPU operations is switched on
+  (only on macOS, only if not already set).
+- ONNX backbones now hand their output back on the device the rest of the
+  network uses (before, a GPU run with `--backend onnx` would have mixed
+  devices).
+- The app uses PyTorch on the Apple GPU for normal runs on Apple Silicon,
+  ONNX Runtime elsewhere, and 8-bit ONNX for Fast mode everywhere.
+  `KINETICA_GEMX_BACKEND=torch|onnx` overrides.
+- `tools/compare_gemx_runs.py` compares two results of the same clip
+  (keypoints in pixels, joints in mm) and can fail above a limit.
+- Checked here: the device choice and the app's engine choice have unit
+  tests (Python: 24 in the GEM-X stage; C++: 528 passed, 2 skipped); a full CPU run on the shot
+  clip with the changed script matches the earlier result exactly
+  (0.00 mm on every joint, `compare_gemx_runs.py`); conda-forge's Apple Silicon PyTorch 2.10 (the one the installer
+  picks) contains the Apple GPU engine.
+- Not checked: any run on an Apple GPU, its speed, and how close its
+  answers are to the CPU's. That needs the owner's M-series Mac and the
+  three commands in README ("Apple GPU").
+
 ## Grounding (`--ground on`) and a foot-lock fix • own shot clip
 
 A new own clip (a friend's run-up and shot, phone, 60 fps converted to 30,

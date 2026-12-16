@@ -132,6 +132,29 @@ the 8-bit layers are not CoreML operations); `KINETICA_ORT_COREML=1`
 tries CoreML anyway. Apple Silicon uses the same steps without the MKL pin
 and is untested.
 
+**Apple GPU (Apple Silicon Macs).** On an M-series Mac, GEM-X's two large
+image networks run on the Mac's graphics chip through PyTorch's Apple GPU
+engine (called MPS); `--device auto` picks it when there is no NVIDIA card.
+The app uses it for normal runs on Apple Silicon (Fast mode stays on the
+8-bit ONNX networks). Anything the Apple GPU cannot do is passed to the CPU
+by PyTorch (`PYTORCH_ENABLE_MPS_FALLBACK=1`, set by Kinetica). GEM-X's last,
+short stage and the SOMA body model stay on the CPU: they use 64-bit
+numbers, which Apple GPUs do not have, and take under a second.
+`KINETICA_GEMX_BACKEND=onnx` makes the app use ONNX Runtime (CoreML)
+instead, to compare. This has not run on a Mac yet. To check it on yours,
+run the same clip both ways and compare:
+
+```sh
+cd ~/Kinetica/src
+PY=~/Kinetica/env/bin/python
+$PY tools/kinetica_gemx.py CLIP FRAMES cpu.json --seed-px F:X,Y --body-only --device cpu
+$PY tools/kinetica_gemx.py CLIP FRAMES mps.json --seed-px F:X,Y --body-only --device mps
+$PY tools/compare_gemx_runs.py cpu.json mps.json --max-median-mm 2
+```
+
+CLIP and FRAMES are the `clip.mp4` and `people/frames.jsonl` in any result
+folder the app made, and F:X,Y is the pick shown in its log.
+
 ## Build and run the preview
 
 Use a C++20 compiler, CMake 3.20+, OpenCV with video decoding and MP4 writing,

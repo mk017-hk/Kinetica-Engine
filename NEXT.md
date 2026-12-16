@@ -54,6 +54,18 @@ VIDEO` runs every stage in one window and saves a checked game file.
 Next for it: an installer per platform (bundle GEM-X's Python or move GEM-X
 to ONNX), and a Mac / Windows run by the owner.
 
+### Apple GPU checkpoint (Claude Code, 16 December 2026)
+
+```
+Owner: "Add Apple GPU support for GEM-X" (new Mac mini, M-series, 32 GB).
+Files: tools/kinetica_gemx.py (--device mps, auto order cuda > mps > cpu,
+MPS CPU fallback, motion stage and SOMA on CPU, ONNX output on the input's
+device), tools/compare_gemx_runs.py, app: gemxEngine() picks PyTorch/MPS
+for normal runs on Apple Silicon, KINETICA_GEMX_BACKEND override.
+Results: STATUS "Apple GPU for GEM-X". Unit tests; CPU run unchanged.
+Open: first Apple GPU run, speed and CPU comparison on the owner's Mac.
+```
+
 ### Mac installation pack checkpoint (Claude Code, 16 December 2026)
 
 ```

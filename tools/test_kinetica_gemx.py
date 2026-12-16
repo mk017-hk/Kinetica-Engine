@@ -133,6 +133,33 @@ class Performance(unittest.TestCase):
         with self.assertRaises(gx.Refusal):
             gx.backend("auto", True, 1, 0)
 
+    def test_apple_gpu_selection(self):
+        # auto: NVIDIA first, then the Apple GPU, then the CPU.
+        self.assertEqual(gx.backend("auto", False, 0, None, True), ("mps", 8))
+        self.assertEqual(gx.backend("auto", True, 92 * 1024**3, None, True), ("cuda", 32))
+        self.assertEqual(gx.backend("mps", False, 0, 2, True), ("mps", 2))
+        self.assertEqual(gx.backend("cpu", False, 0, None, True), ("cpu", 4))
+        with self.assertRaisesRegex(gx.Refusal, "Apple GPU"):
+            gx.backend("mps", False, 0, None, False)
+        # The short last stage and the body model stay on the CPU on a Mac.
+        self.assertEqual(gx.motion_device("mps"), "cpu")
+        self.assertEqual(gx.motion_device("cuda"), "cuda")
+        self.assertEqual(gx.motion_device("cpu"), "cpu")
+
+    def test_mps_fallback_only_on_a_mac(self):
+        import os
+        from unittest import mock
+        for platform_name, expected in (("darwin", "1"), ("linux", None)):
+            with mock.patch.object(gx.sys, "platform", platform_name), \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("PYTORCH_ENABLE_MPS_FALLBACK", None)
+                gx.use_mps_fallback()
+                self.assertEqual(os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK"), expected)
+        with mock.patch.object(gx.sys, "platform", "darwin"), \
+                mock.patch.dict(os.environ, {"PYTORCH_ENABLE_MPS_FALLBACK": "0"}):
+            gx.use_mps_fallback()
+            self.assertEqual(os.environ["PYTORCH_ENABLE_MPS_FALLBACK"], "0")
+
     def test_cache_separates_inputs_and_models(self):
         import hashlib
 

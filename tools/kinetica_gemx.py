@@ -35,7 +35,7 @@ Usage
 -----
   python tools/kinetica_gemx.py VIDEO FRAMES_JSONL OUTPUT_JSON
       (--seed FRAME:LOCAL_ID | --seed-px FRAME:X,Y)
-      [--first FRAME] [--last FRAME] [--models models/gemx] [--device auto|cuda|cpu]
+      [--first FRAME] [--last FRAME] [--models models/gemx] [--device auto|cuda|mps|cpu]
 
 FRAMES_JSONL is the frames.jsonl written by kinetica_preview for the same
 video. LOCAL_ID is the P-number shown on the preview at that frame.
@@ -382,14 +382,44 @@ def gemx_paths(models: Path) -> tuple[Path, Path]:
     return config, soma
 
 
-def backend(request, cuda_available, vram, batch_size):
+def backend(request, cuda_available, vram, batch_size, mps_available=False):
+    """Where the two image networks run: an NVIDIA card (cuda), an Apple
+    Silicon GPU (mps) or the CPU. "auto" takes the first of those it finds."""
     if request == "cuda" and not cuda_available:
         raise Refusal("--device cuda requested but PyTorch cannot use CUDA")
-    device = "cuda" if request != "cpu" and cuda_available else "cpu"
+    if request == "mps" and not mps_available:
+        raise Refusal("--device mps requested but PyTorch cannot use an Apple GPU "
+                      "(it needs an Apple Silicon Mac and macOS 12.3 or newer)")
+    if request in ("cuda", "mps", "cpu"):
+        device = request
+    else:
+        device = "cuda" if cuda_available else "mps" if mps_available else "cpu"
     if batch_size is not None and batch_size < 1:
         raise Refusal("--batch-size must be positive")
     # Conservative starting points. ViTPose also runs flipped inputs.
-    return device, batch_size or (32 if device == "cuda" and vram >= 64 * 1024**3 else 4)
+    if device == "cuda":
+        return device, batch_size or (32 if vram >= 64 * 1024**3 else 4)
+    return device, batch_size or (8 if device == "mps" else 4)
+
+
+def motion_device(device):
+    """Where GEM-X's last stage (the short temporal network) runs. It takes
+    frame times in float64, which Apple GPUs do not have, and it is under a
+    second of the run, so on a Mac it stays on the CPU."""
+    return "cpu" if device == "mps" else device
+
+
+def use_mps_fallback():
+    """Let PyTorch run any operation the Apple GPU lacks on the CPU instead of
+    stopping. It must be set before torch is imported."""
+    if sys.platform == "darwin":
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+
+def mps_ready():
+    import torch
+    mps = getattr(torch.backends, "mps", None)
+    return bool(mps and mps.is_available())
 
 
 def feature_key(clip, xys, intrinsics, settings, checkpoint):
@@ -502,7 +532,8 @@ def onnx_backbones(folder: Path, sources: dict, device: str, log, precision="fp3
 
         def forward(self, images):
             out = self.session.run(None, {"images": images.detach().cpu().numpy().astype(np.float32, copy=False)})[0]
-            return torch.from_numpy(out)
+            # Back to where the rest of the network runs (GPU or CPU).
+            return torch.from_numpy(out).to(images.device)
 
     backbones = {name: OnnxBackbone(path) for name, path in files.items()}
     log(f"ONNX Runtime {ort.__version__} backbones ({precision}) on {providers[0]}")
@@ -609,10 +640,11 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
         "frame_times": (torch.arange(count, dtype=torch.float64) / fps).unsqueeze(0),
         "sampling_fps": float(fps),
     }
-    log("GEM-X 4/4: temporal body motion")
+    final = motion_device(device)
+    log("GEM-X 4/4: temporal body motion" + (f" (on {final})" if final != device else ""))
     predictor = load_predictor(config["motion"]["checkpoint"], config["motion"],
-                               stats_path=config["motion"].get("stats"), device=device)
-    result = run_motion(predictor, sequence, device=device)
+                               stats_path=config["motion"].get("stats"), device=final)
+    result = run_motion(predictor, sequence, device=final)
     return result, keypoints.numpy(), xys
 
 
@@ -782,7 +814,8 @@ def main(argv=None) -> int:
     parser.add_argument("--first", type=int, help="first frame to keep (default: as far as followed)")
     parser.add_argument("--last", type=int, help="last frame to keep")
     parser.add_argument("--models", type=Path, default=Path("models/gemx"))
-    parser.add_argument("--device", choices=["auto","cpu","cuda"], default="auto")
+    parser.add_argument("--device", choices=["auto","cpu","cuda","mps"], default="auto",
+                        help="auto: NVIDIA GPU, then Apple GPU (mps), then CPU")
     parser.add_argument("--batch-size", type=int, help="frames per neural network call")
     parser.add_argument("--backend", choices=["torch", "onnx"], default="torch",
                         help="run GEM-X's two image backbones in PyTorch or ONNX Runtime "
@@ -832,10 +865,12 @@ def main(argv=None) -> int:
     if not args.body_only:
         K, R, C, known = cameras(rows, frames, args.max_camera_gap)
 
+    use_mps_fallback()
     import torch
-    cuda = args.device != "cpu" and torch.cuda.is_available()
+    cuda = args.device in ("auto", "cuda") and torch.cuda.is_available()
     free = torch.cuda.mem_get_info()[0] if cuda else 0
-    device, batch = backend(args.device, cuda, free, args.batch_size)
+    mps = args.device in ("auto", "mps") and mps_ready()
+    device, batch = backend(args.device, cuda, free, args.batch_size, mps)
     if args.frame_cache_mb < 0:
         raise Refusal("--frame-cache-mb cannot be negative")
     clip = ClipFrames(args.video, frames[0], len(frames), args.frame_cache_mb)
@@ -866,12 +901,13 @@ def main(argv=None) -> int:
     if len(contact_joints) != len(CONTACT_NAMES):
         raise Refusal("this GEM-X version reports a different set of contacts")
     _, soma = gemx_paths(args.models)
-    joints, rest_joints, vertices, soma_rest = body_geometry(result, soma, device)
+    joints, rest_joints, vertices, soma_rest = body_geometry(result, soma, motion_device(device))
     standing, above_sole = rest_measurements(rest_joints, vertices, names)
     contacts = torch.sigmoid(result["static_conf_logits"][0]).numpy()
 
     if args.body_only:
-        world = body_geometry({"pred_soma_params_incam": result["pred_soma_params_global"]}, soma, device)[0]
+        world = body_geometry({"pred_soma_params_incam": result["pred_soma_params_global"]}, soma,
+                              motion_device(device))[0]
         planted = {n: contacts[:, contact_joints.index(n)] >= PLANTED for n in contact_joints if n in FOOT_JOINTS}
         floor_report = {}
         upright, spread, level, level_offset = upright_joints(joints, world, names, above_sole,

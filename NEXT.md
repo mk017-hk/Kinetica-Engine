@@ -1,6 +1,15 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-**Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+**Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code owns all C3–C10 coding and testing. Codex is available for independent review. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
+
+## Active assignment for Claude Code
+
+Read [CLAUDE_C3_C10.md](CLAUDE_C3_C10.md) after the required handoffs.
+Start C3 from this branch. The owner wants all implementation work delegated
+to Claude. The previous role split is historical. The first task is to
+verify native SOMA rotation playback before fitting the red player.
+No C3 implementation has been claimed or started by Codex. Report the
+first commit and evidence here when work begins.
 
 ## Direct video reconstruction • verified
 

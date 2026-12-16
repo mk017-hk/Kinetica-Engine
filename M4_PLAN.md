@@ -4,7 +4,13 @@
 
 **First result to ask for.** For any one frame, show where each joint and the ball came from, what was estimated, what was corrected, and how far it moved. Make that reproducible before changing the movement.
 
-## Who does what
+## Updated implementation ownership
+
+The owner assigned C3–C10 implementation to Claude Code. Follow
+[the detailed coding brief](CLAUDE_C3_C10.md) and [NEXT.md](NEXT.md).
+The earlier planning table below is retained for context.
+
+## Original proposed division of work
 
 | Work | Suggested lead | Independent check | Dependency |
 |---|---|---|---|

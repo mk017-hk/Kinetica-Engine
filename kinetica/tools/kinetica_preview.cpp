@@ -10,6 +10,7 @@
 #include "Kinetica/pose/SinglePoseEstimator.h"
 #include "Kinetica/skeleton/BodySolver.h"
 #include "Kinetica/motion/FootPlanting.h"
+#include "Kinetica/motion/Grounding.h"
 #include "Kinetica/skeleton/NativePose.h"
 
 #include <nlohmann/json.hpp>
@@ -46,6 +47,7 @@ struct Args {
     bool solve = false;        ///< --solve on: whole-body constraints on the native pose (C5)
     bool plant = false;        ///< --plant on: hold planted boots where they land (C6)
     bool smooth = false;       ///< --smooth on: take the shake out of the finished motion (C7)
+    bool ground = false;       ///< --ground on: keep a body-only player on the floor unless a real jump lifts them
     std::filesystem::path exportGlb;   ///< --export FILE.glb: the player model with this clip as a game animation
     bool exportMotion = false;         ///< --export-root motion: the root joint carries the travel; in-place otherwise
 };
@@ -93,6 +95,8 @@ Args parse(int argc, char** argv) {
             args.plant = value == "on";
         else if (flag == "--smooth" && (value == "on" || value == "off"))
             args.smooth = value == "on";
+        else if (flag == "--ground" && (value == "on" || value == "off"))
+            args.ground = value == "on";
         else if (flag == "--export")
             args.exportGlb = value;
         else if (flag == "--export-root" && (value == "in-place" || value == "motion"))
@@ -120,6 +124,8 @@ Args parse(int argc, char** argv) {
         throw std::invalid_argument("--solve on works on native rotations on the player: add --pose native and --player-model");
     if (args.plant && !args.solve)
         throw std::invalid_argument("--plant on holds the boots through the whole-body solve: add --solve on");
+    if (args.ground && (!args.nativePose || args.playerModel.empty()))
+        throw std::invalid_argument("--ground on corrects native rotations on the player: add --pose native and --player-model");
     if (args.smooth && !args.solve)
         throw std::invalid_argument("--smooth on smooths the whole-body solve: add --solve on");
     if (!args.exportGlb.empty() && !args.plant)
@@ -968,6 +974,10 @@ BallTrack loadBall(const std::filesystem::path& path, const BodyMotion& motion) 
     return b;
 }
 
+/// Foot lock after smoothing (C7): how firmly joints return to the smoothed
+/// pose, and how firmly each frame's correction follows the last.
+constexpr double kLockStiffness = 0.3, kLockTemporalWeight = 0.5;
+
 /// The posed player, frame by frame, for the game export.
 struct ExportFrames {
     std::vector<double> times;                         ///< seconds from the first frame
@@ -1162,14 +1172,57 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         fit = bodyFit(motion, *model);
         std::cout << "Whole-body constraints (C5) on; picture points are GEM-X's own keypoints\n";
     }
+    // Grounding: GEM-X's height can drift on a moving phone; keep the feet
+    // on the floor unless a real jump lifts them (see motion/Grounding.h).
+    std::vector<double> ground(motion.frames.size(), 0.0);
+    if (args.ground) {
+        if (!transfer) throw std::runtime_error("--ground on needs --pose native and --player-model");
+        std::vector<std::size_t> feet;
+        for (const char* name : {"LeftFoot", "LeftToeBase", "LeftToeEnd", "RightFoot", "RightToeBase", "RightToeEnd"}) {
+            const int index = motion.jointIndex(name);
+            if (index < 0) throw std::runtime_error(std::string("--ground on: the body motion has no ") + name);
+            feet.push_back(static_cast<std::size_t>(index));
+        }
+        std::vector<double> times, lowest;
+        std::vector<bool> onGround;
+        for (std::size_t t = 0; t < motion.frames.size(); ++t) {
+            const auto& source = motion.frames[t];
+            times.push_back(source.ptsMs ? *source.ptsMs / 1000.0 : source.frame / fps);
+            double low = std::numeric_limits<double>::infinity();
+            for (std::size_t k : feet) low = std::min(low, native->upright[t][k].z());
+            lowest.push_back(low);
+            bool planted = false;
+            for (std::size_t c = 0; c < motion.contactJoints.size() && c < source.contact.size(); ++c)
+                if (motion.contactJoints[c].find("Hand") == std::string::npos && source.contact[c] >= 0.5f) planted = true;
+            onGround.push_back(planted);
+        }
+        const auto g = hm::motion::groundBody(times, lowest, onGround);
+        ground = g.shift;
+        double worst = 0;
+        std::size_t moved = 0;
+        for (double s : ground) {
+            worst = std::min(worst, s);
+            moved += s < 0;
+        }
+        std::cout << "Grounding: floor " << g.floor * 100 << " cm; " << moved << " of " << ground.size()
+                  << " frames lowered, most " << -worst * 100 << " cm";
+        for (const auto& [a, b] : g.rejected)
+            std::cout << "; frames " << motion.frames[a].frame << "-" << motion.frames[b].frame
+                      << " airborne too long to be real, put back on the floor";
+        std::cout << "\n";
+    }
+    // Where the rig's root goes on frame t: GEM-X's hips, scaled to this
+    // character's leg length, grounded.
+    auto nativeRoot = [&](std::size_t t) {
+        const auto& hips = native->upright[t][1];
+        return Eigen::Vector3d(hips.x(), hips.y(), (hips.z() + ground[t]) * transfer->heightRatio());
+    };
     std::optional<Planting> plant;
     if (args.plant) {
         plant = planting(*model, fps, true);
         for (std::size_t t = 0; t < motion.frames.size(); ++t) {
             std::vector<Eigen::Matrix3d> world(native->uprightRotation[t].begin(), native->uprightRotation[t].end());
-            const auto& hips = native->upright[t][1];
-            addPlantFrame(*plant, *transfer, transfer->transfer(world),
-                          Eigen::Vector3d(hips.x(), hips.y(), hips.z() * transfer->heightRatio()), motion,
+            addPlantFrame(*plant, *transfer, transfer->transfer(world), nativeRoot(t), motion,
                           motion.frames[t].contact, motion.frames[t].frame, t == 0);
         }
         finishPlanting(*plant);
@@ -1187,7 +1240,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             std::vector<Eigen::Matrix3d> world(native->uprightRotation[t].begin(), native->uprightRotation[t].end());
             const auto g = transfer->transfer(world);
             const auto& hips = native->upright[t][1];
-            Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
+            Eigen::Vector3d root = nativeRoot(t);
             if (plant) root += plant->plan.offset[t];
             solvedFrames.push_back(solveBody(*fit, source.frame, g, root, native->camera[t], native->levelling[t].transpose(),
                                              transfer->heightRatio(), source,
@@ -1239,7 +1292,14 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             std::fill(settings.targetWeight.begin(), settings.targetWeight.end(), 0.0);
             std::fill(settings.imageWeight.begin(), settings.imageWeight.end(), 0.0);
             settings.pelvisWeight = 20.0;
-            settings.temporalWeight = 1.0;
+            // Each joint is pulled back to the smoothed pose (stiffness at
+            // least 0.3 m/rad) about as hard as it is held to last frame's
+            // correction (0.5 m/rad), so a correction fades within about 8
+            // frames once the boot lifts. With the solver's limb default
+            // (0.05) against 1.0 it barely faded (0.25 % a frame) and a
+            // corrected leg stayed bent for the rest of the shot.
+            for (auto& s : settings.stiffness) s = std::max(s, kLockStiffness);
+            settings.temporalWeight = kLockTemporalWeight;
             settings.temporalPelvisWeight = 20.0;
             settings.contactWeight = 10.0;
             const hm::skeleton::BodySolver lock(fit->solver.rig(), hm::skeleton::defaultLimits(fit->solver.rig()), settings);
@@ -1349,6 +1409,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                 if (motion.contactJoints[c] == feet[k] && source.contact[c] >= 0.5f) h.planted[static_cast<std::size_t>(k)] = true;
         json record{{"frame", index}, {"time_s", index / fps}, {"calibrated", false}, {"body_only", true},
                     {"box_px", box(source.box)}, {"joints_body_m", joints}};
+        if (args.ground) record["grounding"] = {{"shift_m", ground[t]}};
         if (native) {
             h.nativePose = true;
             h.rigLabel = args.smooth ? (plant ? "Native + planted feet + smoothed (C7)" : "Native + whole body + smoothed (C7)")
@@ -1383,7 +1444,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             std::vector<Eigen::Matrix3d> world(native->uprightRotation[t].begin(), native->uprightRotation[t].end());
             const auto g = transfer->transfer(world);
             const auto& hips = native->upright[t][1];
-            Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
+            Eigen::Vector3d root = nativeRoot(t);
             if (plant) root += plant->plan.offset[t];
             if (fit) {
                 const auto solved = args.smooth ? solvedFrames[t]
@@ -1663,6 +1724,8 @@ int run(const Args& args) {
         if (source->bodyOnly) return runBodyOnly(args, *source, sourceFile, playerModel.get());
         if (args.smooth)
             throw std::runtime_error("--smooth on works on body-only clips so far; pitch (calibrated) clips are not smoothed yet");
+        if (args.ground)
+            throw std::runtime_error("--ground on is for body-only clips; a pitch clip stands on the calibrated grass");
         if (!args.exportGlb.empty())
             throw std::runtime_error("--export works on body-only clips so far; pitch (calibrated) clips are not exported yet");
         motion = placeMotion(std::move(*source), std::move(sourceFile));

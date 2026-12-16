@@ -47,6 +47,21 @@ Open: body-only only; fingers not smoothed; cutoff fixed at 6 Hz.
 Next: game export (glTF animation with root motion on the player skeleton).
 ```
 
+### Grounding checkpoint (Claude Code, 16 December 2026)
+
+```
+New owner clip (friend's run-up and shot; white-socks player, frames 0-127
+followed). GEM-X floated him 0.5-1.3 m up during the run-up; the C7 foot
+lock never let go of a corrected leg. Added --ground on
+(motion/Grounding.h/.cpp, 6 tests) and fixed the lock's fade. Shot clip now
+passes check_preview and check_gltf_animation. Footage and outputs stay out
+of Git (owner's private Drive / scratch only).
+Command (recommended for body-only clips):
+  kinetica_preview CLIP OUT --motion M --player-model assets/player_model/player_rigged.glb --pose native --ground on --solve on --plant on --smooth on --export OUT.glb
+Open: GEM-X foot contacts drop out on fast pans (run-up steps not planted);
+AFC 03 floor sinks as well as rises.
+```
+
 ### C10 checkpoint: game export (Claude Code, 16 December 2026) • ready for review
 
 ```
@@ -55,7 +70,7 @@ tests/test_gltf_animation.cpp, PlayerModel (skinRotations/skinPositions,
 skinJointNames/Parents), kinetica_preview.cpp (--export, --export-root),
 tools/check_gltf_animation.py + tools/test_gltf_animation.py.
 Command:
-  kinetica_preview CLIP OUT --motion M --player-model assets/player_model/player_rigged.glb --pose native --solve on --plant on --smooth on --export OUT.glb [--export-root in-place|motion]
+  kinetica_preview CLIP OUT --motion M --player-model assets/player_model/player_rigged.glb --pose native --ground on --solve on --plant on --smooth on --export OUT.glb [--export-root in-place|motion]
   python tools/check_gltf_animation.py OUT.glb OUT --motion M
 Results: STATUS.md "C10". 10 exports, every joint within 0.0001 mm of the
 preview; Khronos validator 0 errors, no warnings beyond the source model's.

@@ -2,6 +2,45 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Grounding (`--ground on`) and a foot-lock fix • own shot clip
+
+A new own clip (a friend's run-up and shot, phone, 60 fps converted to 30,
+4.8 s; the player in white socks followed for 4.2 s) showed two faults.
+
+1. **GEM-X lifts a running player off the ground.** From the run-up on, the
+   phone pans fast and GEM-X's height breaks: the whole body floats 0.5 to
+   1.3 m above the grass for up to 0.6 s, and its foot contacts read 0 while
+   he is clearly running. `--ground on` (`kinetica/src/motion/Grounding.cpp`)
+   keeps a body-only player on the floor unless a real jump could lift them:
+   an airborne spell of T seconds may rise only as a thrown ball would
+   (g·τ(T−τ)/2, a few cm for a running stride); anything higher is moved
+   down; a spell longer than 0.4 s is not believed and goes back on the
+   floor (reported; a long real jump such as a diving header would be
+   flattened too). The floor is the median height of the feet on frames
+   GEM-X calls planted. Every frame logs `grounding.shift_m`.
+2. **The foot lock after smoothing (C7) did not let go.** Once a boot lifted,
+   the lock's correction faded by only 0.25 % a frame (limb stiffness 0.05
+   m/rad against 1.0 for following the last frame), so a corrected leg
+   stayed bent for the rest of the shot (20 cm on this clip). Joints now
+   return to the smoothed pose at 0.3 m/rad against 0.5: a correction fades
+   within about 8 frames.
+
+Shot clip, `--ground on --solve on --plant on --smooth on --export`:
+41 of 128 frames lowered (most 1.16 m; frames 101-119 put back on the
+floor); smoothing's largest hips change 28 → 3 cm; foot lock largest move
+21 → 4.5 cm; `check_preview.py --native` fails before (held toe 4.5 cm off
+its anchor) and passes after; the export plays the preview within 0.0001 mm.
+
+The five earlier clips with `--ground on`: all checks pass; the own kick's
+start-up frames (GEM-X's own ramp, feet up to 95 cm high) are lowered;
+walk, training run and coach side clips lower 11-24 frames by 12-28 cm.
+AFC 03's floor spread (planted boots over ~28 cm) is GEM-X's floor sinking
+as well as rising; grounding only lowers, so that clip is still not a clean
+game clip. Tests: 6 in `tests/test_grounding.cpp`.
+
+Limits: foot contacts during the run-up are still GEM-X's (near 0), so the
+running steps there are not planted and can slide; grounding is body-only.
+
 ## C10 • Game export (`--export FILE.glb`)
 
 The finished animation now leaves Kinetica as a game file: the player
@@ -87,15 +126,16 @@ Afterwards a foot-lock pass (the C5 solver with only the C6 anchors, no
 picture points, the smoothed pose as the pose to keep, the pelvis held
 firmly, corrections eased in and out) puts planted boots back.
 
-Five body-only clips, `--solve on --plant on` vs the same plus `--smooth on`:
+Five body-only clips, `--solve on --plant on` vs the same plus `--smooth on`
+(re-measured after the foot-lock fix, see "Grounding" above):
 
 | Clip | Joint jerk mm/frame³, median | p95 | Bone jerk °/frame³, median | Held slip after, median / worst | Fastest foot kept |
 |------|---------------------------:|----:|------------------------:|-----------------------------:|------------------:|
-| AFC 03 (25 fps sprint) | 142 → 93 | 362 → 274 | 6.9 → 4.8 | 0.01 / 0.85 cm | 83 %, same frame |
-| Own kick | 41 → 16 | 281 → 212 | 5.1 → 2.0 | 0.01 / 0.19 cm | 96-98 %, same frame |
-| Own walk | 60 → 31 | 322 → 158 | 4.0 → 1.9 | 0.00 / 0.27 cm | - |
-| Own training run | 77 → 46 | 329 → 219 | 5.2 → 3.3 | 0.01 / 0.25 cm | 99 %, same frame |
-| Coach, side | 56 → 23 | 205 → 103 | 4.5 → 2.2 | 0.00 / 0.27 cm | - |
+| AFC 03 (25 fps sprint) | 142 → 94 | 362 → 275 | 6.9 → 5.1 | 0.0 / 0.3 cm | 83 %, same frame |
+| Own kick | 41 → 18 | 281 → 212 | 5.1 → 2.6 | 0.0 / 0.1 cm | 96-98 %, same frame |
+| Own walk | 60 → 31 | 322 → 157 | 4.0 → 1.9 | 0.0 / 0.1 cm | - |
+| Own training run | 77 → 46 | 329 → 218 | 5.2 → 3.4 | 0.0 / 0.1 cm | 99 %, same frame |
+| Coach, side | 56 → 23 | 205 → 110 | 4.5 → 2.5 | 0.0 / 0.2 cm | - |
 
 - Shake drops 1.5-2.6x (median) on every clip; the kick in the own kick
   clip keeps 95-98 % of its boot speed and peaks on the same frame.

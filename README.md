@@ -745,8 +745,15 @@ anchors. Each frame logs a `c7` record; `check_preview.py --native`
 checks it, and the planted-feet checks run on the smoothed result. Body-only
 clips only for now. Results are in STATUS.md "C7".
 
+**Grounding (body-only).** Add `--ground on` (with `--pose native
+--player-model`) to keep the player on the floor. On a phone that pans
+fast, GEM-X can lift a running player a metre into the air; grounding
+allows only what a real jump of that length could reach and puts longer
+"flights" back on the floor. It is recommended for every body-only clip and
+before `--export`. Results are in STATUS.md "Grounding".
+
 **Game export (C10).** Add `--export OUT.glb` (needs `--solve on --plant
-on`; add `--smooth on` for clean motion) to write the player model with the
+on`; add `--ground on --smooth on` for clean motion) to write the player model with the
 clip as a glTF 2.0 animation that Unreal Engine 5, Unity, Godot and Blender
 import. Every skin joint, fingers included, is keyed at the video's real
 timestamps; a `root` joint sits on the floor above the hips.

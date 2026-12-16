@@ -69,6 +69,94 @@ def prediction_channels(params, keypoints, timestamps):
         }
 
 
+# ---------------------------------------------------------------------------
+# Decoding GEM-X's native rotations into joint transforms (C3).
+#
+# SOMA's public skeleton has a virtual Root (index 0 here, parent itself)
+# above the 77 joints above. GEM-X's axis-angles are relative to SOMA's
+# T-pose joint orientation O (one world rotation per public joint, not the
+# identity). The absolute local rotation SOMA's forward kinematics uses is
+#     L[j] = O[parent(j)]^T  exp(aa[j])  O[j]
+# and each joint's world transform is world[parent] x [L[j] | t[j]], where t
+# is the joint's rest offset from its parent for this body's shape. Hips
+# takes transl as its offset instead, so the pelvis moves once. Root stays
+# at the identity. Metres, radians, column vectors throughout.
+
+PUBLIC_PARENTS = [0] + [p + 1 for p in PARENTS]   # Root first, then the 77
+
+
+def rotation_matrices(aa):
+    """Axis-angle (..., 3) to rotation matrices (..., 3, 3), stable near zero."""
+    aa = np.asarray(aa, dtype=np.float64)
+    theta = np.linalg.norm(aa, axis=-1)[..., None, None]
+    k = np.zeros(aa.shape[:-1] + (3, 3))
+    x, y, z = aa[..., 0], aa[..., 1], aa[..., 2]
+    k[..., 0, 1], k[..., 0, 2], k[..., 1, 2] = -z, y, -x
+    k[..., 1, 0], k[..., 2, 0], k[..., 2, 1] = z, -y, x
+    small = theta < 1e-4
+    t = np.where(small, 1.0, theta)
+    # Series for sin(t)/t and (1-cos t)/t^2 below 1e-4 rad.
+    a = np.where(small, 1 - theta**2 / 6, np.sin(t) / t)
+    b = np.where(small, 0.5 - theta**2 / 24, (1 - np.cos(t)) / t**2)
+    return np.eye(3) + a * k + b * (k @ k)
+
+
+def native_local_rotations(global_orient, body_pose, orient):
+    """Absolute local rotations (T, 78, 3, 3) from GEM-X's T-pose-relative axis-angles."""
+    global_orient = np.asarray(global_orient, dtype=np.float64)
+    body_pose = np.asarray(body_pose, dtype=np.float64)
+    count = global_orient.shape[0]
+    if global_orient.shape != (count, 3) or body_pose.shape != (count, 3 * (len(NAMES) - 1)):
+        raise ValueError("Native rotations need 3 + 228 values per frame")
+    orient = np.asarray(orient, dtype=np.float64)
+    if orient.shape != (len(PUBLIC_PARENTS), 3, 3):
+        raise ValueError("Joint orientation needs one 3x3 per public joint, Root included")
+    relative = np.concatenate([np.broadcast_to(np.eye(3), (count, 1, 3, 3)),
+                               rotation_matrices(global_orient)[:, None],
+                               rotation_matrices(body_pose.reshape(count, -1, 3))], axis=1)
+    parent_t = np.swapaxes(orient[PUBLIC_PARENTS], -1, -2)
+    return parent_t[None] @ relative @ orient[None]
+
+
+def forward_kinematics(local_rotations, offsets, transl):
+    """World transforms (T, 78, 4, 4): world[j] = world[parent] x [L[j] | t[j]]."""
+    local_rotations = np.asarray(local_rotations, dtype=np.float64)
+    count, joints = local_rotations.shape[:2]
+    offsets = np.broadcast_to(np.asarray(offsets, dtype=np.float64), (count, joints, 3)).copy()
+    offsets[:, 0] = 0.0
+    offsets[:, 1] = np.asarray(transl, dtype=np.float64)
+    world = np.zeros((count, joints, 4, 4))
+    world[:, 0, :3, :3] = local_rotations[:, 0]
+    world[:, 0, 3, 3] = 1.0
+    for j in range(1, joints):
+        p = PUBLIC_PARENTS[j]
+        if not p < j:
+            raise ValueError("Parents must precede children")
+        world[:, j, :3, :3] = world[:, p, :3, :3] @ local_rotations[:, j]
+        world[:, j, :3, 3] = world[:, p, :3, 3] + (world[:, p, :3, :3] @ offsets[:, j, :, None])[..., 0]
+        world[:, j, 3, 3] = 1.0
+    return world
+
+
+def rest_offsets(world):
+    """Each public joint's offset in its parent's frame, from evaluated transforms."""
+    world = np.asarray(world, dtype=np.float64)
+    parent = world[:, PUBLIC_PARENTS]
+    delta = world[..., :3, 3] - parent[..., :3, 3]
+    out = (np.swapaxes(parent[..., :3, :3], -1, -2) @ delta[..., None])[..., 0]
+    out[:, 0] = 0.0
+    return out
+
+
+def rotation_angle_deg(a, b):
+    """Angle of a^T b for stacks of rotations, degrees, accurate near zero."""
+    r = np.swapaxes(a, -1, -2) @ b
+    sin = np.linalg.norm(np.stack([r[..., 2, 1] - r[..., 1, 2], r[..., 0, 2] - r[..., 2, 0],
+                                   r[..., 1, 0] - r[..., 0, 1]], -1), axis=-1) / 2
+    cos = (np.trace(r, axis1=-2, axis2=-1) - 1) / 2
+    return np.degrees(np.arctan2(sin, cos))
+
+
 def read_record(record):
     """Check pitch coordinates against the saved camera rays before using scale."""
     if record["schema"] != "kinetica.motion_record/1":

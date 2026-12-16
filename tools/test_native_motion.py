@@ -89,3 +89,92 @@ class NativeMotionTests(unittest.TestCase):
         placed["joints_pitch_m"][15][1] += .01
         with self.assertRaisesRegex(ValueError, "pitch transform"):
             native.read_record(record)
+
+
+def random_rotations(rng, count):
+    q = rng.normal(size=(count, 4))
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
+    w, x, y, z = q.T
+    return np.stack([
+        np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], -1),
+        np.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], -1),
+        np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1)], 1)
+
+
+class NativeDecoderTests(unittest.TestCase):
+    """The NumPy decoder of GEM-X's rotations, checked on known answers."""
+
+    def setUp(self):
+        rng = np.random.default_rng(3)
+        self.joints = len(native.PUBLIC_PARENTS)
+        self.orient = random_rotations(rng, self.joints)      # a non-identity bind pose
+        self.orient[0] = np.eye(3)
+        self.offsets = rng.normal(scale=0.1, size=(self.joints, 3))
+        self.index = {n: i + 1 for i, n in enumerate(native.NAMES)}
+
+    def decode(self, global_orient, body_pose, transl):
+        local = native.native_local_rotations(global_orient, body_pose, self.orient)
+        return native.forward_kinematics(local, self.offsets, transl)
+
+    def test_exponential_map_is_a_rotation_and_stable_near_zero(self):
+        for aa in ([0, 0, 0], [1e-9, 0, 0], [0, 2e-5, -1e-5], [0.3, -1.2, 0.7], [np.pi, 0, 0]):
+            r = native.rotation_matrices(np.array(aa))
+            np.testing.assert_allclose(r @ r.T, np.eye(3), atol=1e-12)
+            self.assertAlmostEqual(np.linalg.det(r), 1.0, places=12)
+            angle = np.linalg.norm(aa)
+            self.assertAlmostEqual(np.degrees(angle), native.rotation_angle_deg(np.eye(3), r), places=7)
+        # Across the series switch the two branches agree.
+        a = native.rotation_matrices(np.array([0.99999e-4, 0, 0]))
+        b = native.rotation_matrices(np.array([1.00001e-4, 0, 0]))
+        np.testing.assert_allclose(a, b, atol=1e-8)
+
+    def test_zero_pose_is_the_bind_pose(self):
+        world = self.decode(np.zeros((1, 3)), np.zeros((1, 228)), np.array([[0.1, 0.2, 5.0]]))
+        # With every axis-angle zero each joint's world orientation is O.
+        np.testing.assert_allclose(world[0, :, :3, :3], self.orient, atol=1e-12)
+        np.testing.assert_allclose(world[0, 1, :3, 3], [0.1, 0.2, 5.0], atol=1e-12)
+
+    def test_pelvis_moves_once(self):
+        a = self.decode(np.zeros((1, 3)), np.zeros((1, 228)), np.zeros((1, 3)))
+        b = self.decode(np.zeros((1, 3)), np.zeros((1, 228)), np.array([[1.0, -2.0, 3.0]]))
+        np.testing.assert_allclose(b[0, 1:, :3, 3] - a[0, 1:, :3, 3],
+                                   np.broadcast_to([1.0, -2.0, 3.0], (self.joints - 1, 3)), atol=1e-12)
+
+    def test_forearm_twist_keeps_the_hand_but_turns_it(self):
+        hand, fore = self.index["LeftHand"], self.index["LeftForeArm"]
+        rest = self.decode(np.zeros((1, 3)), np.zeros((1, 228)), np.zeros((1, 3)))
+        # Twist the forearm about its own bone: the axis through the hand's
+        # offset, expressed in the T-pose frame the axis-angle lives in.
+        bone = self.orient[fore] @ self.offsets[hand]
+        pose = np.zeros((1, 228))
+        pose[0, 3 * (fore - 2):3 * (fore - 1)] = 1.2 * bone / np.linalg.norm(bone)
+        twisted = self.decode(np.zeros((1, 3)), pose, np.zeros((1, 3)))
+        np.testing.assert_allclose(twisted[0, hand, :3, 3], rest[0, hand, :3, 3], atol=1e-12)
+        self.assertAlmostEqual(native.rotation_angle_deg(rest[0, hand, :3, :3], twisted[0, hand, :3, :3]),
+                               np.degrees(1.2), places=9)
+        # Fingers do move: twist is kept, not discarded as invisible.
+        finger = self.index["LeftHandIndex1"]
+        self.assertGreater(np.linalg.norm(twisted[0, finger, :3, 3] - rest[0, finger, :3, 3]), 1e-3)
+
+    def test_left_and_right_are_independent(self):
+        pose = np.zeros((1, 228))
+        left = self.index["LeftArm"]
+        pose[0, 3 * (left - 2):3 * (left - 1)] = [0.0, 0.0, 0.8]
+        rest = self.decode(np.zeros((1, 3)), np.zeros((1, 228)), np.zeros((1, 3)))
+        moved = self.decode(np.zeros((1, 3)), pose, np.zeros((1, 3)))
+        for name in ("RightArm", "RightForeArm", "RightHand", "LeftLeg", "Head"):
+            np.testing.assert_allclose(moved[0, self.index[name]], rest[0, self.index[name]], atol=1e-12)
+        self.assertGreater(np.linalg.norm(moved[0, self.index["LeftHand"], :3, 3]
+                                          - rest[0, self.index["LeftHand"], :3, 3]), 1e-3)
+
+    def test_rest_offsets_round_trip(self):
+        rng = np.random.default_rng(5)
+        world = self.decode(rng.normal(size=(3, 3)), rng.normal(size=(3, 228)), rng.normal(size=(3, 3)))
+        back = native.rest_offsets(world)
+        np.testing.assert_allclose(back[:, 2:], np.broadcast_to(self.offsets[2:], back[:, 2:].shape), atol=1e-12)
+
+    def test_refuses_wrong_sizes(self):
+        with self.assertRaisesRegex(ValueError, "3 \\+ 228"):
+            native.native_local_rotations(np.zeros((1, 3)), np.zeros((1, 225)), self.orient)
+        with self.assertRaisesRegex(ValueError, "Root included"):
+            native.native_local_rotations(np.zeros((1, 3)), np.zeros((1, 228)), self.orient[1:])

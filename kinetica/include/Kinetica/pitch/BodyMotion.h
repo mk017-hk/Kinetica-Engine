@@ -37,6 +37,31 @@ struct MotionCamera {
 /// camera.
 std::optional<Vec2> projectThrough(const MotionCamera& camera, const std::array<double, 3>& world);
 
+/// The SOMA-77 skeleton GEM-X reports, in its file order, without the
+/// asset's extra Root above Hips (tools/rig/native.py builds the same list).
+/// Parents are indices into the same list; Hips has -1.
+const std::vector<std::string>& somaJointNames();
+const std::vector<int>& somaJointParents();
+
+/// GEM-X's own body parameters for one frame, exactly as written, before any
+/// conversion to positions. Angles are axis-angle in radians; transl is in
+/// metres in the camera's axes (x right, y down, z away). body_pose holds one
+/// axis-angle per SOMA joint after Hips, in somaJointNames() order. These are
+/// relative to SOMA's T-pose joint orientation, not absolute local rotations.
+struct NativeSomaSample {
+    static constexpr std::size_t kBodyPose = 228;   ///< 76 joints x 3
+    static constexpr std::size_t kIdentity = 128;
+    static constexpr std::size_t kScale = 57;
+    std::array<double, 3> globalOrient{};
+    std::array<double, kBodyPose> bodyPose{};
+    std::array<double, 3> transl{};
+    std::array<double, kIdentity> identityCoeffs{};
+    std::array<double, kScale> scaleParams{};
+    /// The 2D observation GEM-X fitted to, per SOMA joint: pixel x, pixel y
+    /// and the keypoint model's score.
+    std::vector<std::array<double, 3>> observationsPx;
+};
+
 /// One frame of one player's body, as the 3D body model saw it.
 struct BodyMotionFrame {
     int frame = 0;            ///< frame number in the source video
@@ -55,6 +80,8 @@ struct BodyMotionFrame {
     /// How likely each contact joint (BodyMotion::contactJoints) is to be
     /// planted — still, rather than moving — on this frame, 0 to 1.
     std::vector<float> contact;
+    /// GEM-X's native parameters. Present on every frame or on none.
+    std::optional<NativeSomaSample> native;
 };
 
 /// One player's body, frame by frame, as written by tools/kinetica_gemx.py.
@@ -66,6 +93,12 @@ struct BodyMotion {
     int width = 0;
     int height = 0;
     std::vector<std::string> jointNames;
+    /// Parent of each joint (index into jointNames, -1 for the root). Empty
+    /// on older files that did not record it.
+    std::vector<int> jointParents;
+    /// True when every frame carries GEM-X's native parameters. Older
+    /// position-only files are false and can only drive the C1/C2 rigs.
+    bool hasNative = false;
     /// The joint each contact probability describes, e.g. "LeftFoot".
     std::vector<std::string> contactJoints;
     /// The model's body standing upright: its height, and how far each foot
@@ -85,7 +118,10 @@ struct BodyMotion {
 /// missing, is another format, or does not hold together: joint lists of the
 /// wrong length, frames out of order, a camera that is not a rotation, a
 /// joint behind the camera, or a body-only file that claims a calibrated
-/// camera or lacks its upright joints.
+/// camera or lacks its upright joints. Native SOMA parameters are refused
+/// when only some frames have them, when the joints are not SOMA-77 in
+/// order with the right parents, when frames lack decoder timestamps, or
+/// when any value is the wrong length or not finite.
 std::optional<BodyMotion> loadBodyMotion(const std::filesystem::path& path,
                                          std::string* error = nullptr,
                                          nlohmann::json* document = nullptr);

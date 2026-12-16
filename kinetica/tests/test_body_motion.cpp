@@ -494,3 +494,177 @@ TEST(BodyMotionFile, KeepsDecoderTimeAndRejectsPartialTiming) {
     file["frames"][1]["frame"] = 501.25;
     EXPECT_FALSE(parseBodyMotion(file.dump()));
 }
+
+// ---------------------------------------------------------------------------
+// GEM-X's native SOMA parameters (C3): kept exactly, or refused.
+
+namespace {
+
+// Two frames of the SOMA-77 layout with native parameters on both.
+nlohmann::json nativeFile() {
+    using nlohmann::json;
+    const auto& names = somaJointNames();
+    json file = {{"schema", BODY_MOTION_SCHEMA},
+                 {"video", {{"file", "clip.mp4"}, {"fps", 25.0}, {"width", 1920}, {"height", 1080}}},
+                 {"joint_names", names},
+                 {"joint_parents", somaJointParents()},
+                 {"contact_joints", {"LeftFoot", "RightFoot"}},
+                 {"rest_standing_height_m", 1.7},
+                 {"rest_height_above_sole_m", json::object()},
+                 {"frames", json::array()}};
+    for (int t = 0; t < 2; ++t) {
+        json joints = json::array(), observations = json::array();
+        for (std::size_t j = 0; j < names.size(); ++j) {
+            joints.push_back({0.01 * double(j), -0.02 * double(j), 9.0 + 0.001 * double(j)});
+            observations.push_back({900.0 + double(j), 500.0 + double(t), 0.75});
+        }
+        json pose = json::array();
+        for (std::size_t i = 0; i < NativeSomaSample::kBodyPose; ++i) pose.push_back(0.001 * double(i) - 0.1 * t);
+        file["frames"].push_back({{"frame", 2073 + t},
+                                  {"pts_ms", 82920.0 + 40.0 * t},
+                                  {"box_px", {659.0, 213.0, 987.0, 966.0}},
+                                  {"box_source", "detected"},
+                                  {"camera",
+                                   {{"calibrated", false},
+                                    {"focal_px", 2202.9},
+                                    {"principal_px", {960.0, 540.0}},
+                                    {"xyz_m", {0.0, 0.0, 0.0}},
+                                    {"world_to_camera", {1, 0, 0, 0, 1, 0, 0, 0, 1}}}},
+                                  {"contact_prob", {0.9, 0.1}},
+                                  {"joints_cam_m", joints},
+                                  {"observations_px_score", observations},
+                                  {"soma_incam",
+                                   {{"global_orient", {3.1, 0.05 * t, -0.02}},
+                                    {"body_pose", pose},
+                                    {"transl", {0.1, 0.2, 9.0}},
+                                    {"identity_coeffs", std::vector<double>(NativeSomaSample::kIdentity, 0.25)},
+                                    {"scale_params", std::vector<double>(NativeSomaSample::kScale, 1.0)}}}});
+    }
+    return file;
+}
+
+std::string refusal(const nlohmann::json& file) {
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(file.dump(), &why).has_value());
+    return why;
+}
+
+} // namespace
+
+TEST(NativeSoma, LayoutMatchesTheSoma77SkeletonGemxReports) {
+    const auto& names = somaJointNames();
+    const auto& parents = somaJointParents();
+    ASSERT_EQ(names.size(), 77u);
+    ASSERT_EQ(parents.size(), 77u);
+    EXPECT_EQ(names[0], "Hips");
+    EXPECT_EQ(parents[0], -1);
+    EXPECT_EQ(names[6], "Head");
+    EXPECT_EQ(names[parents[names.size() - 1]], "RightToeBase");
+    // body_pose holds one axis-angle per joint after Hips.
+    EXPECT_EQ(NativeSomaSample::kBodyPose, 3 * (names.size() - 1));
+    for (std::size_t j = 1; j < parents.size(); ++j) EXPECT_LT(parents[j], static_cast<int>(j));
+}
+
+TEST(NativeSoma, KeepsEveryNativeValueExactly) {
+    std::string why;
+    const auto motion = parseBodyMotion(nativeFile().dump(), &why);
+    ASSERT_TRUE(motion.has_value()) << why;
+    EXPECT_TRUE(motion->hasNative);
+    EXPECT_EQ(motion->jointParents, somaJointParents());
+    const auto& s = motion->frames[1].native;
+    ASSERT_TRUE(s.has_value());
+    EXPECT_EQ(s->globalOrient[1], 0.05);
+    EXPECT_EQ(s->bodyPose[227], 0.001 * 227 - 0.1);
+    EXPECT_EQ(s->transl[2], 9.0);
+    EXPECT_EQ(s->identityCoeffs[127], 0.25);
+    EXPECT_EQ(s->scaleParams[56], 1.0);
+    ASSERT_EQ(s->observationsPx.size(), 77u);
+    EXPECT_EQ(s->observationsPx[76][0], 976.0);
+    EXPECT_EQ(s->observationsPx[0][2], 0.75);
+}
+
+TEST(NativeSoma, OlderPositionOnlyFilesStillReadWithoutNative) {
+    std::string why;
+    const auto motion = parseBodyMotion(validFile().dump(), &why);
+    ASSERT_TRUE(motion.has_value()) << why;
+    EXPECT_FALSE(motion->hasNative);
+    EXPECT_TRUE(motion->jointParents.empty());
+    EXPECT_FALSE(motion->frames[0].native.has_value());
+
+    auto file = nativeFile();
+    for (auto& f : file["frames"]) {
+        f.erase("soma_incam");
+        f.erase("observations_px_score");
+    }
+    const auto positions = parseBodyMotion(file.dump(), &why);
+    ASSERT_TRUE(positions.has_value()) << why;
+    EXPECT_FALSE(positions->hasNative);
+}
+
+TEST(NativeSoma, RefusesAPartialNativeSequence) {
+    auto file = nativeFile();
+    file["frames"][1].erase("soma_incam");
+    EXPECT_NE(refusal(file).find("some frames but not others"), std::string::npos);
+    file = nativeFile();
+    file["frames"][0].erase("observations_px_score");
+    EXPECT_NE(refusal(file).find("some frames but not others"), std::string::npos);
+}
+
+TEST(NativeSoma, RefusesWrongCountsAndNonFiniteValues) {
+    auto file = nativeFile();
+    file["frames"][0]["soma_incam"]["body_pose"].erase(0);
+    EXPECT_NE(refusal(file).find("body_pose has 227 values, expected 228"), std::string::npos);
+    file = nativeFile();
+    file["frames"][1]["soma_incam"]["scale_params"].push_back(1.0);
+    EXPECT_NE(refusal(file).find("scale_params"), std::string::npos);
+    file = nativeFile();
+    file["frames"][1]["soma_incam"]["identity_coeffs"][3] = "x";
+    EXPECT_NE(refusal(file).find("not a number"), std::string::npos);
+    file = nativeFile();
+    file["frames"][0]["observations_px_score"].erase(5);
+    EXPECT_NE(refusal(file).find("one row per SOMA joint"), std::string::npos);
+    file = nativeFile();
+    file["frames"][0]["observations_px_score"][5][2] = -0.1;
+    EXPECT_NE(refusal(file).find("negative observation score"), std::string::npos);
+    file = nativeFile();
+    file["frames"][0]["soma_incam"]["transl"][2] = -1.0;
+    EXPECT_NE(refusal(file).find("behind the camera"), std::string::npos);
+    // JSON cannot hold NaN; a huge exponent is the nearest a file can get.
+    const std::string text = nativeFile().dump();
+    std::string bad = text;
+    const auto at = bad.find("\"global_orient\":[3.1");
+    ASSERT_NE(at, std::string::npos);
+    bad.replace(at + 17, 3, "1e999");
+    std::string why;
+    EXPECT_FALSE(parseBodyMotion(bad, &why).has_value());
+}
+
+TEST(NativeSoma, RefusesAnotherJointOrderOrParents) {
+    auto file = nativeFile();
+    std::swap(file["joint_names"][1], file["joint_names"][2]);
+    EXPECT_NE(refusal(file).find("SOMA-77 joints in GEM-X order"), std::string::npos);
+    file = nativeFile();
+    file["joint_parents"][9] = 5;
+    EXPECT_NE(refusal(file).find("SOMA-77 joint_parents"), std::string::npos);
+    file = nativeFile();
+    file.erase("joint_parents");
+    EXPECT_NE(refusal(file).find("SOMA-77 joint_parents"), std::string::npos);
+}
+
+TEST(NativeSoma, RefusesParentsThatAreNotATree) {
+    auto file = nativeFile();
+    file["joint_parents"][4] = 10;  // a parent listed after its child
+    EXPECT_NE(refusal(file).find("not a tree"), std::string::npos);
+    file = nativeFile();
+    file["joint_parents"][0] = 0;
+    EXPECT_NE(refusal(file).find("not a tree"), std::string::npos);
+    file = nativeFile();
+    file["joint_parents"].erase(0);
+    EXPECT_NE(refusal(file).find("joint_parents has 76 entries"), std::string::npos);
+}
+
+TEST(NativeSoma, RefusesNativeParametersWithoutTimestamps) {
+    auto file = nativeFile();
+    for (auto& f : file["frames"]) f.erase("pts_ms");
+    EXPECT_NE(refusal(file).find("decoder timestamps"), std::string::npos);
+}

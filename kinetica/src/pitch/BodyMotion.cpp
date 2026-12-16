@@ -61,6 +61,38 @@ MotionCamera readCamera(const json& c, int frame) {
     return camera;
 }
 
+template <std::size_t N>
+std::array<double, N> fixed(const json& value, const std::string& what) {
+    if (!value.is_array() || value.size() != N)
+        fail(what + " has " + std::to_string(value.is_array() ? value.size() : 0) + " values, expected " +
+             std::to_string(N));
+    std::array<double, N> out{};
+    for (std::size_t i = 0; i < N; ++i) out[i] = number(value[i], what.c_str());
+    return out;
+}
+
+NativeSomaSample readNative(const json& f, const std::string& where) {
+    NativeSomaSample s;
+    const auto& p = f.at("soma_incam");
+    if (!p.is_object()) fail(where + " soma_incam is not an object");
+    s.globalOrient = fixed<3>(p.at("global_orient"), where + " global_orient");
+    s.bodyPose = fixed<NativeSomaSample::kBodyPose>(p.at("body_pose"), where + " body_pose");
+    s.transl = fixed<3>(p.at("transl"), where + " transl");
+    s.identityCoeffs = fixed<NativeSomaSample::kIdentity>(p.at("identity_coeffs"), where + " identity_coeffs");
+    s.scaleParams = fixed<NativeSomaSample::kScale>(p.at("scale_params"), where + " scale_params");
+    if (s.transl[2] <= 0.0) fail(where + " native hips are behind the camera");
+    const auto& obs = f.at("observations_px_score");
+    if (!obs.is_array() || obs.size() != somaJointNames().size())
+        fail(where + " observations_px_score is not one row per SOMA joint");
+    s.observationsPx.reserve(obs.size());
+    for (const auto& o : obs) {
+        const auto v = triple(o, "observation");
+        if (v[2] < 0.0) fail(where + " has a negative observation score");
+        s.observationsPx.push_back(v);
+    }
+    return s;
+}
+
 BodyMotion read(const json& root) {
     if (!root.is_object() || root.value("schema", std::string{}) != BODY_MOTION_SCHEMA)
         fail(std::string("not a body-motion file (expected schema ") + BODY_MOTION_SCHEMA + ")");
@@ -77,6 +109,18 @@ BodyMotion read(const json& root) {
     if (std::set<std::string>(motion.jointNames.begin(), motion.jointNames.end()).size() !=
         motion.jointNames.size())
         fail("a joint name appears twice");
+    if (root.contains("joint_parents")) {
+        motion.jointParents = root.at("joint_parents").get<std::vector<int>>();
+        if (motion.jointParents.size() != motion.jointNames.size())
+            fail("joint_parents has " + std::to_string(motion.jointParents.size()) + " entries for " +
+                 std::to_string(motion.jointNames.size()) + " joints");
+        // Exactly one root, and every parent listed before its child: no cycles.
+        for (std::size_t j = 0; j < motion.jointParents.size(); ++j) {
+            const int p = motion.jointParents[j];
+            if (j == 0 ? p != -1 : (p < 0 || p >= static_cast<int>(j)))
+                fail("joint_parents is not a tree in parent-first order at " + motion.jointNames[j]);
+        }
+    }
     motion.contactJoints = root.at("contact_joints").get<std::vector<std::string>>();
     for (const auto& name : motion.contactJoints)
         if (motion.jointIndex(name) < 0) fail("contact joint " + name + " is not a joint");
@@ -91,6 +135,14 @@ BodyMotion read(const json& root) {
     const auto& frames = root.at("frames");
     if (!frames.is_array() || frames.empty()) fail("no frames");
     const bool timed = frames.front().contains("pts_ms");
+    motion.hasNative = frames.front().contains("soma_incam");
+    if (motion.hasNative) {
+        if (motion.jointNames != somaJointNames())
+            fail("native SOMA parameters need the SOMA-77 joints in GEM-X order");
+        if (motion.jointParents != somaJointParents())
+            fail("native SOMA parameters need SOMA-77 joint_parents");
+        if (!timed) fail("native SOMA parameters need decoder timestamps (pts_ms)");
+    }
     for (const auto& f : frames) {
         BodyMotionFrame frame;
         const auto& id = f.at("frame");
@@ -143,12 +195,61 @@ BodyMotion read(const json& root) {
             if (p < 0.0 || p > 1.0) fail(where + " contact probability is outside 0..1");
             frame.contact.push_back(static_cast<float>(p));
         }
+        if (f.contains("soma_incam") != motion.hasNative ||
+            f.contains("observations_px_score") != motion.hasNative)
+            fail(where + ": native SOMA parameters are on some frames but not others");
+        if (motion.hasNative) frame.native = readNative(f, where);
         motion.frames.push_back(std::move(frame));
     }
     return motion;
 }
 
 } // namespace
+
+namespace {
+
+struct SomaLayout {
+    std::vector<std::string> names;
+    std::vector<int> parents;
+};
+
+// Mirrors tools/rig/native.py, which the Python writer checks against GEM-X.
+SomaLayout buildSomaLayout() {
+    SomaLayout s;
+    const auto chain = [&s](int parent, std::initializer_list<std::string> joints) {
+        for (const auto& name : joints) {
+            s.names.push_back(name);
+            s.parents.push_back(parent);
+            parent = static_cast<int>(s.names.size()) - 1;
+        }
+        return parent;
+    };
+    chain(-1, {"Hips", "Spine1", "Spine2", "Chest", "Neck1", "Neck2", "Head", "HeadEnd"});
+    for (const char* name : {"Jaw", "LeftEye", "RightEye"}) chain(6, {name});
+    for (const std::string side : {"Left", "Right"}) {
+        const int hand = chain(3, {side + "Shoulder", side + "Arm", side + "ForeArm", side + "Hand"});
+        for (const std::string finger : {"Thumb", "Index", "Middle", "Ring", "Pinky"}) {
+            const std::string base = side + "Hand" + finger;
+            if (finger == "Thumb")
+                chain(hand, {base + "1", base + "2", base + "3", base + "End"});
+            else
+                chain(hand, {base + "1", base + "2", base + "3", base + "4", base + "End"});
+        }
+    }
+    for (const std::string side : {"Left", "Right"})
+        chain(0, {side + "Leg", side + "Shin", side + "Foot", side + "ToeBase", side + "ToeEnd"});
+    return s;
+}
+
+const SomaLayout& somaLayout() {
+    static const SomaLayout layout = buildSomaLayout();
+    return layout;
+}
+
+} // namespace
+
+const std::vector<std::string>& somaJointNames() { return somaLayout().names; }
+const std::vector<int>& somaJointParents() { return somaLayout().parents; }
 
 std::optional<Vec2> projectThrough(const MotionCamera& camera, const std::array<double, 3>& world) {
     const auto& m = camera.worldToCamera;

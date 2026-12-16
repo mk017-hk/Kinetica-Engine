@@ -267,6 +267,7 @@ set(HM_SIGNAL_SOURCES
     src/signal/QuaternionSmoother.cpp
     src/signal/FootContactFilter.cpp
     src/signal/SignalPipeline.cpp
+    src/signal/MotionSmoother.cpp
 )
 
 set(HM_SEGMENTER_SOURCES
@@ -526,6 +527,7 @@ if(HM_BUILD_TESTS)
     tests/test_body_solver.cpp
     tests/test_foot_planting.cpp
     tests/test_hands.cpp
+    tests/test_motion_smoother.cpp
         tests/test_player_model.cpp
         tools/PlayerModel.cpp
     )

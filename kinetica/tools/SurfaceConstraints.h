@@ -45,6 +45,25 @@ public:
         }
     }
 
+    /// How far skinning stretched or squashed the surface: each edge's
+    /// relative length change |l / l_rest - 1|, as {median, 95th percentile,
+    /// worst}. Measured before relax(), so it shows the skinning itself.
+    std::array<float, 3> stretch(const std::vector<V>& positions) const {
+        if (positions.size() != representative_.size()) throw std::invalid_argument("Different surface topology");
+        if (edges_.empty()) return {0.f, 0.f, 0.f};
+        std::vector<float> change;
+        change.reserve(edges_.size());
+        for (const auto& [a, b, rest] : edges_)
+            change.push_back(std::abs(static_cast<float>(cv::norm(positions[a] - positions[b])) / rest - 1.f));
+        const auto at = [&](double q) {
+            auto k = change.begin() + static_cast<std::ptrdiff_t>(q * static_cast<double>(change.size() - 1));
+            std::nth_element(change.begin(), k, change.end());
+            return *k;
+        };
+        const float median = at(0.5), p95 = at(0.95);
+        return {median, p95, *std::max_element(change.begin(), change.end())};
+    }
+
     void relax(std::vector<V>& positions) const {
         const auto n = positions.size();
         if (n != representative_.size()) throw std::invalid_argument("Different surface topology");

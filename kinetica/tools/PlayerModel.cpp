@@ -798,14 +798,69 @@ RigPose retarget(const RestRig& rig, const PoseTargets& targets, RigMode mode) {
 }
 
 PosedModel PlayerModel::pose(const PoseTargets& targets) const {
+    return skin(retarget(impl_->rig, targets, mode_), targets.shown);
+}
+
+PosedModel PlayerModel::poseRotations(const std::array<cv::Matx33d, hm::JOINT_COUNT>& rotations, const cv::Vec3d& hips,
+                                      const std::array<bool, hm::JOINT_COUNT>& shown) const {
+    const RestRig& rig = impl_->rig;
+    RigPose pose;
+    pose.rotations = rotations;
+    for (const auto& g : rotations) {
+        const M3 check = g.t() * g - M3::eye();
+        double worst = 0;
+        for (int a = 0; a < 9; ++a) worst = std::max(worst, std::abs(check.val[a]));
+        if (!(worst < 1e-6) || !(cv::determinant(g) > 0)) throw std::invalid_argument("Posing needs proper rotations");
+    }
+    if (!std::isfinite(hips.dot(hips))) throw std::invalid_argument("Non-finite hips position");
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) {
+        const int p = hm::JOINT_PARENT[j];
+        const auto js = static_cast<std::size_t>(j);
+        pose.joints[js] = p < 0 ? hips : pose.joints[static_cast<std::size_t>(p)] +
+                                             rotations[static_cast<std::size_t>(p)] * (rig.joints[js] - rig.joints[static_cast<std::size_t>(p)]);
+        const int aim = kAim[j];
+        if (aim >= hm::JOINT_COUNT) {
+            const auto e = static_cast<std::size_t>(aim - hm::JOINT_COUNT);
+            pose.ends[e] = rig.ends[e] ? pose.joints[js] + rotations[js] * (*rig.ends[e] - rig.joints[js]) : pose.joints[js];
+        }
+    }
+    return skin(pose, shown);
+}
+
+hm::skeleton::RigProfile PlayerModel::rigProfile() const {
+    const RestRig& rig = impl_->rig;
+    hm::skeleton::RigProfile r;
+    const auto eig = [](const V& v) { return Eigen::Vector3d(v[0], v[1], v[2]); };
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) {
+        const auto js = static_cast<std::size_t>(j);
+        r.names.emplace_back(hm::JOINT_NAMES[j]);
+        r.parents.push_back(hm::JOINT_PARENT[j]);
+        r.restPositions.push_back(eig(rig.joints[js]));
+        r.restOrientations.push_back(Eigen::Matrix3d::Identity());   // glTF joints here carry no orientation
+        const int aim = kAim[j];
+        if (aim < hm::JOINT_COUNT) {
+            r.restAim.emplace_back(eig(rig.joints[static_cast<std::size_t>(aim)]));
+            r.aimNames.emplace_back(hm::JOINT_NAMES[aim]);
+        } else if (const auto& end = rig.ends[static_cast<std::size_t>(aim - hm::JOINT_COUNT)]) {
+            r.restAim.emplace_back(eig(*end));
+            r.aimNames.emplace_back(kEndNames[aim - hm::JOINT_COUNT]);
+        } else {
+            r.restAim.emplace_back(std::nullopt);
+            r.aimNames.emplace_back();
+        }
+    }
+    r.landmarks = {Hips, Head, LUpLeg, RUpLeg, LFoot, RFoot, LToe, RToe};
+    return r;
+}
+
+PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOINT_COUNT>& shown) const {
     const Impl& m = *impl_;
-    const auto pose = retarget(m.rig, targets, mode_);
     const auto& G = pose.rotations;
     PosedModel out;
     out.joints = pose.joints;
     out.ends = pose.ends;
     out.rotations = pose.rotations;
-    out.shown = targets.shown;
+    out.shown = shown;
 
     std::array<cv::Matx34d, hm::JOINT_COUNT> skinning;
     for (std::size_t j = 0; j < static_cast<std::size_t>(hm::JOINT_COUNT); ++j) {
@@ -831,12 +886,12 @@ PosedModel PlayerModel::pose(const PoseTargets& targets) const {
         const V nu = unitOf(nv).value_or(V(0, 0, 1));
         out.normals[v] = cv::Vec3f(static_cast<float>(nu[0]), static_cast<float>(nu[1]), static_cast<float>(nu[2]));
     }
+    out.stretch = m.surface.stretch(out.positions);
     m.surface.relax(out.positions);
     out.drawn.resize(m.triangles.size());
     for (std::size_t t = 0; t < m.triangles.size(); ++t) {
         const auto& tri = m.triangles[t].v;
-        out.drawn[t] = targets.shown[m.dominant[tri[0]]] && targets.shown[m.dominant[tri[1]]] &&
-                       targets.shown[m.dominant[tri[2]]];
+        out.drawn[t] = shown[m.dominant[tri[0]]] && shown[m.dominant[tri[1]]] && shown[m.dominant[tri[2]]];
     }
     return out;
 }

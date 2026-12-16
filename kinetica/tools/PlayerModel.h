@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BodyRenderer.h"
+#include "Kinetica/skeleton/RigProfile.h"
 
 #include <opencv2/core.hpp>
 
@@ -66,6 +67,9 @@ struct PosedModel {
     std::array<bool, hm::JOINT_COUNT> shown{};         ///< as in the targets
     /// Each bone's rotation from the model's rest axes to the posed axes.
     std::array<cv::Matx33d, hm::JOINT_COUNT> rotations{};
+    /// Skinning's edge stretch |l / l_rest - 1| before the display mesh is
+    /// relaxed: median, 95th percentile, worst.
+    std::array<float, 3> stretch{};
 };
 
 /// A textured character with Kinetica's 22-joint skeleton, read from a .glb
@@ -88,6 +92,17 @@ public:
     /// source, especially at hands and feet. Limb twist is estimated.
     PosedModel pose(const PoseTargets& targets) const;
 
+    /// Pose by rotations alone, bypassing the position fit: each joint's
+    /// turn from the model's rest axes to pitch axes, and where the hips go.
+    /// Every bone keeps this character's length. Used for native rotations
+    /// moved across with hm::skeleton::RotationTransfer (C4).
+    PosedModel poseRotations(const std::array<cv::Matx33d, hm::JOINT_COUNT>& rotations, const cv::Vec3d& hips,
+                             const std::array<bool, hm::JOINT_COUNT>& shown) const;
+
+    /// The rest skeleton as a RigProfile, in the model's own axes, with the
+    /// end points (head top, hand and toe ends) as the bones' aims.
+    hm::skeleton::RigProfile rigProfile() const;
+
     /// Draw a posed character over the grass, with the same view, light and
     /// 0.5 m floor grid as the capsule body. Safe to call from any thread.
     void draw(cv::Mat& panel, const PosedModel& posed, const BodyView& view) const;
@@ -100,6 +115,7 @@ public:
     std::size_t triangleCount() const;
 
 private:
+    PosedModel skin(const RigPose& pose, const std::array<bool, hm::JOINT_COUNT>& shown) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
     RigMode mode_;

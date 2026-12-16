@@ -7,6 +7,9 @@
 #include <filesystem>
 #include <fstream>
 
+#include <nlohmann/json.hpp>
+#include <opencv2/calib3d.hpp>
+
 namespace {
 
 std::string writeFile(const std::string& name, const std::string& bytes) {
@@ -250,4 +253,177 @@ TEST(PlayerModel, ImprovesReachOnDifferentBuildsWithoutChangingBoneLengths) {
         checkRigid(rig, pose);
         EXPECT_LT(cv::norm(pose.joints[16] - *t.joints[16]), cv::norm(fixed.joints[16] - *t.joints[16]));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Posing by rotations (C4): a tiny skinned character written as a real .glb.
+
+namespace {
+
+/// Kinetica's 22 joints and the five end points, glTF axes (y up, facing +z,
+/// left on +x), arms in an A-pose.
+std::vector<std::pair<std::string, cv::Vec3d>> tinySkeleton() {
+    const double s = std::sqrt(0.5);
+    std::vector<std::pair<std::string, cv::Vec3d>> j = {
+        {"Hips", {0, 0.96, 0}}, {"Spine", {0, 1.06, 0}}, {"Spine1", {0, 1.2, 0}}, {"Spine2", {0, 1.36, 0}},
+        {"Neck", {0, 1.5, 0}}, {"Head", {0, 1.6, 0}}};
+    for (const double side : {1.0, -1.0}) {
+        const std::string n = side > 0 ? "Left" : "Right";
+        const cv::Vec3d arm(side * 0.18, 1.45, 0), dir(side * s, -s, 0);
+        j.push_back({n + "Shoulder", {side * 0.05, 1.45, 0}});
+        j.push_back({n + "Arm", arm});
+        j.push_back({n + "ForeArm", arm + 0.30 * dir});
+        j.push_back({n + "Hand", arm + 0.57 * dir});
+    }
+    for (const double side : {1.0, -1.0}) {
+        const std::string n = side > 0 ? "Left" : "Right";
+        j.push_back({n + "UpLeg", {side * 0.1, 0.96, 0}});
+        j.push_back({n + "Leg", {side * 0.1, 0.51, 0}});
+        j.push_back({n + "Foot", {side * 0.1, 0.08, 0}});
+        j.push_back({n + "ToeBase", {side * 0.1, 0.02, 0.12}});
+    }
+    j.push_back({"HeadTop", {0, 1.8, 0}});
+    j.push_back({"LeftHandEnd", cv::Vec3d(0.18, 1.45, 0) + 0.65 * cv::Vec3d(s, -s, 0)});
+    j.push_back({"RightHandEnd", cv::Vec3d(-0.18, 1.45, 0) + 0.65 * cv::Vec3d(-s, -s, 0)});
+    j.push_back({"LeftToeEnd", {0.1, 0.02, 0.18}});
+    j.push_back({"RightToeEnd", {-0.1, 0.02, 0.18}});
+    return j;
+}
+
+/// A .glb with one small triangle around each joint, skinned fully to it.
+std::string tinyCharacter() {
+    const auto joints = tinySkeleton();
+    std::string bin;
+    auto f32 = [&](double v) { const float f = static_cast<float>(v); bin.append(reinterpret_cast<const char*>(&f), 4); };
+    // Inverse bind matrices (column-major), 22 joints.
+    for (int k = 0; k < 22; ++k) {
+        const auto& p = joints[static_cast<std::size_t>(k)].second;
+        for (double v : {1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., -p[0], -p[1], -p[2], 1.}) f32(v);
+    }
+    const std::size_t positionsAt = bin.size();
+    for (int k = 0; k < 22; ++k) {
+        const auto& p = joints[static_cast<std::size_t>(k)].second;
+        for (const cv::Vec3d d : {cv::Vec3d(0.03, 0, 0), cv::Vec3d(0, 0.03, 0.01), cv::Vec3d(0, 0, 0.03)})
+            for (int a = 0; a < 3; ++a) f32(p[a] + d[a]);
+    }
+    const std::size_t jointsAt = bin.size();
+    for (int k = 0; k < 22; ++k)
+        for (int v = 0; v < 3; ++v) bin += std::string{static_cast<char>(k), 0, 0, 0};
+    const std::size_t weightsAt = bin.size();
+    for (int k = 0; k < 66; ++k) f32(1), f32(0), f32(0), f32(0);
+    nlohmann::json doc = {{"asset", {{"version", "2.0"}}}};
+    auto& nodes = doc["nodes"] = nlohmann::json::array();
+    std::vector<int> skin;
+    for (std::size_t k = 0; k < joints.size(); ++k) {
+        const auto& [name, p] = joints[k];
+        nodes.push_back({{"name", name}, {"translation", {p[0], p[1], p[2]}}});
+        if (k < 22) skin.push_back(static_cast<int>(k));
+    }
+    nodes.push_back({{"name", "body"}, {"mesh", 0}, {"skin", 0}});
+    doc["skins"] = {{{"joints", skin}, {"inverseBindMatrices", 0}}};
+    doc["buffers"] = {{{"byteLength", bin.size()}}};
+    doc["bufferViews"] = {{{"buffer", 0}, {"byteOffset", 0}, {"byteLength", positionsAt}},
+                          {{"buffer", 0}, {"byteOffset", positionsAt}, {"byteLength", jointsAt - positionsAt}},
+                          {{"buffer", 0}, {"byteOffset", jointsAt}, {"byteLength", weightsAt - jointsAt}},
+                          {{"buffer", 0}, {"byteOffset", weightsAt}, {"byteLength", bin.size() - weightsAt}}};
+    doc["accessors"] = {{{"bufferView", 0}, {"componentType", 5126}, {"count", 22}, {"type", "MAT4"}},
+                        {{"bufferView", 1}, {"componentType", 5126}, {"count", 66}, {"type", "VEC3"}},
+                        {{"bufferView", 2}, {"componentType", 5121}, {"count", 66}, {"type", "VEC4"}},
+                        {{"bufferView", 3}, {"componentType", 5126}, {"count", 66}, {"type", "VEC4"}}};
+    doc["meshes"] = {{{"primitives", {{{"attributes", {{"POSITION", 1}, {"JOINTS_0", 2}, {"WEIGHTS_0", 3}}}}}}}};
+    std::string json = doc.dump();
+    while (json.size() % 4) json += ' ';
+    while (bin.size() % 4) bin += '\0';
+    std::string out = "glTF";
+    auto u32 = [&](std::uint32_t v) { out.append(reinterpret_cast<const char*>(&v), 4); };
+    u32(2);
+    u32(static_cast<std::uint32_t>(12 + 8 + json.size() + 8 + bin.size()));
+    u32(static_cast<std::uint32_t>(json.size()));
+    out += "JSON" + json;
+    u32(static_cast<std::uint32_t>(bin.size()));
+    out += std::string("BIN\0", 4) + bin;
+    return writeFile("kinetica_tiny_character.glb", out);
+}
+
+cv::Matx33d turn(const cv::Vec3d& axis, double degrees) {
+    cv::Mat r;
+    cv::Rodrigues(cv::Mat(axis / cv::norm(axis) * (degrees * CV_PI / 180.0)), r);
+    return cv::Matx33d(r);
+}
+
+} // namespace
+
+TEST(PlayerModelRotations, RigProfileIsValidAndNamesEachBonesAim) {
+    const preview::PlayerModel model(tinyCharacter());
+    const auto rig = model.rigProfile();
+    EXPECT_EQ(rig.problem(), "");
+    EXPECT_EQ(rig.aimNames[static_cast<std::size_t>(rig.index("Head"))], "HeadTop");
+    EXPECT_EQ(rig.aimNames[static_cast<std::size_t>(rig.index("LeftHand"))], "LeftHandEnd");
+    EXPECT_EQ(rig.aimNames[static_cast<std::size_t>(rig.index("LeftArm"))], "LeftForeArm");
+    // glTF axes: forward +z, left +x, up +y.
+    const Eigen::Matrix3d f = rig.bodyFrame();
+    EXPECT_NEAR(f(2, 0), 1.0, 1e-12);
+    EXPECT_NEAR(f(0, 1), 1.0, 1e-12);
+    EXPECT_NEAR(f(1, 2), 1.0, 1e-12);
+}
+
+TEST(PlayerModelRotations, IdentityIsTheRestPoseAndARigidTurnMovesEverythingRigidly) {
+    const preview::PlayerModel model(tinyCharacter());
+    std::array<bool, hm::JOINT_COUNT> shown;
+    shown.fill(true);
+    std::array<cv::Matx33d, hm::JOINT_COUNT> g;
+    g.fill(cv::Matx33d::eye());
+    const cv::Vec3d hipsRest = model.restJoints()[0];
+    const auto rest = model.poseRotations(g, hipsRest, shown);
+    for (std::size_t v = 0; v < rest.positions.size(); ++v)
+        EXPECT_LT(cv::norm(cv::Vec3d(rest.positions[v]) - cv::Vec3d(model.restPositions()[v])), 1e-6);
+    EXPECT_LT(rest.stretch[2], 1e-6f);
+
+    const cv::Matx33d r = turn({0.2, 1.0, -0.3}, 75);
+    g.fill(r);
+    const cv::Vec3d hips(1.5, -2.0, 0.9);
+    const auto posed = model.poseRotations(g, hips, shown);
+    for (std::size_t v = 0; v < posed.positions.size(); ++v) {
+        const cv::Vec3d want = r * (cv::Vec3d(model.restPositions()[v]) - hipsRest) + hips;
+        EXPECT_LT(cv::norm(cv::Vec3d(posed.positions[v]) - want), 1e-5);
+    }
+    for (int j = 1; j < hm::JOINT_COUNT; ++j) {
+        const auto p = static_cast<std::size_t>(hm::JOINT_PARENT[j]);
+        EXPECT_NEAR(cv::norm(posed.joints[static_cast<std::size_t>(j)] - posed.joints[p]),
+                    cv::norm(model.restJoints()[static_cast<std::size_t>(j)] - model.restJoints()[p]), 1e-9);
+    }
+}
+
+TEST(PlayerModelRotations, ForearmTwistTurnsOnlyItsOwnSkinAndLeavesTheWristInPlace) {
+    const preview::PlayerModel model(tinyCharacter());
+    std::array<bool, hm::JOINT_COUNT> shown;
+    shown.fill(true);
+    std::array<cv::Matx33d, hm::JOINT_COUNT> g;
+    g.fill(cv::Matx33d::eye());
+    const auto& J = model.restJoints();
+    const int fore = 8, hand = 9;   // LeftForeArm, LeftHand
+    g[fore] = turn(J[hand] - J[fore], 90);
+    const auto posed = model.poseRotations(g, J[0], shown);
+    EXPECT_LT(cv::norm(posed.joints[hand] - J[hand]), 1e-12);   // the wrist does not move
+    // The forearm's triangle (vertices 24..26) turned about the bone; the hand's did not.
+    double moved = 0;
+    for (std::size_t v = 24; v < 27; ++v)
+        moved = std::max(moved, cv::norm(cv::Vec3d(posed.positions[v]) - cv::Vec3d(model.restPositions()[v])));
+    EXPECT_GT(moved, 0.01);
+    for (std::size_t v = 27; v < 30; ++v)
+        EXPECT_LT(cv::norm(cv::Vec3d(posed.positions[v]) - cv::Vec3d(model.restPositions()[v])), 1e-6);
+}
+
+TEST(PlayerModelRotations, RefusesMatricesThatAreNotRotations) {
+    const preview::PlayerModel model(tinyCharacter());
+    std::array<bool, hm::JOINT_COUNT> shown;
+    shown.fill(true);
+    std::array<cv::Matx33d, hm::JOINT_COUNT> g;
+    g.fill(cv::Matx33d::eye());
+    g[5] = cv::Matx33d(1, 0, 0, 0, 1, 0, 0, 0, -1);   // a mirror
+    EXPECT_THROW(model.poseRotations(g, model.restJoints()[0], shown), std::invalid_argument);
+    g[5] = cv::Matx33d::eye() * 1.1;
+    EXPECT_THROW(model.poseRotations(g, model.restJoints()[0], shown), std::invalid_argument);
+    g[5] = cv::Matx33d::eye();
+    EXPECT_THROW(model.poseRotations(g, {0, std::nan(""), 0}, shown), std::invalid_argument);
 }

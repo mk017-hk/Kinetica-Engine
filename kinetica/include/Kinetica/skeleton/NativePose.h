@@ -19,6 +19,8 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include "Kinetica/skeleton/RigProfile.h"
+
 #include <array>
 #include <optional>
 #include <string>
@@ -60,6 +62,12 @@ std::vector<Eigen::Quaterniond> nativeLocalRotations(const NativeRest& rest,
 std::vector<Eigen::Isometry3d> forwardKinematics(const NativeRest& rest,
                                                  const std::vector<Eigen::Quaterniond>& local,
                                                  const Eigen::Vector3d& hipsTranslation);
+
+/// SOMA's rest skeleton as a RigProfile, for moving its rotations onto
+/// another character (C4). `names` are the public joint names, virtual Root
+/// first. Rest positions and orientations come from forward kinematics at
+/// the zero pose; each bone aims at its first child with length.
+RigProfile nativeRigProfile(const NativeRest& rest, const std::vector<std::string>& names);
 
 /// Flip each joint's quaternion where needed so consecutive frames have a
 /// non-negative dot product. q and -q are the same rotation; this only

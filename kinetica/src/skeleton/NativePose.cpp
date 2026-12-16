@@ -2,6 +2,8 @@
 
 #include <Eigen/SVD>
 
+#include <algorithm>
+
 #include <cmath>
 #include <stdexcept>
 
@@ -156,6 +158,43 @@ std::optional<double> headingAbout(const Eigen::Vector3d& forward, const Eigen::
     if (f.norm() < 1e-9 || r.norm() < 1e-9) return std::nullopt;
     const Eigen::Vector3d side = u.cross(r.normalized());
     return std::atan2(f.dot(side), f.dot(r.normalized()));
+}
+
+} // namespace hm::skeleton
+
+namespace hm::skeleton {
+
+RigProfile nativeRigProfile(const NativeRest& rest, const std::vector<std::string>& names) {
+    if (const auto why = rest.problem(); !why.empty()) throw std::invalid_argument("Native skeleton: " + why);
+    const std::size_t n = rest.parents.size();
+    if (names.size() != n) throw std::invalid_argument("Need one name per native joint");
+    const std::vector<double> zero(3 * (n - 2), 0.0);
+    const auto local = nativeLocalRotations(rest, {0.0, 0.0, 0.0}, zero.data(), zero.size());
+    const auto world = forwardKinematics(rest, local, Eigen::Vector3d::Zero());
+    RigProfile r;
+    r.names = names;
+    r.parents = rest.parents;
+    for (std::size_t j = 0; j < n; ++j) {
+        r.restPositions.push_back(world[j].translation());
+        r.restOrientations.push_back(world[j].linear());
+    }
+    r.restAim.assign(n, std::nullopt);
+    r.aimNames.assign(n, std::string());
+    for (std::size_t j = n; j-- > 1;) {   // last child first, so the first child wins
+        const auto p = static_cast<std::size_t>(rest.parents[j]);
+        if ((r.restPositions[j] - r.restPositions[p]).norm() >= 1e-4) {
+            r.restAim[p] = r.restPositions[j];
+            r.aimNames[p] = names[j];
+        }
+    }
+    const auto at = [&](const char* name) {
+        const auto it = std::find(names.begin(), names.end(), name);
+        if (it == names.end()) throw std::invalid_argument(std::string("Native skeleton has no ") + name);
+        return static_cast<int>(it - names.begin());
+    };
+    r.landmarks = {at("Hips"), at("Head"), at("LeftLeg"), at("RightLeg"),
+                   at("LeftFoot"), at("RightFoot"), at("LeftToeBase"), at("RightToeBase")};
+    return r;
 }
 
 } // namespace hm::skeleton

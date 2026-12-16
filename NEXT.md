@@ -2,7 +2,7 @@
 
 **Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code is the proposed independent reviewer. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
-## Direct video reconstruction • current work
+## Direct video reconstruction • verified
 
 Owner correction: generate joint data with Kinetica from the source video.
 Do not use the earlier hand-traced Arsenal preview as joint input.
@@ -13,7 +13,17 @@ pass reproduced all 97 rows byte for byte and succeeded. See README.md
 for the new one-command workflow. The first 30 Python checks passed.
 Private CPU job and logs in /workspace/Kinetica-Direct. The workspace
 stages the two registered large checkpoints sequentially for space.
-Do not assume a completed pose until motion.json and replay checks exist.
+Completed. Direct workflow change 592b963. See STATUS.md for results.
+The private run used run.py to stage checkpoints, then deliver for the
+checked replay and CSV export. Review Kinetica-08-joints.mp4 beside
+motion.json and Kinetica-08-joint-data.zip. For the separate render,
+observe.py extracted ball candidates and bash after used pose.py,
+draw.py, render.py and comparison.py. No manual pose or ball keyframes.
+The red kit number is adjusted in the separate renderer. Check the
+turn and pass in Arsenal-08-engine-review.mp4, especially ball height,
+boot motion and elbows. The estimated ball stays ground-level, so this
+version cannot reproduce aerial motion. No training job is running.
+Keep all media, model files and private derived tracks outside Git.
 
 ## Earlier handoff • C2 and the private training run
 

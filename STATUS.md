@@ -2,6 +2,30 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Direct video reconstruction • Arsenal No. 8
+
+On AFC-MF-03 frames 2073 through 2169, Kinetica followed a single
+pixel selection (840, 580) on frame 2073 through 97 original frames
+at 25 Hz. All boxes were detected. GEM-X and SOMA produced 7,469
+native joint estimates. The checked C2 replay contains 2,134 rig
+positions. Median projection difference against confident GEM-X
+body observations was 12.37 px, P95 29.51 px at 1080p. This measures
+internal agreement only. No independent depth labels are available.
+
+No frame had a calibrated pitch. The estimated floor spread was 43.5 cm.
+The standard replay centres the body on the hips. A separate private
+comparison uses exactly the same C2 joints before display placement.
+It estimates ground motion from the lower boot. The experimental yellow
+ball detector found candidates in 80 frames. Ten missing frames were
+filled by interpolation and the ball leaves view for the final seven.
+The ball remains at ground height and contact timing is unverified.
+
+On the small CPU host the private run staged the large weights one
+at a time and used the Kinetica stages separately. The wrapper's
+argument routing was unit tested. The source pass and checked replay
+ran on real video. All three 97-frame videos decoded. 418 C++ and 30
+Python tests passed. No new training or later milestone work.
+
 ## First private training result • 2D joint repair
 
 The pilot learns three shared coefficients for filling a five-frame

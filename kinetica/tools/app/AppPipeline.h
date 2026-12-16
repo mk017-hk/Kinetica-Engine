@@ -113,4 +113,16 @@ std::optional<std::array<double, 3>> parsePick(const std::string& text);
 /// Where tools/kinetica_gemx.py is, searching upwards from `start`.
 std::filesystem::path findRepo(const std::filesystem::path& start);
 
+/// How a phone video must be turned to stand upright, read from the file
+/// itself (the MP4/MOV video track's tkhd matrix), because OpenCV reports
+/// this tag with opposite signs in different versions (4.6: 270, 4.13: 90
+/// for the same file). degrees is clockwise: 0, 90, 180 or 270; width and
+/// height are the track's stored (unturned) size. nullopt for files that
+/// are not MP4/MOV or have no video track.
+struct VideoTurn {
+    int degrees = 0;
+    int width = 0, height = 0;
+};
+std::optional<VideoTurn> videoTurn(const std::filesystem::path& video);
+
 } // namespace hm::app

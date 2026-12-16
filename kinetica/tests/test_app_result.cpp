@@ -8,7 +8,10 @@
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
+#include <cstdint>
 #include <fstream>
+#include <initializer_list>
+#include <vector>
 
 namespace fs = std::filesystem;
 using hm::app::Result;
@@ -136,6 +139,87 @@ TEST(AppPick, ParsesFrameAndPoint) {
     EXPECT_FALSE(hm::app::parsePick("282,599"));
     EXPECT_FALSE(hm::app::parsePick("-1:2,3"));
     EXPECT_FALSE(hm::app::parsePick("0:2,3x"));
+}
+
+namespace {
+
+// A minimal MP4: ftyp, a sound track, then a video track whose tkhd holds
+// the rotation matrix, and some media data.
+using Bytes = std::vector<unsigned char>;
+void put32(Bytes& b, std::uint32_t v) {
+    for (int s = 24; s >= 0; s -= 8) b.push_back(static_cast<unsigned char>(v >> s));
+}
+Bytes box(const char* type, const Bytes& body) {
+    Bytes b;
+    put32(b, static_cast<std::uint32_t>(8 + body.size()));
+    b.insert(b.end(), type, type + 4);
+    b.insert(b.end(), body.begin(), body.end());
+    return b;
+}
+Bytes cat(std::initializer_list<Bytes> parts) {
+    Bytes b;
+    for (const auto& p : parts) b.insert(b.end(), p.begin(), p.end());
+    return b;
+}
+Bytes tkhd(int version, int a, int bb, int c, int d, int w, int h) {
+    Bytes t{static_cast<unsigned char>(version), 0, 0, 7};
+    t.resize(t.size() + (version == 1 ? 32 : 20) + 16, 0);
+    for (int v : {a, bb, 0, c, d, 0, 0, 0, 0x4000}) put32(t, static_cast<std::uint32_t>(v * (v == 0x4000 ? 1 : 65536)));
+    put32(t, static_cast<std::uint32_t>(w) << 16);
+    put32(t, static_cast<std::uint32_t>(h) << 16);
+    return box("tkhd", t);
+}
+Bytes trak(const char* handler, const Bytes& header) {
+    Bytes hdlr{0, 0, 0, 0, 0, 0, 0, 0};
+    hdlr.insert(hdlr.end(), handler, handler + 4);
+    hdlr.resize(hdlr.size() + 12, 0);
+    return box("trak", cat({header, box("mdia", box("hdlr", hdlr))}));
+}
+fs::path writeMp4(const char* name, const Bytes& moov, bool moovLast = false) {
+    const fs::path p = fs::temp_directory_path() / name;
+    const Bytes ftyp = box("ftyp", Bytes{'i', 's', 'o', 'm', 0, 0, 2, 0});
+    const Bytes mdat = box("mdat", Bytes(5000, 0x55));
+    const Bytes all = moovLast ? cat({ftyp, mdat, moov}) : cat({ftyp, moov, mdat});
+    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(all.data()), std::streamsize(all.size()));
+    return p;
+}
+fs::path phoneVideo(const char* name, int a, int b, int c, int d, int version = 0, bool moovLast = false) {
+    return writeMp4(name,
+                    box("moov", cat({trak("soun", tkhd(0, 1, 0, 0, 1, 0, 0)), trak("vide", tkhd(version, a, b, c, d, 1920, 1080))})),
+                    moovLast);
+}
+
+} // namespace
+
+TEST(AppVideoTurn, ReadsTheVideoTracksMatrix) {
+    // (a b c d) as phones write them; degrees is the clockwise turn to upright.
+    const auto t0 = hm::app::videoTurn(phoneVideo("kt0.mp4", 1, 0, 0, 1));
+    const auto t90 = hm::app::videoTurn(phoneVideo("kt90.mov", 0, 1, -1, 0));
+    const auto t180 = hm::app::videoTurn(phoneVideo("kt180.mp4", -1, 0, 0, -1));
+    const auto t270 = hm::app::videoTurn(phoneVideo("kt270.mp4", 0, -1, 1, 0));
+    ASSERT_TRUE(t0 && t90 && t180 && t270);
+    EXPECT_EQ(t0->degrees, 0);
+    EXPECT_EQ(t90->degrees, 90);
+    EXPECT_EQ(t180->degrees, 180);
+    EXPECT_EQ(t270->degrees, 270);
+    EXPECT_EQ(t90->width, 1920);   // the video track's size, not the sound track's
+    EXPECT_EQ(t90->height, 1080);
+}
+
+TEST(AppVideoTurn, Version1HeaderAndMoovAfterTheMedia) {
+    const auto t = hm::app::videoTurn(phoneVideo("kt90v1.mp4", 0, 1, -1, 0, 1, true));
+    ASSERT_TRUE(t);
+    EXPECT_EQ(t->degrees, 90);
+    EXPECT_EQ(t->width, 1920);
+}
+
+TEST(AppVideoTurn, NothingForOtherFiles) {
+    EXPECT_FALSE(hm::app::videoTurn(fs::temp_directory_path() / "kinetica_no_such_video.mp4"));
+    const fs::path text = fs::temp_directory_path() / "kinetica_not_video.mp4";
+    write(text, "this is not an mp4 file at all");
+    EXPECT_FALSE(hm::app::videoTurn(text));
+    // An MP4 with only a sound track has no video turn.
+    EXPECT_FALSE(hm::app::videoTurn(writeMp4("ksound.mp4", box("moov", trak("soun", tkhd(0, 1, 0, 0, 1, 0, 0))))));
 }
 
 TEST(AppJoints, ParentsComeBeforeChildren) {

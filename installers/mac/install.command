@@ -129,8 +129,11 @@ GEMX_REQ="$(grep '^gem @' "$SRC/tools/gemx_requirements.txt")"
 # ------------------------------------------------------------------- build
 step "Building the Kinetica app (a few minutes)"
 export CONDA_BUILD_SYSROOT="$SDK" SDKROOT="$SDK" MACOSX_DEPLOYMENT_TARGET=11.0
-ORT_HEADER="$(find "$ENV/include" -name onnxruntime_cxx_api.h | head -1)"
-ORT_LIB="$(ls "$ENV"/lib/libonnxruntime.dylib "$ENV"/lib/libonnxruntime.so 2>/dev/null | head -1)"
+ORT_HEADER="$(find "$ENV/include" -name onnxruntime_cxx_api.h -print -quit)"
+ORT_LIB=""
+for f in "$ENV/lib/libonnxruntime.dylib" "$ENV/lib/libonnxruntime.so"; do
+    [ -f "$f" ] && ORT_LIB="$f" && break
+done
 [ -n "$ORT_HEADER" ] && [ -n "$ORT_LIB" ] || stop "ONNX Runtime for C++ is missing from $ENV"
 cmake -S "$SRC/kinetica" -B "$SRC/build" -G Ninja \
     -DONNXRUNTIME_INCLUDE_DIR="$(dirname "$ORT_HEADER")" -DONNXRUNTIME_LIB="$ORT_LIB" \

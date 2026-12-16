@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -41,6 +42,87 @@ std::optional<std::array<double, 3>> parsePick(const std::string& text) {
     char tail = 0;
     if (std::sscanf(text.c_str(), "%d:%lf,%lf%c", &f, &x, &y, &tail) != 3 || f < 0) return std::nullopt;
     return std::array<double, 3>{double(f), x, y};
+}
+
+namespace {
+
+/// One MP4/MOV box: its type and where its contents start and end.
+struct Box {
+    std::string type;
+    std::uint64_t start = 0, end = 0;
+};
+
+std::uint32_t be32(const unsigned char* p) {
+    return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
+}
+
+std::uint64_t be64(const unsigned char* p) { return (std::uint64_t(be32(p)) << 32) | be32(p + 4); }
+
+/// The boxes directly inside buf[start, end).
+std::vector<Box> children(const std::vector<unsigned char>& buf, std::uint64_t start, std::uint64_t end) {
+    std::vector<Box> out;
+    for (std::uint64_t i = start; i + 8 <= end;) {
+        std::uint64_t size = be32(&buf[i]), header = 8;
+        if (size == 1 && i + 16 <= end) size = be64(&buf[i + 8]), header = 16;
+        else if (size == 0) size = end - i;
+        if (size < header || i + size > end) break;
+        out.push_back({std::string(reinterpret_cast<const char*>(&buf[i + 4]), 4), i + header, i + size});
+        i += size;
+    }
+    return out;
+}
+
+} // namespace
+
+std::optional<VideoTurn> videoTurn(const fs::path& video) {
+    std::ifstream in(video, std::ios::binary);
+    if (!in) return std::nullopt;
+    // Find the top-level moov box without reading the (large) media data.
+    std::vector<unsigned char> moov;
+    for (int guard = 0; guard < 64 && moov.empty(); ++guard) {
+        unsigned char h[16];
+        if (!in.read(reinterpret_cast<char*>(h), 8)) return std::nullopt;
+        std::uint64_t size = be32(h), header = 8;
+        if (size == 1) {
+            if (!in.read(reinterpret_cast<char*>(h + 8), 8)) return std::nullopt;
+            size = be64(h + 8), header = 16;
+        }
+        if (size != 0 && size < header) return std::nullopt;
+        const std::string type(reinterpret_cast<char*>(h + 4), 4);
+        if (type == "moov") {
+            if (size == 0 || size - header > (std::uint64_t(256) << 20)) return std::nullopt;
+            moov.resize(size - header);
+            if (!in.read(reinterpret_cast<char*>(moov.data()), std::streamsize(moov.size()))) return std::nullopt;
+        } else {
+            if (size == 0) return std::nullopt;
+            in.seekg(std::streamoff(size - header), std::ios::cur);
+        }
+    }
+    for (const Box& trak : children(moov, 0, moov.size())) {
+        if (trak.type != "trak") continue;
+        std::optional<Box> tkhd;
+        bool video = false;
+        for (const Box& b : children(moov, trak.start, trak.end)) {
+            if (b.type == "tkhd") tkhd = b;
+            if (b.type == "mdia")
+                for (const Box& m : children(moov, b.start, b.end))
+                    if (m.type == "hdlr" && m.start + 12 <= m.end &&
+                        std::string(reinterpret_cast<const char*>(&moov[m.start + 8]), 4) == "vide")
+                        video = true;
+        }
+        if (!video || !tkhd) continue;
+        // tkhd: version/flags, times and ids (20 bytes, or 32 in version 1),
+        // 8 reserved, layer, group, volume, 2 reserved (8), then the matrix.
+        const std::uint64_t at = tkhd->start + 4 + (moov[tkhd->start] == 1 ? 32 : 20) + 16;
+        if (at + 44 > tkhd->end) return std::nullopt;
+        const auto fixed = [&](std::uint64_t k) { return double(std::int32_t(be32(&moov[at + 4 * k]))) / 65536.0; };
+        const double a = fixed(0), b = fixed(1);
+        int degrees = int(std::lround(std::atan2(b, a) * 180.0 / 3.14159265358979323846));
+        degrees = ((degrees % 360) + 360) % 360;
+        degrees = (degrees + 45) / 90 * 90 % 360;
+        return VideoTurn{degrees, int(be32(&moov[at + 36]) >> 16), int(be32(&moov[at + 40]) >> 16)};
+    }
+    return std::nullopt;
 }
 
 fs::path findRepo(const fs::path& start) {
@@ -241,8 +323,8 @@ void Pipeline::run() {
     }
 
     // 1. Open the video: upright, at most 1280 px, about 30 frames a second
-    // (GEM-X's rate). OpenCV 4.6 turns some phone rotation tags the wrong
-    // way, so the tag is read and the frames turned here.
+    // (GEM-X's rate). OpenCV's rotation tag changed sign between versions,
+    // so the tag is read from the file and the frames turned here.
     bool ok = !failed_;
     if (ok) {
         startStage(Open);
@@ -251,7 +333,10 @@ void Pipeline::run() {
         cv::VideoCapture in;
         if (!in.open(o.video.string(), cv::CAP_FFMPEG)) in.open(o.video.string());
         in.set(cv::CAP_PROP_ORIENTATION_AUTO, 0);
-        const int turn = ((int(std::lround(in.get(cv::CAP_PROP_ORIENTATION_META))) % 360) + 360) % 360;
+        // The turn comes from the file, not from OpenCV (see videoTurn).
+        const std::optional<VideoTurn> tag = videoTurn(o.video);
+        int turn = tag ? tag->degrees : 0;
+        bool checkedTurn = false;
         if (!in.isOpened()) {
             fail("cannot open the video");
         } else {
@@ -262,10 +347,18 @@ void Pipeline::run() {
             cv::Mat frame, small;
             int n = 0, kept = 0;
             while (!cancelled_ && in.read(frame)) {
+                if (!checkedTurn) {
+                    // If this OpenCV turned the frames itself despite being
+                    // told not to, they no longer have the stored shape.
+                    checkedTurn = true;
+                    if (tag && (turn == 90 || turn == 270) && tag->width > 0 &&
+                        (frame.cols > frame.rows) != (tag->width > tag->height))
+                        turn = 0;
+                }
                 if (n++ % step) continue;
-                if (turn == 90) cv::rotate(frame, frame, cv::ROTATE_90_COUNTERCLOCKWISE);
+                if (turn == 90) cv::rotate(frame, frame, cv::ROTATE_90_CLOCKWISE);
                 else if (turn == 180) cv::rotate(frame, frame, cv::ROTATE_180);
-                else if (turn == 270) cv::rotate(frame, frame, cv::ROTATE_90_CLOCKWISE);
+                else if (turn == 270) cv::rotate(frame, frame, cv::ROTATE_90_COUNTERCLOCKWISE);
                 const double s = std::min(1.0, 1280.0 / std::max(frame.cols, frame.rows));
                 cv::resize(frame, small, {int(frame.cols * s) / 2 * 2, int(frame.rows * s) / 2 * 2}, 0, 0,
                            cv::INTER_AREA);

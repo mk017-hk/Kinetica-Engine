@@ -65,9 +65,10 @@ struct JointLimit {
 };
 
 /// Kinetica's default limits for a rig with Kinetica's 22 joint names, set
-/// from anatomy and checked against GEM-X's motion on the test clips (no
-/// native frame of those clips reaches a soft bound). Joints with other
-/// names get none.
+/// from anatomy and checked against GEM-X's motion on the test clips. The
+/// elbow's sideways bound is loose (45 soft, 65 hard degrees) because the
+/// rest roll of an arbitrary rig's upper arm tilts the hinge plane. Joints
+/// with other names get none.
 std::vector<JointLimit> defaultLimits(const RigProfile& rig);
 
 /// A camera seen from the solver's space: camera point = linear * p + offset,

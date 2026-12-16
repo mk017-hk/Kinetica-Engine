@@ -66,7 +66,11 @@ std::vector<JointLimit> defaultLimits(const RigProfile& rig) {
         else if (n == "Neck" || n == "Head") limits[j] = swingTwist(45, 60, 50, 70);
         else if (side("Shoulder")) limits[j] = swingTwist(25, 35, 20, 30);
         else if (side("Arm")) limits[j] = swingTwist(180, 180, 70, 100);
-        else if (side("ForeArm")) limits[j] = hinge(forward, {-5, 145}, {-15, 160}, {15, 25}, {60, 90});
+        // Sideways is loose at the elbow: how the upper arm is rolled at rest
+        // (palms in, back or down) is not known for an arbitrary rig, and it
+        // tilts the hinge plane. GEM-X's elbows on the test clips sit 18 to 33
+        // degrees off a plane through the forward direction on most frames.
+        else if (side("ForeArm")) limits[j] = hinge(forward, {-5, 145}, {-15, 160}, {45, 65}, {60, 90});
         else if (side("Hand")) limits[j] = swingTwist(60, 80, 25, 40);
         else if (side("UpLeg")) limits[j] = swingTwist(110, 140, 35, 50);
         else if (side("Leg")) limits[j] = hinge(-forward, {-3, 140}, {-10, 155}, {12, 20}, {25, 40});

@@ -5,6 +5,7 @@
 #include "Kinetica/pose/PlayerDetector.h"
 #include "Kinetica/pose/PoseTracker.h"
 #include "Kinetica/pose/SinglePoseEstimator.h"
+#include "Kinetica/skeleton/BodySolver.h"
 #include "Kinetica/skeleton/NativePose.h"
 
 #include <nlohmann/json.hpp>
@@ -36,6 +37,7 @@ struct Args {
     bool render = true, requireCuda = false, useGrass = true, bodyInput = false;
     bool nativePose = false;   ///< --pose native: play GEM-X's own rotations
     bool meshViews = false;    ///< --mesh-views on: the posed character from four sides
+    bool solve = false;        ///< --solve on: whole-body constraints on the native pose (C5)
 };
 
 Args parse(int argc, char** argv) {
@@ -71,6 +73,8 @@ Args parse(int argc, char** argv) {
             args.playerModel = value;
         else if (flag == "--mesh-views" && (value == "on" || value == "off"))
             args.meshViews = value == "on";
+        else if (flag == "--solve" && (value == "on" || value == "off"))
+            args.solve = value == "on";
         else {
             size_t n;
             int number = std::stoi(value, &n);
@@ -90,6 +94,8 @@ Args parse(int argc, char** argv) {
     }
     if (args.bodyInput && (args.render || !args.motion.empty() || !args.reuse.empty()))
         throw std::invalid_argument("--measure body needs --video off and a fresh detection pass");
+    if (args.solve && (!args.nativePose || args.playerModel.empty()))
+        throw std::invalid_argument("--solve on works on native rotations on the player: add --pose native and --player-model");
     return args;
 }
 
@@ -215,6 +221,7 @@ struct NativePlayback {
     std::vector<std::vector<Eigen::Vector3d>> upright;      ///< [frame][public joint]
     std::vector<std::vector<Eigen::Matrix3d>> uprightRotation;
     std::vector<std::vector<Eigen::Quaterniond>> uprightQuaternion;   ///< signs continuous
+    std::vector<Eigen::Matrix3d> levelling;                 ///< [frame] camera -> upright axes
     std::vector<double> checkMm;                            ///< worst joint vs joints_cam_m
     std::vector<double> levellingMm;                        ///< worst residual of the levelling
     std::size_t signFlips = 0;
@@ -300,6 +307,7 @@ NativePlayback nativePlayback(const BodyMotion& motion, bool level = true) {
             throw std::runtime_error("The levelling does not match the upright joints at frame " + std::to_string(f.frame) +
                                      " (" + std::to_string(residual * 1000) + " mm)");
         n.levellingMm.push_back(residual * 1000);
+        n.levelling.push_back(levelling);
         std::vector<Eigen::Vector3d> up(world.size());
         std::vector<Eigen::Matrix3d> rot(world.size());
         for (std::size_t j = 0; j < world.size(); ++j) {
@@ -373,6 +381,7 @@ struct PitchNative {
     hm::skeleton::RotationTransfer transfer;
     std::vector<std::vector<Eigen::Vector3d>> position;   ///< [motion frame][public joint], pitch m; empty if unplaced
     std::vector<std::vector<Eigen::Matrix3d>> rotation;   ///< [motion frame][public joint], pitch axes
+    std::vector<Eigen::Matrix3d> toPitch;                 ///< [motion frame] camera -> pitch axes
     std::vector<double> placedMm;                         ///< worst rebuilt joint vs placed, per frame (-1 unplaced)
     double worstSavedMm = 0, worstPlacedMm = 0;
     int placedFrames = 0;
@@ -381,7 +390,7 @@ struct PitchNative {
 PitchNative pitchNative(const Motion& motion, const preview::PlayerModel& model) {
     auto playback = nativePlayback(motion.source, false);
     auto transfer = nativeTransfer(playback, model);
-    PitchNative n{std::move(playback), std::move(transfer), {}, {}, {}, 0, 0, 0};
+    PitchNative n{std::move(playback), std::move(transfer), {}, {}, {}, {}, 0, 0, 0};
     n.worstSavedMm = *std::max_element(n.playback.checkMm.begin(), n.playback.checkMm.end());
     const int hips = motion.source.jointIndex("Hips");
     if (hips < 0) throw std::runtime_error("The body motion has no Hips joint");
@@ -393,10 +402,12 @@ PitchNative pitchNative(const Motion& motion, const preview::PlayerModel& model)
         n.position.emplace_back();
         n.rotation.emplace_back();
         n.placedMm.push_back(-1);
+        n.toPitch.push_back(Eigen::Matrix3d::Identity());
         if (!placed.placed) continue;
         Eigen::Matrix3d toPitch;
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) toPitch(b, a) = f.camera.worldToCamera[static_cast<std::size_t>(a * 3 + b)];
+        n.toPitch.back() = toPitch;
         const auto& cam = n.playback.camera[t];
         const auto& ph = placed.joints.at(static_cast<std::size_t>(hips));
         const Eigen::Vector3d hipsPitch(ph.x, ph.y, ph.z);
@@ -418,6 +429,138 @@ PitchNative pitchNative(const Motion& motion, const preview::PlayerModel& model)
         ++n.placedFrames;
     }
     return n;
+}
+
+/// Whole-body constraints on the native pose (C5), frame by frame. The
+/// targets are GEM-X's own joints scaled about the ground below the hips to
+/// the character's size, the same way C4 places the hips; the picture
+/// points are the 2D keypoints GEM-X itself was fitted to (so an error
+/// against them is model self-fit, not an independent check).
+struct BodyFit {
+    hm::skeleton::BodySolver solver;
+    std::array<std::size_t, JOINT_COUNT> soma{};   ///< SOMA joint index of each Kinetica joint
+    std::optional<int> lastFrame;
+    std::vector<Eigen::Vector3d> lastTurns;
+    Eigen::Vector3d lastShift = Eigen::Vector3d::Zero();
+    void reset() { lastFrame.reset(); }
+};
+
+BodyFit bodyFit(const BodyMotion& motion, const preview::PlayerModel& model) {
+    auto rig = model.rigProfile();
+    auto limits = hm::skeleton::defaultLimits(rig);
+    BodyFit fit{hm::skeleton::BodySolver(rig, std::move(limits), hm::skeleton::defaultSettings(rig)), {}, {}, {}, {}};
+    for (int j = 0; j < JOINT_COUNT; ++j) {
+        const int s = motion.jointIndex(bodyModelJointNames()[static_cast<std::size_t>(j)]);
+        if (s < 0) throw std::runtime_error("The body motion lacks one of Kinetica's joints");
+        fit.soma[static_cast<std::size_t>(j)] = static_cast<std::size_t>(s);
+    }
+    return fit;
+}
+
+/// `world` and `hips`: the C4 pose in the solver's axes. `camera`: GEM-X's
+/// joints in camera metres (public order, virtual Root first). `toCamera`
+/// turns the solver's axes into camera axes; `ratio` is the character's
+/// size over GEM-X's.
+struct BodySolve {
+    hm::skeleton::SolveInput input;
+    hm::skeleton::SolveResult result;
+};
+
+BodySolve solveBody(BodyFit& fit, int frame, const std::vector<Eigen::Matrix3d>& world,
+                                    const Eigen::Vector3d& hips, const std::vector<Eigen::Vector3d>& camera,
+                                    const Eigen::Matrix3d& toCamera, double ratio, const BodyMotionFrame& f) {
+    hm::skeleton::SolveInput in;
+    in.world = world;
+    in.root = hips;
+    in.targets.resize(JOINT_COUNT);
+    in.observations.resize(JOINT_COUNT);
+    const Eigen::Vector3d& cameraHips = camera[1];
+    for (int j = 0; j < JOINT_COUNT; ++j) {
+        const auto s = fit.soma[static_cast<std::size_t>(j)];
+        in.targets[static_cast<std::size_t>(j)] = hips + ratio * (toCamera.transpose() * (camera[s + 1] - cameraHips));
+        if (f.native && s < f.native->observationsPx.size()) {
+            const auto& o = f.native->observationsPx[s];
+            in.observations[static_cast<std::size_t>(j)] = hm::skeleton::Observation{{o[0], o[1]}, o[2]};
+        }
+    }
+    hm::skeleton::SolverCamera cam;
+    cam.linear = toCamera / ratio;
+    cam.offset = cameraHips - toCamera * hips / ratio;
+    cam.focal = f.camera.focalPx;
+    cam.principal = Eigen::Vector2d(f.camera.principalX, f.camera.principalY);
+    cam.scale = ratio;
+    in.camera = cam;
+    if (fit.lastFrame && *fit.lastFrame == frame - 1) {
+        in.previousTurns = fit.lastTurns;
+        in.previousPelvisShift = fit.lastShift;
+    }
+    auto r = fit.solver.solve(in);
+    fit.lastFrame = frame;
+    fit.lastTurns = r.turns;
+    fit.lastShift = r.pelvisShift;
+    return {std::move(in), std::move(r)};
+}
+
+/// The C5 record for one frame: what each term cost before and after, how
+/// far the pose moved and why the solver stopped.
+json bodyFitRecord(const BodyFit& fit, const BodySolve& solved) {
+    const auto& r = solved.result;
+    const auto& in = solved.input;
+    const auto terms = [](const hm::skeleton::SolverTerms& t) {
+        return json{{"targets", t.targets}, {"image", t.image},     {"deviation", t.deviation},
+                    {"pelvis", t.pelvis},   {"limits", t.limits},   {"temporal", t.temporal}, {"total", t.total()}};
+    };
+    const auto& names = fit.solver.rig().names;
+    const auto excess = [&](const std::vector<hm::skeleton::LimitExcess>& list) {
+        json out = json::array();
+        for (const auto& e : list)
+            out.push_back({{"joint", names[static_cast<std::size_t>(e.joint)]}, {"what", e.what}, {"degrees", e.degrees},
+                           {"past_deg", e.past}, {"hard", e.hard}});
+        return out;
+    };
+    json turns = json::array();
+    for (const auto& t : r.turns) turns.push_back(t.norm() * 180.0 / M_PI);
+    // Per joint: distance to its 3D target (cm) and to its picture point
+    // (px, only where the keypoint score reaches the solver's minimum),
+    // before and after.
+    const auto before = fit.solver.positions(in.world, in.root);
+    const auto pixel = [&](const Eigen::Vector3d& p) -> std::optional<Eigen::Vector2d> {
+        const Eigen::Vector3d q = in.camera->linear * p + in.camera->offset;
+        if (q.z() <= 1e-3) return std::nullopt;
+        return Eigen::Vector2d(in.camera->focal * q.head<2>() / q.z() + in.camera->principal);
+    };
+    json target = json::object(), image = json::object();
+    for (std::size_t j = 0; j < names.size(); ++j) {
+        if (in.targets[j])
+            target[names[j]] = {(before[j] - *in.targets[j]).norm() * 100, (r.positions[j] - *in.targets[j]).norm() * 100};
+        const auto& o = in.observations[j];
+        if (o && o->score >= fit.solver.settings().minScore) {
+            const auto a = pixel(before[j]), b = pixel(r.positions[j]);
+            if (a && b) image[names[j]] = {(*a - o->pixel).norm(), (*b - o->pixel).norm()};
+        }
+    }
+    return {{"stop", r.stop},
+            {"iterations", r.iterations},
+            {"accepted", r.accepted},
+            {"rejected", r.rejected},
+            {"cost_before", terms(r.before)},
+            {"cost_after", terms(r.after)},
+            {"limits_before", excess(r.limitsBefore)},
+            {"limits_after", excess(r.limitsAfter)},
+            {"turn_deg", std::move(turns)},
+            {"pelvis_shift_m", {r.pelvisShift.x(), r.pelvisShift.y(), r.pelvisShift.z()}},
+            {"largest_move_m", r.largestMove},
+            {"largest_move_joint", r.largestMoveJoint >= 0 ? names[static_cast<std::size_t>(r.largestMoveJoint)] : ""},
+            {"target_cm_before_after", std::move(target)},
+            {"image_px_before_after", std::move(image)}};
+}
+
+std::array<cv::Matx33d, JOINT_COUNT> toCv(const std::vector<Eigen::Matrix3d>& g) {
+    std::array<cv::Matx33d, JOINT_COUNT> out;
+    for (int j = 0; j < JOINT_COUNT; ++j)
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) out[static_cast<std::size_t>(j)](a, b) = g[static_cast<std::size_t>(j)](a, b);
+    return out;
 }
 
 /// The posed character turned about the vertical in quarter turns, 2 x 2.
@@ -493,6 +636,12 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         transfer = nativeTransfer(*native, *model);
         std::cout << "Native rotations drive the player model (C4): pelvis height ratio "
                   << transfer->heightRatio() << "\n";
+    }
+    std::optional<BodyFit> fit;
+    if (args.solve) {
+        if (!transfer) throw std::runtime_error("--solve on needs --pose native and --player-model");
+        fit = bodyFit(motion, *model);
+        std::cout << "Whole-body constraints (C5) on; picture points are GEM-X's own keypoints\n";
     }
     cv::VideoWriter views;
     if (args.meshViews) {
@@ -588,12 +737,22 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             const auto& hips = native->upright[t][1];
             std::array<bool, JOINT_COUNT> shown;
             shown.fill(true);
-            h.posed = model->poseRotations(rotations, {hips.x(), hips.y(), hips.z() * transfer->heightRatio()}, shown);
-            logPosed(h, "native", record, index, rigSigns);
+            const Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
+            if (fit) {
+                const auto solved = solveBody(*fit, index, g, root, native->camera[t], native->levelling[t].transpose(),
+                                              transfer->heightRatio(), source);
+                const auto& r = solved.result;
+                h.posed = model->poseRotations(toCv(r.world), {r.root.x(), r.root.y(), r.root.z()}, shown);
+                record["c5"] = bodyFitRecord(*fit, solved);
+            } else {
+                h.posed = model->poseRotations(rotations, {root.x(), root.y(), root.z()}, shown);
+            }
+            logPosed(h, fit ? "native_c5" : "native", record, index, rigSigns);
         } else if (model) {
             posePlayer(h, *model, record, index, rigSigns);
         }
-        if (views.isOpened()) views.write(meshViews(*model, *h.posed, index, transfer ? "Native rotations (C4)" : "C2 joint limits"));
+        if (views.isOpened()) views.write(meshViews(*model, *h.posed, index,
+                                                       fit ? "Native + whole body (C5)" : transfer ? "Native rotations (C4)" : "C2 joint limits"));
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }
@@ -755,6 +914,7 @@ int run(const Args& args) {
     }
     std::optional<Motion> motion;
     std::optional<PitchNative> native;
+    std::optional<BodyFit> pitchFit;
     if (args.nativePose && args.motion.empty()) throw std::runtime_error("--pose native needs --motion");
     if (!args.motion.empty()) {
         std::string why;
@@ -770,6 +930,10 @@ int run(const Args& args) {
             std::cout << "Native rotations on the pitch: worst " << native->worstSavedMm << " mm from the saved joints, "
                       << native->worstPlacedMm << " mm from the placed joints, over " << native->placedFrames
                       << " placed frames; pelvis height ratio " << native->transfer.heightRatio() << "\n";
+            if (args.solve) {
+                pitchFit = bodyFit(motion->source, *playerModel);
+                std::cout << "Whole-body constraints (C5) on; picture points are GEM-X's own keypoints\n";
+            }
         }
     }
 #ifndef HM_HAS_ONNXRUNTIME
@@ -1061,7 +1225,10 @@ int run(const Args& args) {
                 for (const auto& v : *joints) skeleton.push_back({v.x, v.y, v.z});
                 m["kinetica22_xyz_m"] = skeleton;
                 if (playerModel) {
-                    if (view.cut) rigSigns.reset(), nativeSigns.reset();
+                    if (view.cut) {
+                        rigSigns.reset(), nativeSigns.reset();
+                        if (pitchFit) pitchFit->reset();
+                    }
                     if (native) {
                         // Native rotations on the pitch, moved onto the model's
                         // own skeleton (C4); the hips rise or drop with its legs.
@@ -1075,7 +1242,16 @@ int run(const Args& args) {
                         std::array<bool, JOINT_COUNT> shown;
                         shown.fill(true);
                         const double hipsHeight = hips.z * native->transfer.heightRatio() / motion->placed.bodyScale;
-                        h.posed = playerModel->poseRotations(rotations, {0.0, 0.0, hipsHeight}, shown);
+                        if (pitchFit) {
+                            const auto solved = solveBody(*pitchFit, index, g, Eigen::Vector3d(0, 0, hipsHeight),
+                                                          native->playback.camera[at], native->toPitch[at].transpose(),
+                                                          native->transfer.heightRatio(), source);
+                            const auto& r = solved.result;
+                            h.posed = playerModel->poseRotations(toCv(r.world), {r.root.x(), r.root.y(), r.root.z()}, shown);
+                            m["c5"] = bodyFitRecord(*pitchFit, solved);
+                        } else {
+                            h.posed = playerModel->poseRotations(rotations, {0.0, 0.0, hipsHeight}, shown);
+                        }
                         h.nativePose = true;
                         for (const auto& [joint, column] : native->playback.marks) {
                             const auto& p = native->position[at][static_cast<std::size_t>(joint)];
@@ -1101,7 +1277,7 @@ int run(const Args& args) {
                                        {"pitch_m", std::move(positions)},
                                        {"check_vs_saved_mm", native->playback.checkMm[at]},
                                        {"check_vs_placed_mm", native->placedMm[at]}};
-                        logPosed(h, "native", m, index, rigSigns);
+                        logPosed(h, pitchFit ? "native_c5" : "native", m, index, rigSigns);
                     } else {
                         posePlayer(h, *playerModel, m, index, rigSigns);
                     }

@@ -20,6 +20,16 @@ This tool adds both, automatically:
    the thigh), and the ties are then smoothed along the surface so that
    elbows and knees bend smoothly. This is the "bone heat" method of Baran
    and Popović (2007).
+3. Clean-up, so clothing does not tear when the body moves:
+   - the three spine joints sit on the straight line from hips to neck
+     (a zig-zag spine bent the whole torso on every frame);
+   - a piece follows an arm or leg only where it wraps round it (a sleeve
+     does; the side of a shirt beside a hanging arm, or shorts beside a
+     hand, do not);
+   - an arm or leg fades out within a few centimetres beyond where it is
+     wrapped, and weights are blurred along the surface over about 8 cm,
+     so coarse clothing changes bones gradually rather than across one
+     triangle.
 
 It writes a new .glb with the skeleton and weights; the original is not
 changed. Textures and materials are copied unchanged.
@@ -74,6 +84,9 @@ TEMPLATE = {
     "arm_lengths": (0.1615, 0.1464, 0.1058),         # upper arm, forearm, hand
     "feet": {"LeftFoot": (0.0412, 0.2443), "LeftToeBase": (0.0128, 0.7516), "LeftToeEnd": (0.0035, 0.9848)},
 }
+
+
+SPINE = ("Spine", "Spine1", "Spine2")   # placed on the straight line from Hips to Neck
 
 
 class Refusal(RuntimeError):
@@ -230,6 +243,15 @@ def place_joints(points: np.ndarray) -> dict[str, np.ndarray]:
         h = sole + fy * H
         c = centre(core & (np.abs(y - min(h, top - band)) < band), name)
         joints[name] = np.array([c[0] + fx * H, h, c[2] + dz * H])
+    # The spine runs straight from hips to neck, as in GEM-X's SOMA body
+    # (its rest spine is within 5 degrees of vertical). Centring each joint
+    # on its own slice let shirt and shorts bulges zigzag it (37, 11 and 21
+    # degrees off vertical), and copying GEM-X's bone directions then bent
+    # the torso and tilted the pelvis by those amounts on every frame.
+    hips, neck = joints["Hips"], joints["Neck"]
+    for name in SPINE:
+        f = (joints[name][1] - hips[1]) / (neck[1] - hips[1])
+        joints[name] = hips + f * (neck - hips)
     joints["RightShoulder"] = joints["LeftShoulder"] * np.array([-1, 1, 1]) + np.array([2 * joints["Hips"][0], 0, 0])
 
     feet = y < sole + 0.06 * H
@@ -358,6 +380,162 @@ class TriangleGrid:
         return bool(np.any(ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (hit * length > skip) & (hit < 1)))
 
 
+# Clean-up after bone heat (see skin_weights). Measured on AFC-MF-03 native
+# playback with dual-quaternion skinning: per-frame p95 edge stretch 17.9% ->
+# 9.0%, worst edge 3.65x -> 2.70x. More smoothing lowers stretch further but
+# thins the body at the joints.
+SMOOTH_M = 0.08                # blur weights along the surface over about 8 cm
+LIMB_REACH_M = (0.05, 0.15)    # an arm or leg fades out 5-15 cm (along the surface) beyond where it is wrapped
+
+
+def surface_distance(sources, tri, points):
+    """Shortest distance along the surface edges from any source point (inf where unreachable)."""
+    import heapq
+    e = np.unique(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1), axis=0)
+    e = e[e[:, 0] != e[:, 1]]
+    length = np.linalg.norm(points[e[:, 0]] - points[e[:, 1]], axis=1)
+    order = np.argsort(np.r_[e[:, 0], e[:, 1]], kind="stable")
+    frm, to, w = np.r_[e[:, 0], e[:, 1]][order], np.r_[e[:, 1], e[:, 0]][order], np.r_[length, length][order]
+    start = np.searchsorted(frm, np.arange(len(points) + 1))
+    d = np.full(len(points), np.inf)
+    heap = [(0.0, int(v)) for v in np.flatnonzero(sources)]
+    d[sources] = 0.0
+    heapq.heapify(heap)
+    while heap:
+        dv, v = heapq.heappop(heap)
+        if dv > d[v]:
+            continue
+        for k in range(start[v], start[v + 1]):
+            nd = dv + w[k]
+            if nd < d[to[k]]:
+                d[to[k]] = nd
+                heapq.heappush(heap, (nd, int(to[k])))
+    return d
+
+
+def limit_limb_reach(weights, nearest, tri, tri_part, points, reach):
+    """Fade each arm and leg out along every piece within `reach` of where it owns that piece.
+
+    Bone heat lets a limb's influence spread across a coarse shirt from the
+    sleeve to the middle of the chest; with only four bones kept per point,
+    neighbours then keep different arms and the shirt tears between them."""
+    lo, hi = reach
+    for part in np.unique(tri_part):
+        t = tri[tri_part == part]
+        on = np.zeros(len(points), dtype=bool)
+        on[t.ravel()] = True
+        for chain in LIMB_CHAINS:
+            ids = [JOINTS.index(n) for n in chain]
+            seeds = on & np.isin(nearest, ids)
+            if seeds.any():
+                g = surface_distance(seeds, t, points)
+            else:
+                g = np.full(len(points), np.inf)
+            f = np.clip((g - lo) / (hi - lo), 0.0, 1.0)
+            fade = 1.0 - f * f * (3.0 - 2.0 * f)
+            weights[np.ix_(on, ids)] *= fade[on, None]
+    weights /= np.maximum(weights.sum(1, keepdims=True), 1e-12)
+LIMB_CHAINS = (("LeftArm", "LeftForeArm", "LeftHand"), ("RightArm", "RightForeArm", "RightHand"),
+               ("LeftUpLeg", "LeftLeg"), ("RightUpLeg", "RightLeg"))
+WRAP_BINS, WRAP_MIN = 12, 9   # a limb's skin or clothing goes most of the way round it
+
+
+def _connected(members, edges):
+    """Connected groups of `members` (a boolean mask) along `edges`."""
+    label = np.where(members, np.arange(len(members)), -1)
+    inside = edges[members[edges[:, 0]] & members[edges[:, 1]]]
+    changed = True
+    while changed:   # propagate the smallest label until nothing changes
+        a, b = label[inside[:, 0]], label[inside[:, 1]]
+        low = np.minimum(a, b)
+        changed = bool(np.any(a != b))
+        np.minimum.at(label, inside[:, 0], low)
+        np.minimum.at(label, inside[:, 1], low)
+    return label
+
+
+def unwrap_limbs(nearest, nearest_d, tri, tri_part, points, segs, dist, closest):
+    """Let a piece follow an arm or leg only where it wraps round that limb.
+
+    A sleeve, a shorts leg, the arm's own skin go round the bone; the side of
+    a shirt next to a hanging arm, or shorts beside a hanging hand, do not,
+    even when that bone is the nearest. For each piece and limb, every
+    connected patch of points whose nearest bone is in the limb must cover
+    WRAP_MIN of WRAP_BINS directions round its bones; other patches follow
+    their nearest bone outside the limb instead (in place)."""
+    owner = np.array([s[0] for s in segs])
+    for part in np.unique(tri_part):
+        t = tri[tri_part == part]
+        edges = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
+        on = np.zeros(len(points), dtype=bool)
+        on[t.ravel()] = True
+        for chain in LIMB_CHAINS:
+            ids = [JOINTS.index(n) for n in chain]
+            members = on & np.isin(nearest, ids)
+            if not members.any():
+                continue
+            label = _connected(members, edges)
+            for patch in np.unique(label[members]):
+                vs = np.flatnonzero(label == patch)
+                bins = set()
+                for v in vs:
+                    s = int(np.argmin(np.where(owner == nearest[v], dist[v], np.inf)))
+                    axis = segs[s][2] - segs[s][1]
+                    axis = axis / max(np.linalg.norm(axis), 1e-12)
+                    ref = np.cross(axis, [0.0, 0.0, 1.0] if abs(axis[2]) < 0.9 else [1.0, 0.0, 0.0])
+                    ref /= np.linalg.norm(ref)
+                    off = points[v] - closest[v, s]
+                    angle = np.arctan2(np.cross(ref, off) @ axis, ref @ off)
+                    bins.add((s, int((angle + np.pi) / (2 * np.pi) * WRAP_BINS) % WRAP_BINS))
+                per_bone = {}
+                for s, b in bins:
+                    per_bone.setdefault(s, set()).add(b)
+                if max(len(b) for b in per_bone.values()) >= WRAP_MIN:
+                    continue
+                allowed = ~np.isin(owner, ids)
+                for v in vs:
+                    s = int(np.argmin(np.where(allowed, dist[v], np.inf)))
+                    nearest[v], nearest_d[v] = owner[s], max(dist[v, s], 0.01)
+
+
+def smooth_on_surface(weights, tri, points, width):
+    """Blur weights along the surface over about `width` metres, whatever the triangle size.
+
+    Solves (I + width^2 L) w = w0, with L the surface Laplacian weighted
+    1 / length^2 (so a coarse shirt and a fine arm blur over the same
+    distance). Only the surface's own edges are used, so separate pieces
+    (a sleeve and the arm inside it) do not mix. Rows of L sum to zero,
+    so each vertex's weights still sum to one."""
+    n = len(points)
+    e = np.unique(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1), axis=0)
+    e = e[e[:, 0] != e[:, 1]]
+    w = 1.0 / np.maximum(np.linalg.norm(points[e[:, 0]] - points[e[:, 1]], axis=1), 1e-3) ** 2
+    rows, cols, vals = np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]], np.r_[w, w]
+    degree = np.bincount(rows, weights=vals, minlength=n)
+    t = width * width
+
+    def apply(x):
+        neighbours = np.zeros_like(x)
+        np.add.at(neighbours, rows, vals[:, None] * x[cols])
+        return x + t * (degree[:, None] * x - neighbours)
+
+    x = weights.copy()
+    r = weights - apply(x)
+    p = r.copy()
+    rr = (r * r).sum(0)
+    for _ in range(1000):
+        if np.sqrt(rr.max()) < 1e-9:
+            break
+        ap = apply(p)
+        alpha = rr / np.maximum((p * ap).sum(0), 1e-30)
+        x += alpha * p
+        r -= alpha * ap
+        new = (r * r).sum(0)
+        p = r + (new / np.maximum(rr, 1e-30)) * p
+        rr = new
+    return np.clip(x, 0, None)
+
+
 def weld(points, tolerance=1e-5):
     key = np.round(points / tolerance).astype(np.int64)
     _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
@@ -370,8 +548,10 @@ def skin_weights(parts: list[Part], joints) -> list[tuple[np.ndarray, np.ndarray
     offsets = np.cumsum([0] + [len(p.positions) for p in parts])
     triangles = np.concatenate([p.indices + o for p, o in zip(parts, offsets[:-1])])
     to_welded, welded = weld(points)
+    point_part = np.concatenate([np.full(len(p.positions), i) for i, p in enumerate(parts)])
     tri = to_welded[triangles]
-    tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
+    keep = (tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])
+    tri, tri_part = tri[keep], point_part[triangles[keep, 0]]
     n = len(welded)
 
     # Area-weighted normals of the welded surface.
@@ -399,6 +579,7 @@ def skin_weights(parts: list[Part], joints) -> list[tuple[np.ndarray, np.ndarray
                 choice = s
                 break
         nearest[v], nearest_d[v] = owner[choice], max(dist[v, choice], 0.01)
+    unwrap_limbs(nearest, nearest_d, tri, tri_part, welded, segs, dist, closest)
 
     # Edges of the surface, weighted 1/length^2, plus links between separate
     # pieces that touch (a sleeve and the arm inside it) when they follow the
@@ -465,6 +646,11 @@ def skin_weights(parts: list[Part], joints) -> list[tuple[np.ndarray, np.ndarray
         p = r + (new / np.maximum(rr, 1e-30)) * p
         rr = new
     weights = np.clip(x, 0, None)
+    weights /= np.maximum(weights.sum(1, keepdims=True), 1e-12)
+    if LIMB_REACH_M is not None:
+        limit_limb_reach(weights, nearest, tri, tri_part, welded, LIMB_REACH_M)
+    if SMOOTH_M > 0:
+        weights = smooth_on_surface(weights, tri, welded, SMOOTH_M)
     weights /= np.maximum(weights.sum(1, keepdims=True), 1e-12)
 
     # Keep the four strongest, per original vertex.

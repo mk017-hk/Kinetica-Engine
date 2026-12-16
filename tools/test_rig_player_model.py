@@ -1,5 +1,6 @@
-"""Tests for tools/rig_player_model.py: it refuses files it cannot rig, with a reason."""
+"""Tests for tools/rig_player_model.py: refusals, and the weight clean-up that stops clothing tearing."""
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -48,6 +49,110 @@ class Refusals(unittest.TestCase):
         existing = self.write("out.glb", b"keep me")
         with self.assertRaisesRegex(rig.Refusal, "exists"):
             rig.main([str(self.write("in.glb", b"x")), str(existing)])
+
+
+def sheet(nx, ny, step):
+    """A flat grid of points in the x-y plane and its triangles."""
+    import numpy as np
+    xs, ys = np.meshgrid(np.arange(nx) * step, np.arange(ny) * step)
+    points = np.c_[xs.ravel(), ys.ravel(), np.zeros(nx * ny)]
+    tri = []
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            a = j * nx + i
+            tri += [(a, a + 1, a + nx), (a + 1, a + nx + 1, a + nx)]
+    return points, np.array(tri)
+
+
+def tube(radius, length, around=16, along=10):
+    """A closed-round open-ended tube along +y, centred on the y axis."""
+    import numpy as np
+    a = np.linspace(0, 2 * np.pi, around, endpoint=False)
+    y = np.linspace(0, length, along)
+    points = np.array([[radius * np.cos(t), h, radius * np.sin(t)] for h in y for t in a])
+    tri = []
+    for j in range(along - 1):
+        for i in range(around):
+            p, q = j * around + i, j * around + (i + 1) % around
+            tri += [(p, q, p + around), (q, q + around, p + around)]
+    return points, np.array(tri)
+
+
+class WeightCleanUp(unittest.TestCase):
+    def test_surface_blur_spreads_a_hard_edge_and_keeps_sums(self):
+        import numpy as np
+        points, tri = sheet(30, 3, 0.02)          # 58 cm long strip
+        w = np.zeros((len(points), 2))
+        left = points[:, 0] < 0.29
+        w[left, 0], w[~left, 1] = 1.0, 1.0
+        out = rig.smooth_on_surface(w, tri, points, 0.08)
+        np.testing.assert_allclose(out.sum(1), 1.0, atol=1e-6)
+        step = np.abs(np.diff(out[:30, 0]))       # one row along the strip
+        self.assertLess(step.max(), 0.25)         # was a jump of 1 across one edge
+        self.assertGreater(out[0, 0], 0.95)       # far ends barely change
+        self.assertLess(out[29, 0], 0.05)
+
+    def test_blur_does_not_mix_pieces_that_share_no_edge(self):
+        import numpy as np
+        a, ta = sheet(5, 5, 0.02)
+        b, tb = sheet(5, 5, 0.02)
+        points = np.r_[a, b + [0, 0, 0.001]]     # a sleeve lying on an arm
+        tri = np.r_[ta, tb + len(a)]
+        w = np.zeros((len(points), 2))
+        w[:len(a), 0], w[len(a):, 1] = 1.0, 1.0
+        out = rig.smooth_on_surface(w, tri, points, 0.08)
+        np.testing.assert_allclose(out, w, atol=1e-9)
+
+    def test_limb_fades_out_along_the_surface_beyond_where_it_is_wrapped(self):
+        import numpy as np
+        points, tri = sheet(40, 3, 0.01)          # 39 cm strip of shirt
+        arm, spine = rig.JOINTS.index("LeftArm"), rig.JOINTS.index("Spine2")
+        nearest = np.where(points[:, 0] < 0.005, arm, spine)   # the arm owns one edge
+        w = np.zeros((len(points), len(rig.JOINTS)))
+        w[:, arm], w[:, spine] = 0.5, 0.5
+        rig.limit_limb_reach(w, nearest, tri, np.zeros(len(tri), dtype=int), points, (0.05, 0.15))
+        x = points[:, 0]
+        np.testing.assert_allclose(w.sum(1), 1.0, atol=1e-9)
+        np.testing.assert_allclose(w[x < 0.045, arm], 0.5, atol=1e-9)
+        np.testing.assert_allclose(w[x > 0.155, arm], 0.0, atol=1e-9)
+        middle = w[(x > 0.06) & (x < 0.14) & (points[:, 1] == 0), arm]
+        self.assertTrue(np.all(np.diff(middle) < 0))   # a gradual fade, not a step
+
+    def _unwrap(self, points, tri):
+        import numpy as np
+        arm, spine = rig.JOINTS.index("LeftArm"), rig.JOINTS.index("Spine2")
+        segs = [(arm, np.array([0.0, -0.1, 0.0]), np.array([0.0, 0.5, 0.0])),
+                (spine, np.array([0.3, -0.1, 0.0]), np.array([0.3, 0.5, 0.0]))]
+        dist, closest = rig.closest_on_segments(points, segs)
+        nearest = np.full(len(points), arm)
+        rig.unwrap_limbs(nearest, np.full(len(points), 0.05), tri, np.zeros(len(tri), dtype=int),
+                         points, segs, dist, closest)
+        return nearest, arm, spine
+
+    def test_a_sleeve_that_wraps_the_arm_keeps_following_it(self):
+        points, tri = tube(0.05, 0.3)
+        nearest, arm, _ = self._unwrap(points, tri)
+        self.assertTrue((nearest == arm).all())
+
+    def test_shirt_beside_a_hanging_arm_follows_the_body_instead(self):
+        import numpy as np
+        points, tri = sheet(6, 10, 0.03)          # a flat patch beside the arm, nearer the arm
+        points = points + [0.06, 0.0, 0.02]
+        nearest, _, spine = self._unwrap(points, tri)
+        self.assertTrue((nearest == spine).all())
+
+
+class StraightSpine(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("KINETICA_PLAYER_GLB"), "set KINETICA_PLAYER_GLB to the player model")
+    def test_spine_joints_lie_on_the_line_from_hips_to_neck(self):
+        import numpy as np
+        g = rig.Glb(Path(os.environ["KINETICA_PLAYER_GLB"]))
+        joints = rig.place_joints(np.concatenate([p.positions for p in rig.read_parts(g)]))
+        hips, neck = joints["Hips"], joints["Neck"]
+        axis = (neck - hips) / np.linalg.norm(neck - hips)
+        for name in rig.SPINE:
+            off = joints[name] - hips
+            self.assertLess(np.linalg.norm(off - (off @ axis) * axis), 1e-9, name)
 
 
 if __name__ == "__main__":

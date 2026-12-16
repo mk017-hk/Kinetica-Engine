@@ -18,8 +18,9 @@ READ FIRST
 RULES (binding)
 - Every commit's author and committer is mk017-hk <79201043+mk017-hk@users.noreply.github.com>.
   No co-author trailers and no signing. Do not merge main. Don't open PRs unless the owner asks.
-- Never commit video, model weights, GLBs, footage extracts or derived motion.
-  The player GLB and the Arsenal clips are private. Keep them out of Git.
+- Never commit video, model weights, footage extracts or derived motion. The
+  only GLBs in Git are the two in assets/player_model; you may update
+  player_rigged.glb when the rig tool changes.
 - Licences: only code and weights we could ship commercially. No Ultralytics/AGPL.
   Record any new model or data in MODELS.md.
 - No fake progress. Every claim needs a test or a repeatable run. Don't hide
@@ -110,11 +111,16 @@ DELIVERABLES
   anything else.
 
 COMMANDS
-  python3 tools/rig_player_model.py PRIVATE/player.glb PRIVATE/player_rigged.glb
-  build/bin/kinetica_preview CLIP OUT --motion MOTION.json --player-model PRIVATE/player_rigged.glb --pose native [--mesh-views on]
+  python3 tools/rig_player_model.py assets/player_model/player.glb NEW_rigged.glb
+  build/bin/kinetica_preview CLIP OUT --motion MOTION.json --player-model assets/player_model/player_rigged.glb --pose native [--mesh-views on]
   No. 42: add --camera lines --workers 1
   python3 tools/check_preview.py OUT --motion MOTION.json --native
 ```
 
-Codex will need access to the private player GLB and the Arsenal clips on its
-side, because none of that is in Git.
+Player model: `assets/player_model/player.glb` (as supplied) and
+`player_rigged.glb` (rebuilt with the rig tool at 68cf6d6; byte-identical to
+the rig measured above) are on this branch. See that folder's README: testing
+only, not for redistribution. The Arsenal clips (AFC-MF-03) and No. 42 match
+video are not in Git: the club's permission covers training, not publishing
+in a public repository, and clip 3 is 191 MB, over GitHub's 100 MB file
+limit. The owner shares them privately.

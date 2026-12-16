@@ -102,6 +102,19 @@ std::size_t keepQuaternionSignsContinuous(std::vector<std::vector<Eigen::Quatern
     return flips;
 }
 
+std::vector<Eigen::Quaterniond> QuaternionTrack::next(int frame, std::vector<Eigen::Quaterniond> rotations) {
+    if (last_ && *last_ + 1 == frame && previous_.size() == rotations.size()) {
+        for (std::size_t j = 0; j < rotations.size(); ++j)
+            if (rotations[j].dot(previous_[j]) < 0.0) {
+                rotations[j].coeffs() = -rotations[j].coeffs();
+                ++flips_;
+            }
+    }
+    last_ = frame;
+    previous_ = rotations;
+    return rotations;
+}
+
 double twistAngle(const Eigen::Quaterniond& q, const Eigen::Vector3d& axis) {
     const Eigen::Vector3d a = axis.normalized();
     const double along = q.vec().dot(a);

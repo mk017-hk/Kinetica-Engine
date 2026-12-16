@@ -145,6 +145,42 @@ TEST(NativePose, SignContinuityAcrossHalfATurn) {
     }
 }
 
+TEST(NativePose, FrameByFrameMatricesExportWithContinuousSigns) {
+    // As the preview exports them: a rotation matrix per frame, turned into a
+    // quaternion on its own (either sign), spinning a full turn past 180 degrees.
+    QuaternionTrack track;
+    std::vector<Eigen::Quaterniond> out;
+    int raw_negative = 0;
+    Eigen::Quaterniond raw_previous;
+    for (int t = 0; t <= 72; ++t) {
+        const Eigen::Matrix3d m = Eigen::AngleAxisd(0.1 * t, Eigen::Vector3d(0.3, -0.5, 0.8).normalized()).toRotationMatrix();
+        Eigen::Quaterniond q(m);
+        if (t % 4 == 1) q.coeffs() = -q.coeffs();
+        if (t && q.dot(raw_previous) < 0) ++raw_negative;
+        raw_previous = q;
+        const auto aligned = track.next(1000 + t, {q, Eigen::Quaterniond(m)});
+        ASSERT_EQ(aligned.size(), 2u);
+        EXPECT_NEAR(aligned[0].angularDistance(q), 0.0, 1e-12) << "same rotation";
+        out.push_back(aligned[0]);
+    }
+    EXPECT_GT(raw_negative, 0);
+    EXPECT_GT(track.flips(), 0u);
+    for (std::size_t t = 1; t < out.size(); ++t) {
+        EXPECT_GE(out[t].dot(out[t - 1]), 0.0) << t;
+        EXPECT_NEAR(out[t].angularDistance(out[t - 1]), 0.1, 1e-9) << t;
+    }
+    // A gap in frame numbers or a reset starts again: nothing is flipped.
+    QuaternionTrack gap;
+    const Eigen::Quaterniond a(Eigen::AngleAxisd(0.1, Eigen::Vector3d::UnitZ()));
+    Eigen::Quaterniond b = a;
+    b.coeffs() = -b.coeffs();
+    gap.next(5, {a});
+    EXPECT_EQ(gap.next(7, {b})[0].w(), b.w());
+    gap.reset();
+    EXPECT_EQ(gap.next(8, {a})[0].w(), a.w());
+    EXPECT_EQ(gap.flips(), 0u);
+}
+
 TEST(NativePose, LeftAndRightAreIndependent) {
     const auto rest = somaRest();
     Pose pose;

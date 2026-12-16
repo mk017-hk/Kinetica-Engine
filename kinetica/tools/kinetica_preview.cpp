@@ -162,20 +162,26 @@ double quantile(std::vector<double> v, double q) {
 
 /// A body-only motion: the pose alone, drawn over its own frames. Nothing is
 /// detected, calibrated or placed here, so no pitch position or speed exists.
-void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json& record) {
+void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json& record,
+                int frame, hm::skeleton::QuaternionTrack& signs) {
     h.posed = model.pose(preview::poseTargets(h.body));
     record["rig"] = model.mode() == preview::RigMode::Fixed ? "c1" : "c2";
     auto& joints = record["rig_local_m"] = json::array();
     for (const auto& p : h.posed->joints) joints.push_back({p[0], p[1], p[2]});
     // Each bone's rotation from the model's rest axes, {w, x, y, z}, so the
-    // rig's estimated twist can be compared with native rotations.
-    auto& rotations = record["rig_rotations_wxyz"] = json::array();
+    // rig's estimated twist can be compared with native rotations. Signs
+    // agree with the previous frame so interpolating them never spins.
+    std::vector<Eigen::Quaterniond> quaternions;
     for (const auto& r : h.posed->rotations) {
         Eigen::Matrix3d m;
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) m(a, b) = r(a, b);
-        const auto q = hm::skeleton::toWxyz(Eigen::Quaterniond(m).normalized());
-        rotations.push_back({q[0], q[1], q[2], q[3]});
+        quaternions.push_back(Eigen::Quaterniond(m).normalized());
+    }
+    auto& rotations = record["rig_rotations_wxyz"] = json::array();
+    for (const auto& q : signs.next(frame, std::move(quaternions))) {
+        const auto w = hm::skeleton::toWxyz(q);
+        rotations.push_back({w[0], w[1], w[2], w[3]});
     }
 }
 
@@ -186,6 +192,7 @@ struct NativePlayback {
     std::vector<std::vector<Eigen::Quaterniond>> local;     ///< [frame][public joint], signs continuous
     std::vector<std::vector<Eigen::Vector3d>> upright;      ///< [frame][public joint]
     std::vector<std::vector<Eigen::Matrix3d>> uprightRotation;
+    std::vector<std::vector<Eigen::Quaterniond>> uprightQuaternion;   ///< signs continuous
     std::vector<double> checkMm;                            ///< worst joint vs joints_cam_m
     std::vector<double> levellingMm;                        ///< worst residual of the levelling
     std::size_t signFlips = 0;
@@ -264,9 +271,14 @@ NativePlayback nativePlayback(const BodyMotion& motion) {
             up[j] = level * world[j].translation() + offset;
             rot[j] = level * world[j].linear();
         }
+        std::vector<Eigen::Quaterniond> quaternions;
+        for (const auto& r : rot) quaternions.push_back(Eigen::Quaterniond(r).normalized());
         n.upright.push_back(std::move(up));
         n.uprightRotation.push_back(std::move(rot));
+        n.uprightQuaternion.push_back(std::move(quaternions));
     }
+    // Converting each matrix on its own picks either sign; make them agree.
+    n.signFlips += hm::skeleton::keepQuaternionSignsContinuous(n.uprightQuaternion);
     // Mark the axis most across each bone at rest, so the mark shows twist.
     const auto& names = somaJointNames();
     const auto publicOf = [&](const char* name) {
@@ -331,6 +343,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                   << (native->levellingRecovered ? "recovered by rigid fit" : "as saved") << ", worst "
                   << *std::max_element(native->levellingMm.begin(), native->levellingMm.end()) << " mm\n";
     }
+    hm::skeleton::QuaternionTrack rigSigns;
     const ShotCamera noCamera;
     const CameraFrame view{};
     cv::Mat frame;
@@ -394,7 +407,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             for (std::size_t j = 0; j < native->local[t].size(); ++j) {
                 const auto q = hm::skeleton::toWxyz(native->local[t][j]);
                 local.push_back({q[0], q[1], q[2], q[3]});
-                const auto w = hm::skeleton::toWxyz(Eigen::Quaterniond(native->uprightRotation[t][j]).normalized());
+                const auto w = hm::skeleton::toWxyz(native->uprightQuaternion[t][j]);
                 world.push_back({w[0], w[1], w[2], w[3]});
                 const auto& p = native->upright[t][j];
                 positions.push_back({p.x(), p.y(), p.z()});
@@ -406,7 +419,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                                 {"check_vs_saved_mm", native->checkMm[t]},
                                 {"levelling", native->levellingRecovered ? "recovered" : "saved"}};
         }
-        if (model) posePlayer(h, *model, record);
+        if (model) posePlayer(h, *model, record, index, rigSigns);
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }
@@ -660,6 +673,7 @@ int run(const Args& args) {
     int detectedFrames = 0;
     int frames = 0, solved = 0, populated = 0, poses = 0, cuts = 0, segment = 0;
     int focus = -1;
+    hm::skeleton::QuaternionTrack rigSigns;
     cv::Mat frame;
     while ((!range.count || frames < range.count) && input.read(frame)) {
         const int index = range.start + frames;
@@ -865,7 +879,10 @@ int run(const Args& args) {
                 json skeleton = json::array();
                 for (const auto& v : *joints) skeleton.push_back({v.x, v.y, v.z});
                 m["kinetica22_xyz_m"] = skeleton;
-                if (playerModel) posePlayer(h, *playerModel, m);
+                if (playerModel) {
+                    if (view.cut) rigSigns.reset();
+                    posePlayer(h, *playerModel, m, index, rigSigns);
+                }
                 hero = std::move(h);
                 // The followed player is drawn from the 3D body; leave out the
                 // same player's 2D-only lift so it is not drawn twice.

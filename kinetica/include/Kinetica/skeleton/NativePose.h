@@ -67,6 +67,24 @@ std::vector<Eigen::Isometry3d> forwardKinematics(const NativeRest& rest,
 /// frames[t][j]. Returns how many quaternions were flipped.
 std::size_t keepQuaternionSignsContinuous(std::vector<std::vector<Eigen::Quaterniond>>& frames);
 
+/// The same sign rule for rotations that arrive one frame at a time, such as
+/// a rig posed frame by frame. It starts again whenever the frame numbers
+/// are not consecutive or the joint count changes, so a new shot never
+/// inherits the previous shot's signs.
+class QuaternionTrack {
+public:
+    /// The frame's quaternions, each flipped to agree with the previous frame.
+    std::vector<Eigen::Quaterniond> next(int frame, std::vector<Eigen::Quaterniond> rotations);
+    std::size_t flips() const { return flips_; }
+    /// Forget the previous frame, e.g. at a camera cut.
+    void reset() { last_.reset(); previous_.clear(); }
+
+private:
+    std::optional<int> last_;
+    std::vector<Eigen::Quaterniond> previous_;
+    std::size_t flips_ = 0;
+};
+
 /// The signed angle (radians, -pi..pi) of q's rotation about a unit axis:
 /// the twist part of a swing-twist split q = swing * twist.
 double twistAngle(const Eigen::Quaterniond& q, const Eigen::Vector3d& axis);

@@ -2,6 +2,58 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Stage C4 • Native rotations on the 3D player, in its own proportions
+
+C4 moves GEM-X's measured joint rotations onto the red player model, which
+has different limb lengths, a different rest pose (arms down instead of
+out) and different axes (glTF y-up). Each player bone turns the way its
+GEM-X bone turned from rest, after the two rest poses are lined up bone
+by bone. Positions then come from the player's own bones, so nothing
+stretches, and the hips are raised or lowered by the ratio of the two
+pelvis heights (1.097 here) so the legs reach the ground.
+
+On AFC-MF-03 frames 2073-2169 (`--pose native --player-model`):
+
+- **Bones point where GEM-X's point.** All 17 player bones match GEM-X's
+  bone directions to 0.0000000000014 degrees (rounding). 16 join a parent
+  and child in both skeletons; the neck stands for SOMA's two neck joints
+  and is aimed at SOMA's head joint (before that fix it was up to 17.4
+  degrees off).
+- **Twist survives.** Twist about every limb bone matches native to
+  0.0 degrees median and maximum (`compare_native.py`). Neck twist differs
+  by at most 0.6 degrees and the head about its up axis by at most 1.9
+  degrees, because the model's head axis is its own +Y. Under C2 the same
+  bones were off by up to 46.4 (right upper arm, 2136), 32.6 (left upper
+  arm, 2113) and 46.9 degrees (head, 2089).
+- **Links keep the player's length** to 1 micrometre (checked on every
+  frame); the 22 rig joints are logged with sign-continuous rotations.
+- **Feet.** Lowest foot or toe joint against GEM-X's: native transfer
+  median +2.0 cm (range -2.1 to +6.7); C2 sank the feet, median -7.5 cm
+  (-9.1 to -4.8), because it kept GEM-X's hip height with longer legs.
+  Foot contact proper is C6.
+- **Mesh stretch** (edge length change before display relaxation): median
+  p95 18.1 % for native and 18.1 % for C2; the worst single edge stretches
+  3.8x (native) and 3.7x (C2) at frame 2124 in both, so it comes from the
+  model's skin weights, not the rotations. Skinning is C7.
+- **Validation.** Rigs are refused with a reason for a child before its
+  parent, two roots, repeated names, missing landmarks, non-rotation binds,
+  zero-length bones, centimetres instead of metres, and mirrored or
+  left-right swapped skeletons; rest poses must survive a round trip
+  through local rotations. Tests cover two body proportions, T- and A-pose
+  binds, glTF and z-up axes, non-identity binds, wrist pronation up to
+  179 degrees, a forearm twist bone taking half the hand twist, missing
+  and extra fingers, a forward head, a turned foot and the local formula
+  L_target = B_target A D A^-1 on 20 joints.
+- **Regression.** No. 42 calibrated replay: preview.mp4 and
+  motion_record.json byte-identical to base 72f1ed2; frames.jsonl only
+  adds rig rotations and stretch. Foot slide unchanged (median 2.31 m/s).
+- Runtime on 4 CPU cores: native playback with the player 4.7 s for 97
+  frames, peak 210 MB (C2 4.9 s, 210 MB); with `--mesh-views on` 13.7 s,
+  224 MB. Tests: 460 C++ passed; 63 Python passed.
+- **Not yet.** Calibrated (pitch) playback of native rotations; foot
+  contact and weight transfer (C6); smoothing and dual-quaternion skinning
+  (C7). Native is still GEM-X's estimate, not ground truth.
+
 ## Stage C3 • Native rotations, verified before retargeting
 
 GEM-X describes the body with one rotation per joint, which joint
@@ -62,8 +114,7 @@ from the original video; source SHA-256 80e47827...6675c):
   none of this says which twist is *right*; native is the model's own
   estimate, C2 is a geometric guess. The 12.4 px / 29.5 px figures are
   self-fit. With a 43.5 cm floor spread, world foot slide is not valid
-  on this shot. Mesh distortion is unchanged (the character is still
-  skinned by C2 until C4).
+  on this shot. Mesh distortion: see C4.
 - **Regression.** The calibrated No. 42 replay (frames 91513-91619,
   `--camera lines`) built from base 72f1ed2 and from C3 gives a
   byte-identical preview.mp4 and motion_record.json; frames.jsonl only

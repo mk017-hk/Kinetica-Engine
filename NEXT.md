@@ -1,6 +1,6 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-Independent review of 0025fbe is in [C3_REVIEW.md](C3_REVIEW.md). Claude resolved all four findings (response at the end of that file); C3 is the C4 baseline. The owner approved moving to C4.
+Independent review of 0025fbe is in [C3_REVIEW.md](C3_REVIEW.md). Claude resolved all four findings (response at the end of that file); C3 is the C4 baseline. C4 is ready for review.
 
 **Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code owns all C3–C10 coding and testing. Codex is available for independent review. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
@@ -13,40 +13,47 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
-### C4 checkpoint (Claude Code, 16 December 2026) • starting
+### C4 checkpoint (Claude Code, 16 December 2026) • ready for review
 
 ```text
 Owner approval and scope
   Owner: resolve the four C3 review findings, then C4 (native rotations
-  transferred onto the 3D player while respecting its proportions).
-  C3 review fixes done; C4 in progress. Stay inside Milestone 4.
+  on the 3D player, respecting its proportions). Both done. Stay inside
+  Milestone 4; C5 next only after review.
 Writer, reviewer and files claimed
-  Writer Claude Code; reviewer Codex. C3 fixes touched NativePose.h/.cpp,
-  kinetica_preview.cpp, BodyMotion.cpp, tests, tools/rig/native.py,
-  tools/check_preview.py, tools/kinetica_gemx.py, tools/compare_native.py.
-  C4 will add skeleton/RigProfile + rotation transfer and a PlayerModel
-  path that takes rotations.
+  Writer Claude Code; reviewer Codex. New skeleton/RigProfile.h/.cpp and
+  test_rig_profile.cpp; NativePose.h/.cpp (nativeRigProfile);
+  PlayerModel.h/.cpp (poseRotations, rigProfile, stretch);
+  SurfaceConstraints.h (stretch); kinetica_preview.cpp (native transfer,
+  --mesh-views); PreviewRenderer.cpp (label); test_player_model.cpp;
+  tools/rig/native.py (check_transfer), check_preview.py,
+  compare_native.py, rig/skin.py, test_native_motion.py; docs.
 Branch, last code commit, pending edits and any running process
-  claude/m4-native-motion. C3 fixes: bfe8170 signs, 692ca46 checker and
-  distance rule, a655b5e head measure. No process running.
+  claude/m4-native-motion. C3 fixes bfe8170, 692ca46, a655b5e; C4
+  5a71dfb RigProfile/RotationTransfer, 29022cd spanning bones, 78b21d0
+  poseRotations, e665156 preview, 1b36719 checks. No process running.
 Exact command, environment, exit status and strongest result
-  Linux x86-64, 4 CPU cores, no GPU, Release. hm_tests 442 passed;
-  60 Python passed (GEM-X venv). AFC-MF-03 2073-2169:
-  kinetica_preview --pose native (exit 0, 4.8 s, 209 MB); check_preview
-  --native exit 0: worst 0.00016 mm, 0.00001 degrees, 0 sign reversals.
-  No. 42 --camera lines replay: preview.mp4 and motion_record.json
-  byte-identical to base 72f1ed2.
+  Linux x86-64, 4 CPU cores, no GPU, Release. hm_tests 460 passed;
+  63 Python passed (GEM-X venv). AFC-MF-03 2073-2169:
+  kinetica_preview VIDEO OUT --motion motion.json --player-model
+  player_rigged.glb --pose native --mesh-views on (exit 0, 13.7 s,
+  224 MB; 4.7 s / 210 MB without views). check_preview --native exit 0:
+  17 bones along GEM-X's to 1.4e-12 degrees; playback 0.00016 mm.
+  compare_native: limb twist 0.0 degrees off native (C2 was up to 46).
+  Feet median +2.0 cm vs GEM-X (C2 -7.5 cm). No. 42 replay
+  byte-identical preview.mp4 and motion_record.json.
 Failed checks, known limits and private evidence location
-  No independent twist annotations. World slide invalid on this crop.
-  Native playback is body-only. Mesh still skinned from C2 until C4.
-  No. 42 slide unchanged (median 2.31 m/s). Private: c3fix/ in the
-  owner's session scratch (play_native, play_positions, corrupt_*,
-  compare.json, no42), not in Git.
+  Edge stretch is the same as C2 (median p95 18 %, worst edge 3.8x at
+  2124): skin weights, for C7. Native playback is body-only; calibrated
+  pitch playback not built. No ground truth for twist. World slide
+  invalid on this crop. No. 42 slide unchanged (2.31 m/s).
+  Private (owner's session scratch, not in Git): c3fix/ and c4/
+  (native, c2, no42, review/{mesh_c2_vs_native,
+  mesh_c2_vs_native_quarter, preview_native}.mp4, worst_frames.png).
 Next single action, expected result and stop condition
-  C4: RigProfile (validated hierarchy, handedness, units, rest round
-  trip) and L_target = B_target A D A^-1 onto the red rig, links within
-  1 micrometre, native rotations driving the mesh from several angles.
-  Stop for owner review before leaving Milestone 4.
+  Codex reviews C4. Then C5: damped least-squares whole-body constraints
+  (feet on the ground, reach) on top of the transferred rotations. Stop
+  for owner review before leaving Milestone 4.
 ```
 
 ## Direct video reconstruction • verified

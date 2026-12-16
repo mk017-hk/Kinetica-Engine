@@ -635,7 +635,7 @@ joint rotations, SOMA's rest skeleton and, for body-only shots, each
 frame's levelling. Play them instead of the position-based rig input:
 
 ```sh
-./build/bin/kinetica_preview VIDEO OUT --motion motion.json --player-model PLAYER.glb --pose native
+./build/bin/kinetica_preview VIDEO OUT --motion motion.json --player-model PLAYER.glb --pose native --mesh-views on
 python3 tools/check_preview.py OUT --motion motion.json --native
 python3 tools/compare_native.py OUT/frames.jsonl twist.json
 .venv-gemx/bin/python tools/render_native_review.py VIDEO OUT REVIEW --turn FRAME --kick FRAME
@@ -645,7 +645,13 @@ python3 tools/compare_native.py OUT/frames.jsonl twist.json
 `--pose native` first checks that the rotations rebuild the saved joints
 within 1 mm and refuses otherwise. It plays body-only files so far. The
 skeleton panel shows marks across the limbs that turn with each bone's
-twist. The character in the 03 panel is still posed by C2 until C4.
+twist. With `--player-model`, the character in the 03 panel is posed by
+the native rotations themselves (C4): each of its bones turns the way the
+matching GEM-X bone turned, its own bone lengths are kept, and the hips
+are scaled to its leg length. Add `--mesh-views on` to also write
+`mesh_views.mp4`, the posed character from four sides. Run
+`check_preview.py --native` afterwards: it also checks that the player's
+bones point along GEM-X's.
 `check_preview.py --native` rebuilds the playback from the motion file
 and checks every logged rotation and position. `compare_native.py`
 compares C2's estimated twist with native twist per bone, plus the head

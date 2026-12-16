@@ -205,6 +205,8 @@ void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json&
 struct NativePlayback {
     hm::skeleton::NativeRest rest;
     std::vector<std::vector<Eigen::Quaterniond>> local;     ///< [frame][public joint], signs continuous
+    std::vector<std::vector<Eigen::Vector3d>> camera;       ///< [frame][public joint], camera metres
+    std::vector<std::vector<Eigen::Matrix3d>> cameraRotation;
     std::vector<std::vector<Eigen::Vector3d>> upright;      ///< [frame][public joint]
     std::vector<std::vector<Eigen::Matrix3d>> uprightRotation;
     std::vector<std::vector<Eigen::Quaterniond>> uprightQuaternion;   ///< signs continuous
@@ -216,7 +218,9 @@ struct NativePlayback {
     std::vector<std::pair<int, int>> marks;                 ///< public joint, axis column
 };
 
-NativePlayback nativePlayback(const BodyMotion& motion) {
+/// With `level` (body-only clips), also turn the pose upright with the saved
+/// levelling. Calibrated clips go onto the pitch with the camera instead.
+NativePlayback nativePlayback(const BodyMotion& motion, bool level = true) {
     if (!motion.hasNative)
         throw std::runtime_error("--pose native needs GEM-X's native rotations, which this motion file lacks. "
                                  "Regenerate it with tools/kinetica_gemx.py, or play it with --pose positions");
@@ -250,6 +254,8 @@ NativePlayback nativePlayback(const BodyMotion& motion) {
             camera.push_back(world[j + 1].translation());
             saved.emplace_back(q[0], q[1], q[2]);
             worst = std::max(worst, (camera.back() - saved.back()).norm());
+            if (!level) continue;
+            if (j >= f.jointsUpright.size()) throw std::runtime_error("A body-only frame lacks its upright joints");
             const auto& u = f.jointsUpright[j];
             upright.emplace_back(u[0], u[1], u[2]);
         }
@@ -257,11 +263,20 @@ NativePlayback nativePlayback(const BodyMotion& motion) {
             throw std::runtime_error("Native rotations disagree with the saved joints by " + std::to_string(worst * 1000) +
                                      " mm at frame " + std::to_string(f.frame) + " (limit 1 mm)");
         n.checkMm.push_back(worst * 1000);
-        Eigen::Matrix3d level;
+        std::vector<Eigen::Vector3d> cameraPositions;
+        std::vector<Eigen::Matrix3d> cameraRotations;
+        for (const auto& w : world) {
+            cameraPositions.push_back(w.translation());
+            cameraRotations.push_back(w.linear());
+        }
+        n.camera.push_back(std::move(cameraPositions));
+        n.cameraRotation.push_back(std::move(cameraRotations));
+        if (!level) continue;
+        Eigen::Matrix3d levelling;
         Eigen::Vector3d offset;
         if (f.uprightFromCamera) {
             for (int a = 0; a < 3; ++a) {
-                for (int b = 0; b < 3; ++b) level(a, b) = f.uprightFromCamera->rotation[static_cast<std::size_t>(a * 3 + b)];
+                for (int b = 0; b < 3; ++b) levelling(a, b) = f.uprightFromCamera->rotation[static_cast<std::size_t>(a * 3 + b)];
                 offset[a] = f.uprightFromCamera->offset[static_cast<std::size_t>(a)];
             }
         } else {
@@ -269,13 +284,13 @@ NativePlayback nativePlayback(const BodyMotion& motion) {
             // the two saved copies of the same joints, and check it.
             const auto fit = hm::skeleton::fitRigid(saved, upright);
             if (!fit) throw std::runtime_error("Cannot recover the levelling at frame " + std::to_string(f.frame));
-            level = fit->rotation;
+            levelling = fit->rotation;
             offset = fit->translation;
             n.levellingRecovered = true;
         }
         double residual = 0;
         for (std::size_t j = 0; j < saved.size(); ++j)
-            residual = std::max(residual, (level * saved[j] + offset - upright[j]).norm());
+            residual = std::max(residual, (levelling * saved[j] + offset - upright[j]).norm());
         if (!(residual <= 1e-3))
             throw std::runtime_error("The levelling does not match the upright joints at frame " + std::to_string(f.frame) +
                                      " (" + std::to_string(residual * 1000) + " mm)");
@@ -283,8 +298,8 @@ NativePlayback nativePlayback(const BodyMotion& motion) {
         std::vector<Eigen::Vector3d> up(world.size());
         std::vector<Eigen::Matrix3d> rot(world.size());
         for (std::size_t j = 0; j < world.size(); ++j) {
-            up[j] = level * world[j].translation() + offset;
-            rot[j] = level * world[j].linear();
+            up[j] = levelling * world[j].translation() + offset;
+            rot[j] = levelling * world[j].linear();
         }
         std::vector<Eigen::Quaterniond> quaternions;
         for (const auto& r : rot) quaternions.push_back(Eigen::Quaterniond(r).normalized());
@@ -341,6 +356,63 @@ hm::skeleton::RotationTransfer nativeTransfer(const NativePlayback& n, const pre
         if (!target.aimNames[j].empty()) links[j].sourceAimJoint = sourceIndex(target.aimNames[j]);
     }
     return hm::skeleton::RotationTransfer(std::move(source), std::move(target), std::move(links));
+}
+
+/// Native rotations on the pitch (calibrated clips). The body lifter places
+/// each joint at centre + depth * hips ray + size * (ray - hips ray), where
+/// ray is the joint turned from camera into pitch axes, so every bone turns
+/// by the same camera-to-pitch rotation and keeps its direction. Positions
+/// rebuilt that way must match the placed joints to 1 mm.
+struct PitchNative {
+    NativePlayback playback;
+    hm::skeleton::RotationTransfer transfer;
+    std::vector<std::vector<Eigen::Vector3d>> position;   ///< [motion frame][public joint], pitch m; empty if unplaced
+    std::vector<std::vector<Eigen::Matrix3d>> rotation;   ///< [motion frame][public joint], pitch axes
+    std::vector<double> placedMm;                         ///< worst rebuilt joint vs placed, per frame (-1 unplaced)
+    double worstSavedMm = 0, worstPlacedMm = 0;
+    int placedFrames = 0;
+};
+
+PitchNative pitchNative(const Motion& motion, const preview::PlayerModel& model) {
+    auto playback = nativePlayback(motion.source, false);
+    auto transfer = nativeTransfer(playback, model);
+    PitchNative n{std::move(playback), std::move(transfer), {}, {}, {}, 0, 0, 0};
+    n.worstSavedMm = *std::max_element(n.playback.checkMm.begin(), n.playback.checkMm.end());
+    const int hips = motion.source.jointIndex("Hips");
+    if (hips < 0) throw std::runtime_error("The body motion has no Hips joint");
+    const auto h = static_cast<std::size_t>(hips) + 1;   // public index: virtual Root first
+    const double size = motion.placed.bodyScale;
+    for (std::size_t t = 0; t < motion.source.frames.size(); ++t) {
+        const auto& f = motion.source.frames[t];
+        const auto& placed = motion.placed.frames.at(t);
+        n.position.emplace_back();
+        n.rotation.emplace_back();
+        n.placedMm.push_back(-1);
+        if (!placed.placed) continue;
+        Eigen::Matrix3d toPitch;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) toPitch(b, a) = f.camera.worldToCamera[static_cast<std::size_t>(a * 3 + b)];
+        const auto& cam = n.playback.camera[t];
+        const auto& ph = placed.joints.at(static_cast<std::size_t>(hips));
+        const Eigen::Vector3d hipsPitch(ph.x, ph.y, ph.z);
+        double worst = 0;
+        for (std::size_t j = 0; j < cam.size(); ++j) {
+            const Eigen::Vector3d p = hipsPitch + size * (toPitch * (cam[j] - cam[h]));
+            if (j > 0) {
+                const auto& q = placed.joints.at(j - 1);
+                worst = std::max(worst, (p - Eigen::Vector3d(q.x, q.y, q.z)).norm());
+            }
+            n.position[t].push_back(p);
+            n.rotation[t].push_back(toPitch * n.playback.cameraRotation[t][j]);
+        }
+        if (!(worst <= 1e-3))
+            throw std::runtime_error("Native rotations do not match the placed joints at frame " + std::to_string(f.frame) +
+                                     " (" + std::to_string(worst * 1000) + " mm, limit 1 mm)");
+        n.placedMm[t] = worst * 1000;
+        n.worstPlacedMm = std::max(n.worstPlacedMm, worst * 1000);
+        ++n.placedFrames;
+    }
+    return n;
 }
 
 /// The posed character turned about the vertical in quarter turns, 2 x 2.
@@ -677,6 +749,7 @@ int run(const Args& args) {
                   << " triangles, " << playerModel->height() << " m tall at rest\n";
     }
     std::optional<Motion> motion;
+    std::optional<PitchNative> native;
     if (args.nativePose && args.motion.empty()) throw std::runtime_error("--pose native needs --motion");
     if (!args.motion.empty()) {
         std::string why;
@@ -684,10 +757,15 @@ int run(const Args& args) {
         auto source = loadBodyMotion(args.motion, &why, &sourceFile);
         if (!source) throw std::runtime_error(why);
         if (source->bodyOnly) return runBodyOnly(args, *source, sourceFile, playerModel.get());
-        if (args.nativePose)
-            throw std::runtime_error("--pose native plays body-only motion so far. Calibrated pitch playback "
-                                     "of native rotations is not built yet; use --pose positions");
         motion = placeMotion(std::move(*source), std::move(sourceFile));
+        if (args.nativePose) {
+            if (!playerModel)
+                throw std::runtime_error("--pose native on a calibrated clip needs --player-model to show the rotations");
+            native = pitchNative(*motion, *playerModel);
+            std::cout << "Native rotations on the pitch: worst " << native->worstSavedMm << " mm from the saved joints, "
+                      << native->worstPlacedMm << " mm from the placed joints, over " << native->placedFrames
+                      << " placed frames; pelvis height ratio " << native->transfer.heightRatio() << "\n";
+        }
     }
 #ifndef HM_HAS_ONNXRUNTIME
     throw std::runtime_error("MoveNet requires an ONNX Runtime build. Set ONNXRUNTIME_ROOT.");
@@ -771,6 +849,7 @@ int run(const Args& args) {
     int frames = 0, solved = 0, populated = 0, poses = 0, cuts = 0, segment = 0;
     int focus = -1;
     hm::skeleton::QuaternionTrack rigSigns;
+    hm::skeleton::QuaternionTrack nativeSigns;   ///< native pitch rotations, continuous like the rig's
     cv::Mat frame;
     while ((!range.count || frames < range.count) && input.read(frame)) {
         const int index = range.start + frames;
@@ -977,8 +1056,50 @@ int run(const Args& args) {
                 for (const auto& v : *joints) skeleton.push_back({v.x, v.y, v.z});
                 m["kinetica22_xyz_m"] = skeleton;
                 if (playerModel) {
-                    if (view.cut) rigSigns.reset();
-                    posePlayer(h, *playerModel, m, index, rigSigns);
+                    if (view.cut) rigSigns.reset(), nativeSigns.reset();
+                    if (native) {
+                        // Native rotations on the pitch, moved onto the model's
+                        // own skeleton (C4); the hips rise or drop with its legs.
+                        const auto& rot = native->rotation[at];
+                        const auto g = native->transfer.transfer(rot);
+                        std::array<cv::Matx33d, JOINT_COUNT> rotations;
+                        for (int j = 0; j < JOINT_COUNT; ++j)
+                            for (int a = 0; a < 3; ++a)
+                                for (int b = 0; b < 3; ++b)
+                                    rotations[static_cast<std::size_t>(j)](a, b) = g[static_cast<std::size_t>(j)](a, b);
+                        std::array<bool, JOINT_COUNT> shown;
+                        shown.fill(true);
+                        const double hipsHeight = hips.z * native->transfer.heightRatio() / motion->placed.bodyScale;
+                        h.posed = playerModel->poseRotations(rotations, {0.0, 0.0, hipsHeight}, shown);
+                        h.nativePose = true;
+                        for (const auto& [joint, column] : native->playback.marks) {
+                            const auto& p = native->position[at][static_cast<std::size_t>(joint)];
+                            const Eigen::Vector3d e = p + 0.09 * rot[static_cast<std::size_t>(joint)].col(column);
+                            h.twistMarks.emplace_back(local(Vec3(float(p.x()), float(p.y()), float(p.z()))),
+                                                      local(Vec3(float(e.x()), float(e.y()), float(e.z()))));
+                        }
+                        std::vector<Eigen::Quaterniond> turns;
+                        for (const auto& r : rot) turns.push_back(Eigen::Quaterniond(r).normalized());
+                        turns = nativeSigns.next(index, std::move(turns));
+                        json localRot = json::array(), world = json::array(), positions = json::array();
+                        for (std::size_t j = 0; j < rot.size(); ++j) {
+                            const auto q = hm::skeleton::toWxyz(native->playback.local[at][j]);
+                            localRot.push_back({q[0], q[1], q[2], q[3]});
+                            const auto w = hm::skeleton::toWxyz(turns[j]);
+                            world.push_back({w[0], w[1], w[2], w[3]});
+                            const auto& p = native->position[at][j];
+                            positions.push_back({p.x(), p.y(), p.z()});
+                        }
+                        m["native"] = {{"joints", "SOMA public skeleton, virtual Root first"},
+                                       {"local_wxyz", std::move(localRot)},
+                                       {"pitch_wxyz", std::move(world)},
+                                       {"pitch_m", std::move(positions)},
+                                       {"check_vs_saved_mm", native->playback.checkMm[at]},
+                                       {"check_vs_placed_mm", native->placedMm[at]}};
+                        logPosed(h, "native", m, index, rigSigns);
+                    } else {
+                        posePlayer(h, *playerModel, m, index, rigSigns);
+                    }
                 }
                 hero = std::move(h);
                 // The followed player is drawn from the 3D body; leave out the

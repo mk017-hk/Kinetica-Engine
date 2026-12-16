@@ -2,6 +2,52 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## C5 • Whole-body constraints (`--solve on`)
+
+A solver now adjusts the whole native pose on the player at once
+(`kinetica/src/skeleton/BodySolver.cpp`): pelvis position plus a small
+turn per joint, by damped least squares. It pulls feet and toes (firmly)
+and hands, elbows, knees and head (gently) towards GEM-X's joints scaled
+to the player, and the same joints towards the picture's keypoints
+through GEM-X's camera. Every joint is held near its native rotation
+(stiffer for pelvis, spine and collarbones), inside swing/twist limits
+and knee/elbow bend limits (soft, then a stiff hard bound), and near the
+previous frame's correction. Steps are clamped; worse or non-finite
+steps are rejected; iterations are capped at 30. Opt-in; off is
+byte-identical to before.
+
+Measured on AFC-MF-03 native (97 frames) and No. 42 calibrated native
+(57 placed frames), median over frames (95th percentile in brackets):
+
+| | AFC-MF-03 before → after | No. 42 before → after |
+|---|---|---|
+| Feet to GEM-X's feet, cm | 3.3 (4.0) → 1.0 (2.6) | 3.1 (3.5) → 1.1 (2.3) |
+| Toes to GEM-X's toes, cm | 3.2 (3.7) → 1.0 (2.4) | 3.0 (3.3) → 1.3 (2.2) |
+| Hands to GEM-X's hands, cm | 4.1–5.0 → 2.5–2.9 | 2.9–3.8 → 1.6–2.8 |
+| Hands to picture, px | 14–16 (29) → 6.4 (12–14) | 2.2–3.0 (3–5) → 1.2–1.3 (2–3) |
+| Feet and toes to picture, px | 12–16 (24–37) → 5–8 (12–20) | 2.2–3.0 (5–6) → 1.2–1.4 (3–4) |
+| Bone direction vs GEM-X, degrees | 0 → 1.9 median, 11.4 max | 0 → 2.0 median, 13.5 max |
+| Mesh P95 stretch | 4.5 % → 4.7 % | 4.0 % → 4.2 % |
+| Joint limits past the soft bound | 4 (elbow sideways) → 3, none hard | 0 → 0 |
+
+Picture errors are against the 2D keypoints GEM-X itself was fitted to
+(self-fit, not an independent check). Bone lengths are unchanged
+(largest drift 0.2 micrometres). Every frame converged in at most 12
+iterations with no rejected steps; the solver adds about 3 ms a frame
+and no memory. Frame-to-frame turning is unchanged on AFC-MF-03; on
+No. 42 the feet and toes turn up to about 1.5 degrees a frame faster at
+the 95th percentile (e.g. left toe 17.9 → 19.7) and the knees 1 degree,
+a small amount of added motion. No native frame on either clip broke a
+knee or elbow bend limit, so the limits act only as a safety net here
+(tested on synthetic backward knees). The elbow's sideways bound is
+loose (45/65 degrees) because a rig's rest arm roll tilts the hinge
+plane; GEM-X's elbows sit 18–33 degrees off a forward plane on most
+frames. Tests: 11 C++ (`test_body_solver.cpp`: untouched when targets
+are met, shorter arm, backward knee, crouch, planted feet under a lowered
+pelvis, unreachable target, weak observations, picture pull, continuity
+and cut reset, random poses never end worse, bad input refused) and 4
+Python for the checker.
+
 ## Fitted kit review • e9effbc and 8b15e00
 
 The original 22-joint hierarchy, face, textures and source file are preserved.

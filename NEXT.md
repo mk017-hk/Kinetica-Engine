@@ -13,6 +13,28 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### C5 checkpoint (Claude Code, 16 December 2026) • ready for review
+
+```text
+Owner: "Yes start" (C5). Stays in Milestone 4.
+Commits: a9ba4a9 solver + tests, 1b626f3 preview --solve on, 0eb564c checker.
+Files: skeleton/BodySolver.h/.cpp, tests/test_body_solver.cpp, CMakeLists,
+kinetica_preview.cpp (BodyFit, solveBody, c5 record), tools/rig/native.py
+(check_c5), check_preview.py, test_native_motion.py; README, STATUS.
+Commands:
+  kinetica_preview CLIP OUT --motion M --player-model assets/player_model/player_rigged.glb --pose native --solve on [--mesh-views on]
+  (No. 42: add --camera lines --workers 1)
+  python3 tools/check_preview.py OUT --motion M --native
+Results: STATUS.md "C5". Feet 3 cm -> 1 cm from GEM-X's; hands and feet
+roughly halve their picture error (self-fit); bones within 13.5 deg of
+GEM-X's; mesh stretch +0.2 points; off is byte-identical.
+hm_tests 476 passed; Python 82 passed.
+Open: No. 42 feet turn slightly faster frame to frame (p95 +1.5 deg/frame);
+elbow sideways limit is loose; no independent 2D/3D labels yet.
+Next: C6 (foot contact) builds on this solver: per-foot contact states
+pin the planted boot through the same feet targets.
+```
+
 ### Owner decision on the fitted kit (16 December 2026)
 
 Owner reviewed the fitted kit (merged into claude/m4-native-motion at f514a5a):

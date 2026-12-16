@@ -678,4 +678,18 @@ bones point along GEM-X's.
 and checks every logged rotation and position. `compare_native.py`
 compares C2's estimated twist with native twist per bone, plus the head
 about its own up axis; `soma_reference.py` checks Kinetica's decoder against SOMA itself.
+
+**Whole-body constraints (C5).** Add `--solve on` (with `--pose native`
+and `--player-model`) to nudge the whole native pose at once after it is
+moved onto the player. The player's feet and toes are pulled towards
+GEM-X's (scaled to the player's size), and its hands, feet and toes
+towards the keypoints in the picture, while every joint stays close to
+its native rotation and inside anatomical limits, and corrections change
+smoothly from frame to frame (reset at cuts and gaps). Off by default;
+with it off, output is unchanged. Each frame logs a `c5` record: every
+cost term and limit before and after, how far each joint turned, the
+pelvis shift, why the solver stopped, and per-joint errors in cm and
+pixels. `check_preview.py --native` then checks the run independently.
+The picture points are the keypoints GEM-X itself was fitted to, so
+picture errors are self-fit, not an independent accuracy measure.
 The default is `--pose positions`, the earlier behaviour.

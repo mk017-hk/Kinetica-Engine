@@ -2,6 +2,64 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Stage C3 • Native rotations, verified before retargeting
+
+GEM-X describes the body with one rotation per joint, which joint
+positions alone cannot fully show: a forearm can roll without its wrist
+moving. C3 keeps those rotations and plays them exactly, so later stages
+can drive a character with the measured twist instead of guessing it.
+
+On AFC-MF-03 frames 2073-2169 (97 frames, 25 fps, regenerated directly
+from the original video; source SHA-256 80e47827...6675c):
+
+- **Exact playback.** Kinetica's own decoder (Python and C++) reproduces
+  SOMA's joint transforms to at most 0.0018 mm and 0.00002 degrees over
+  all 97 frames and 78 public joints, and the saved joints to 0.002 mm.
+  The body shape is the same on every frame (spread about 1e-6), so one
+  rest skeleton per clip is exact. SOMA's rest orientations are not the
+  identity, and each joint's rotation is relative to them:
+  L = O[parent]^T exp(aa) O[joint]; Hips takes the translation once.
+  Procedural twist joints only move the mesh, not the 77 joints.
+- **Gates.** The writer refuses to save a file whose rotations do not
+  reproduce its joints within 1 mm. `--pose native` refuses the same
+  way, refuses files without native rotations or rest skeleton, and
+  refuses calibrated pitch playback (not built yet). Older body-only
+  files have their levelling recovered by a rigid fit (2e-12 mm here).
+- **C2 versus native twist** (`tools/compare_native.py`, each bone
+  relative to its parent; C2 rotations come from the same run):
+
+| Bone | Native twist range | C2 twist range | C2 minus native median / P95 / max (worst frame) |
+|---|---|---|---|
+| Hips heading | 197.8 | 197.7 | 0.9 / 2.6 / 3.1 (2111) |
+| Neck to head | 20.4 | 4.4 | 2.5 / 8.9 / 14.6 (2089) |
+| Left upper arm | 38.8 | 84.9 | 7.0 / 19.9 / 32.6 (2113) |
+| Left forearm | 30.6 | 17.6 | 6.0 / 16.8 / 22.5 (2091) |
+| Right upper arm | 34.2 | 57.2 | 7.1 / 25.6 / 46.4 (2136) |
+| Right forearm | 29.4 | 13.7 | 3.8 / 11.2 / 15.1 (2139) |
+| Left thigh | 29.3 | 39.0 | 2.9 / 9.1 / 12.0 (2114) |
+| Left foot | 14.5 | 0.5 | 5.2 / 10.1 / 10.9 (2152) |
+| Right foot | 26.2 | 6.4 | 3.5 / 10.2 / 13.1 (2141) |
+
+  Degrees. In plain terms: C2 over-twists the upper arms, gives the
+  forearms and head about half their roll and leaves the feet almost
+  unrolled. Native link lengths are constant to 0.0001 mm. The turn
+  peaks at frame 2116 (15 degrees per frame) and the pass swing at 2152
+  (left toe 13.7 m/s relative to the hips).
+- **Not measured.** No independent annotations exist for this crop, so
+  none of this says which twist is *right*; native is the model's own
+  estimate, C2 is a geometric guess. The 12.4 px / 29.5 px figures are
+  self-fit. With a 43.5 cm floor spread, world foot slide is not valid
+  on this shot. Mesh distortion is unchanged (the character is still
+  skinned by C2 until C4).
+- **Regression.** The calibrated No. 42 replay (frames 91513-91619,
+  `--camera lines`) built from base 72f1ed2 and from C3 gives a
+  byte-identical preview.mp4 and motion_record.json; frames.jsonl only
+  gains `rig_rotations_wxyz`. Foot slide is unchanged at a median
+  2.31 m/s (P95 3.84 m/s) over 15 samples, still a defect.
+- Runtime on 4 CPU cores: writer rerun with cached features 19 s; native
+  preview 4.8 s for 97 frames, peak 210 MB (positions mode 5.0 s, 208 MB).
+  Tests: 440 C++ passed; 49 Python ran, 48 passed and 1 skipped (it needs PyTorch).
+
 ## Direct video reconstruction • Arsenal No. 8
 
 On AFC-MF-03 frames 2073 through 2169, Kinetica followed a single

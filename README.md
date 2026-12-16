@@ -627,3 +627,24 @@ to preview the skeleton with the built-in mannequin.
 A moving camera can bias the estimated pose and floor. This mode gives no
 calibrated pitch position, speed or jump height. The automatic character
 pass does not estimate ball depth.
+
+### Native rotations (C3)
+
+Files written by the current `tools/kinetica_gemx.py` keep GEM-X's own
+joint rotations, SOMA's rest skeleton and, for body-only shots, each
+frame's levelling. Play them instead of the position-based rig input:
+
+```sh
+./build/bin/kinetica_preview VIDEO OUT --motion motion.json --player-model PLAYER.glb --pose native
+python3 tools/compare_native.py OUT/frames.jsonl twist.json
+.venv-gemx/bin/python tools/render_native_review.py VIDEO OUT REVIEW --turn FRAME --kick FRAME
+.venv-gemx/bin/python tools/soma_reference.py motion.json reference.json
+```
+
+`--pose native` first checks that the rotations rebuild the saved joints
+within 1 mm and refuses otherwise. It plays body-only files so far. The
+skeleton panel shows marks across the limbs that turn with each bone's
+twist. The character in the 03 panel is still posed by C2 until C4.
+`compare_native.py` compares C2's estimated twist with native twist per
+bone; `soma_reference.py` checks Kinetica's decoder against SOMA itself.
+The default is `--pose positions`, the earlier behaviour.

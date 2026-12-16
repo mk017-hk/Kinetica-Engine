@@ -30,6 +30,7 @@ using json = nlohmann::json;
 struct Args {
     std::filesystem::path input, output, models = "models", motion, reuse, playerModel;
     preview::RigMode rig = preview::RigMode::Constrained;
+    preview::Skinning skinning = preview::Skinning::DualQuaternion;  ///< --skinning dq|linear
     int start = 0, count = 0, focus = -1;
     int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
     bool render = true, requireCuda = false, useGrass = true, bodyInput = false;
@@ -60,6 +61,8 @@ Args parse(int argc, char** argv) {
             args.reuse = value;
         else if (flag == "--motion")
             args.motion = value;
+        else if (flag == "--skinning" && (value == "linear" || value == "dq"))
+            args.skinning = value == "dq" ? preview::Skinning::DualQuaternion : preview::Skinning::Linear;
         else if (flag == "--rig" && (value == "c1" || value == "c2"))
             args.rig = value == "c1" ? preview::RigMode::Fixed : preview::RigMode::Constrained;
         else if (flag == "--pose" && (value == "native" || value == "positions"))
@@ -168,7 +171,10 @@ double quantile(std::vector<double> v, double q) {
 void logPosed(const preview::MotionHero& h, const std::string& rig, json& record, int frame,
               hm::skeleton::QuaternionTrack& signs) {
     record["rig"] = rig;
-    record["rig_stretch"] = {{"median", h.posed->stretch[0]}, {"p95", h.posed->stretch[1]}, {"max", h.posed->stretch[2]}};
+    record["rig_stretch"] = {{"median", h.posed->stretch[0]}, {"p95", h.posed->stretch[1]}, {"max", h.posed->stretch[2]},
+                             {"worst_joint", h.posed->stretchJoint >= 0 ? JOINT_NAMES[h.posed->stretchJoint] : ""}};
+    record["rig_thickness"] = {{"median", h.posed->thickness[0]}, {"p5", h.posed->thickness[1]}, {"min", h.posed->thickness[2]}};
+    record["rig_skinning"] = h.posed->skinning == preview::Skinning::DualQuaternion ? "dq" : "linear";
     auto& joints = record["rig_local_m"] = json::array();
     for (const auto& p : h.posed->joints) joints.push_back({p[0], p[1], p[2]});
     // Each bone's rotation from the model's rest axes, {w, x, y, z}, so the
@@ -666,7 +672,7 @@ int run(const Args& args) {
     // Load the player model first, so a bad file stops the run before any work.
     std::unique_ptr<preview::PlayerModel> playerModel;
     if (!args.playerModel.empty()) {
-        playerModel = std::make_unique<preview::PlayerModel>(args.playerModel.string(), args.rig);
+        playerModel = std::make_unique<preview::PlayerModel>(args.playerModel.string(), args.rig, args.skinning);
         std::cout << "Player model: " << args.playerModel.string() << ", " << playerModel->triangleCount()
                   << " triangles, " << playerModel->height() << " m tall at rest\n";
     }
@@ -1037,7 +1043,7 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2] [--pose positions|native] [--mesh-views on|off]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2] [--pose positions|native] [--skinning dq|linear] [--mesh-views on|off]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {

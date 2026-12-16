@@ -62,6 +62,76 @@ std::optional<V> unitOf(const V& v) {
     return v / n;
 }
 
+/// Distance from p to the segment a-b.
+double fromSegment(const V& p, const V& a, const V& b) {
+    const V d = b - a;
+    const double len2 = d.dot(d);
+    const double t = len2 > 0 ? std::clamp((p - a).dot(d) / len2, 0.0, 1.0) : 0.0;
+    return length(p - (a + t * d));
+}
+
+/// True when m is a proper rotation (orthonormal, no mirror) to 1e-6.
+bool isRotation(const cv::Matx33d& m) {
+    const cv::Matx33d e = m.t() * m - cv::Matx33d::eye();
+    double worst = 0;
+    for (int i = 0; i < 9; ++i) worst = std::max(worst, std::abs(e.val[i]));
+    return worst < 1e-6 && cv::determinant(m) > 0;
+}
+
+/// A rigid transform as a unit dual quaternion: real part the turn (w, x, y, z),
+/// dual part half the move times the turn. Weighted sums are normalised by the
+/// real part's length before use (Kavan, Collins, Zara and O'Sullivan 2007).
+struct DualQuaternion {
+    cv::Vec4d real{0, 0, 0, 0}, dual{0, 0, 0, 0};
+
+    static cv::Vec4d product(const cv::Vec4d& a, const cv::Vec4d& b) {
+        return {a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+                a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+                a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+                a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]};
+    }
+    static DualQuaternion of(const cv::Matx33d& r, const V& t) {
+        // Shepperd's method: start from the largest of w, x, y, z.
+        const double tr = r(0, 0) + r(1, 1) + r(2, 2);
+        cv::Vec4d q;
+        if (tr >= r(0, 0) && tr >= r(1, 1) && tr >= r(2, 2)) {
+            const double s = 2 * std::sqrt(std::max(1 + tr, 0.0));
+            q = {s / 4, (r(2, 1) - r(1, 2)) / s, (r(0, 2) - r(2, 0)) / s, (r(1, 0) - r(0, 1)) / s};
+        } else if (r(0, 0) >= r(1, 1) && r(0, 0) >= r(2, 2)) {
+            const double s = 2 * std::sqrt(std::max(1 + r(0, 0) - r(1, 1) - r(2, 2), 0.0));
+            q = {(r(2, 1) - r(1, 2)) / s, s / 4, (r(0, 1) + r(1, 0)) / s, (r(0, 2) + r(2, 0)) / s};
+        } else if (r(1, 1) >= r(2, 2)) {
+            const double s = 2 * std::sqrt(std::max(1 - r(0, 0) + r(1, 1) - r(2, 2), 0.0));
+            q = {(r(0, 2) - r(2, 0)) / s, (r(0, 1) + r(1, 0)) / s, s / 4, (r(1, 2) + r(2, 1)) / s};
+        } else {
+            const double s = 2 * std::sqrt(std::max(1 - r(0, 0) - r(1, 1) + r(2, 2), 0.0));
+            q = {(r(1, 0) - r(0, 1)) / s, (r(0, 2) + r(2, 0)) / s, (r(1, 2) + r(2, 1)) / s, s / 4};
+        }
+        q *= 1.0 / cv::norm(q);
+        DualQuaternion d;
+        d.real = q;
+        d.dual = product(cv::Vec4d(0, t[0], t[1], t[2]), q) * 0.5;
+        return d;
+    }
+    void add(const DualQuaternion& d, double w) {
+        real += d.real * w;
+        dual += d.dual * w;
+    }
+    V turn(const V& x) const {
+        const double len = cv::norm(real);
+        const cv::Vec4d q = real * (1.0 / len);
+        const V u(q[1], q[2], q[3]);
+        return x + 2.0 * u.cross(u.cross(x) + q[0] * x);
+    }
+    V apply(const V& x) const {
+        const double len = cv::norm(real);
+        const cv::Vec4d q = real * (1.0 / len), e = dual * (1.0 / len);
+        const V u(q[1], q[2], q[3]), ue(e[1], e[2], e[3]);
+        const V move = 2.0 * (q[0] * ue - e[0] * u + u.cross(ue));
+        return turn(x) + move;
+    }
+};
+
 V unit(const V& v) { return v / length(v); }
 
 M3 skew(const V& v) { return M3(0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0); }
@@ -321,6 +391,7 @@ struct ModelData {
     std::vector<std::array<std::uint8_t, 4>> joints;   ///< Kinetica joint of each influence
     std::vector<cv::Vec4f> weights;
     std::vector<std::uint8_t> dominant;                ///< the joint each vertex follows most
+    std::vector<float> restThickness;                  ///< shared skin's distance from its main bone, else -1
     std::vector<Triangle> triangles;
     std::vector<Material> materials;
     std::vector<Texture> textures;
@@ -551,7 +622,8 @@ void load(ModelData& m, const std::string& path) {
 
 struct PlayerModel::Impl : ModelData {};
 
-PlayerModel::PlayerModel(const std::string& path, RigMode mode) : impl_(std::make_unique<Impl>()), mode_(mode) {
+PlayerModel::PlayerModel(const std::string& path, RigMode mode, Skinning skinning)
+    : impl_(std::make_unique<Impl>()), mode_(mode), skinning_(skinning) {
     try {
         load(*impl_, path);
     } catch (const json::exception& e) {
@@ -863,30 +935,87 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
     out.shown = shown;
 
     std::array<cv::Matx34d, hm::JOINT_COUNT> skinning;
+    std::array<DualQuaternion, hm::JOINT_COUNT> dual{};
+    std::array<bool, hm::JOINT_COUNT> rigid{};
     for (std::size_t j = 0; j < static_cast<std::size_t>(hm::JOINT_COUNT); ++j) {
         const V t = pose.joints[j] - G[j] * m.rig.joints[j];
         skinning[j] = cv::Matx34d(G[j](0, 0), G[j](0, 1), G[j](0, 2), t[0], G[j](1, 0), G[j](1, 1), G[j](1, 2), t[1],
                                   G[j](2, 0), G[j](2, 1), G[j](2, 2), t[2]);
+        rigid[j] = isRotation(G[j]);
+        if (rigid[j]) dual[j] = DualQuaternion::of(G[j], t);
     }
+    const bool blendTurns = skinning_ == Skinning::DualQuaternion;
+    out.skinning = skinning_;
     const std::size_t n = m.rest.size();
     out.positions.resize(n);
     out.normals.resize(n);
     for (std::size_t v = 0; v < n; ++v) {
         const cv::Vec4d x(m.rest[v][0], m.rest[v][1], m.rest[v][2], 1.0);
+        const V xr(m.rest[v][0], m.rest[v][1], m.rest[v][2]);
         const V nr(m.restNormals[v][0], m.restNormals[v][1], m.restNormals[v][2]);
         V p(0, 0, 0), nv(0, 0, 0);
-        for (int k = 0; k < 4; ++k) {
-            const float w = m.weights[v][k];
-            if (w <= 0) continue;
-            const std::size_t j = m.joints[v][static_cast<std::size_t>(k)];
-            p += (skinning[j] * x) * static_cast<double>(w);
-            nv += (G[j] * nr) * static_cast<double>(w);
+        bool linear = !blendTurns;
+        for (int k = 0; k < 4 && !linear; ++k)
+            if (m.weights[v][k] > 0 && !rigid[m.joints[v][static_cast<std::size_t>(k)]]) linear = true;
+        if (linear) {
+            for (int k = 0; k < 4; ++k) {
+                const float w = m.weights[v][k];
+                if (w <= 0) continue;
+                const std::size_t j = m.joints[v][static_cast<std::size_t>(k)];
+                p += (skinning[j] * x) * static_cast<double>(w);
+                nv += (G[j] * nr) * static_cast<double>(w);
+            }
+        } else {
+            DualQuaternion sum;
+            const DualQuaternion* first = nullptr;
+            for (int k = 0; k < 4; ++k) {
+                const float w = m.weights[v][k];
+                if (w <= 0) continue;
+                const DualQuaternion& d = dual[m.joints[v][static_cast<std::size_t>(k)]];
+                if (!first) first = &d;
+                // q and -q are the same turn: blend each on the same side as
+                // the first, or the average passes through the long way round.
+                sum.add(d, first->real.dot(d.real) < 0 ? -static_cast<double>(w) : static_cast<double>(w));
+            }
+            p = sum.apply(xr);
+            nv = sum.turn(nr);
         }
         out.positions[v] = cv::Vec3f(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
         const V nu = unitOf(nv).value_or(V(0, 0, 1));
         out.normals[v] = cv::Vec3f(static_cast<float>(nu[0]), static_cast<float>(nu[1]), static_cast<float>(nu[2]));
     }
-    out.stretch = m.surface.stretch(out.positions);
+    // How far shared skin stays from its main bone (pinching shows as < 1).
+    const auto boneEnd = [&](std::size_t j, bool posed) -> std::optional<V> {
+        const int aim = kAim[j];
+        if (aim < hm::JOINT_COUNT) return posed ? pose.joints[static_cast<std::size_t>(aim)] : m.rig.joints[static_cast<std::size_t>(aim)];
+        const auto e = static_cast<std::size_t>(aim - hm::JOINT_COUNT);
+        if (!m.rig.ends[e]) return std::nullopt;
+        return posed ? pose.ends[e] : *m.rig.ends[e];
+    };
+    std::vector<float> ratios;
+    for (std::size_t v = 0; v < n; ++v) {
+        float top = 0;
+        for (int k = 0; k < 4; ++k) top = std::max(top, m.weights[v][k]);
+        if (top > 0.9f) continue;
+        const std::size_t j = m.dominant[v];
+        const auto restEnd = boneEnd(j, false), posedEnd = boneEnd(j, true);
+        if (!restEnd || !posedEnd) continue;
+        const double rest = fromSegment(V(m.rest[v][0], m.rest[v][1], m.rest[v][2]), m.rig.joints[j], *restEnd);
+        if (rest < 0.01) continue;
+        const V p(out.positions[v][0], out.positions[v][1], out.positions[v][2]);
+        ratios.push_back(static_cast<float>(fromSegment(p, pose.joints[j], *posedEnd) / rest));
+    }
+    if (!ratios.empty()) {
+        const auto at = [&](double q) {
+            auto it = ratios.begin() + static_cast<std::ptrdiff_t>(q * static_cast<double>(ratios.size() - 1));
+            std::nth_element(ratios.begin(), it, ratios.end());
+            return *it;
+        };
+        out.thickness = {at(0.5), at(0.05), *std::min_element(ratios.begin(), ratios.end())};
+    }
+    std::size_t worst = 0;
+    out.stretch = m.surface.stretch(out.positions, &worst);
+    if (worst < m.dominant.size()) out.stretchJoint = m.dominant[worst];
     m.surface.relax(out.positions);
     out.drawn.resize(m.triangles.size());
     for (std::size_t t = 0; t < m.triangles.size(); ++t) {

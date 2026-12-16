@@ -51,6 +51,14 @@ struct RigPose {
 
 enum class RigMode { Fixed, Constrained };
 
+/// How a vertex follows the joints it is weighted to.
+/// Linear: average the joints' transforms (fast, but blended areas such as
+/// hips and shoulders pinch and stretch when the joints turn far apart).
+/// DualQuaternion: blend the turns themselves (Kavan et al. 2007), which keeps
+/// blended areas from collapsing. It needs rigid joint transforms; a vertex
+/// that follows a joint with any scale falls back to Linear.
+enum class Skinning { Linear, DualQuaternion };
+
 /// Transfer source directions to a different character using rigid transforms.
 /// Preserve the source root. No floor snapping or camera-space edits.
 RigPose retarget(const RestRig& rig, const PoseTargets& targets, RigMode mode = RigMode::Constrained);
@@ -70,6 +78,13 @@ struct PosedModel {
     /// Skinning's edge stretch |l / l_rest - 1| before the display mesh is
     /// relaxed: median, 95th percentile, worst.
     std::array<float, 3> stretch{};
+    int stretchJoint = -1;   ///< the joint the worst-stretched edge mostly follows
+    /// For skin shared between joints (no joint over 90 %) at least 1 cm from
+    /// its main bone: distance from that bone posed / at rest. 1 keeps its
+    /// thickness, below 1 is pinched. Median, 5th percentile, smallest; all 1
+    /// when no such skin exists.
+    std::array<float, 3> thickness{1.f, 1.f, 1.f};
+    Skinning skinning = Skinning::Linear;              ///< how the skin followed the joints
 };
 
 /// A textured character with Kinetica's 22-joint skeleton, read from a .glb
@@ -82,8 +97,10 @@ struct PosedModel {
 class PlayerModel {
 public:
     /// Throws std::runtime_error, saying why, when the file cannot be used.
-    explicit PlayerModel(const std::string& path, RigMode mode = RigMode::Constrained);
+    explicit PlayerModel(const std::string& path, RigMode mode = RigMode::Constrained,
+                         Skinning skinning = Skinning::Linear);
     RigMode mode() const { return mode_; }
+    Skinning skinning() const { return skinning_; }
     ~PlayerModel();
     PlayerModel(const PlayerModel&) = delete;
     PlayerModel& operator=(const PlayerModel&) = delete;
@@ -119,6 +136,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     RigMode mode_;
+    Skinning skinning_;
 };
 
 } // namespace preview

@@ -291,7 +291,9 @@ std::vector<std::pair<std::string, cv::Vec3d>> tinySkeleton() {
 }
 
 /// A .glb with one small triangle around each joint, skinned fully to it.
-std::string tinyCharacter() {
+/// With blendForearm, the left forearm's triangle follows the forearm and the
+/// upper arm half each, like skin at an elbow.
+std::string tinyCharacter(bool blendForearm = false) {
     const auto joints = tinySkeleton();
     std::string bin;
     auto f32 = [&](double v) { const float f = static_cast<float>(v); bin.append(reinterpret_cast<const char*>(&f), 4); };
@@ -307,10 +309,16 @@ std::string tinyCharacter() {
             for (int a = 0; a < 3; ++a) f32(p[a] + d[a]);
     }
     const std::size_t jointsAt = bin.size();
+    const int blended = blendForearm ? 8 : -1;   // LeftForeArm, shared with LeftArm (7)
     for (int k = 0; k < 22; ++k)
-        for (int v = 0; v < 3; ++v) bin += std::string{static_cast<char>(k), 0, 0, 0};
+        for (int v = 0; v < 3; ++v)
+            bin += k == blended ? std::string{8, 7, 0, 0} : std::string{static_cast<char>(k), 0, 0, 0};
     const std::size_t weightsAt = bin.size();
-    for (int k = 0; k < 66; ++k) f32(1), f32(0), f32(0), f32(0);
+    for (int k = 0; k < 22; ++k)
+        for (int v = 0; v < 3; ++v) {
+            if (k == blended) f32(0.5), f32(0.5), f32(0), f32(0);
+            else f32(1), f32(0), f32(0), f32(0);
+        }
     nlohmann::json doc = {{"asset", {{"version", "2.0"}}}};
     auto& nodes = doc["nodes"] = nlohmann::json::array();
     std::vector<int> skin;
@@ -342,7 +350,7 @@ std::string tinyCharacter() {
     out += "JSON" + json;
     u32(static_cast<std::uint32_t>(bin.size()));
     out += std::string("BIN\0", 4) + bin;
-    return writeFile("kinetica_tiny_character.glb", out);
+    return writeFile(blendForearm ? "kinetica_tiny_character_elbow.glb" : "kinetica_tiny_character.glb", out);
 }
 
 cv::Matx33d turn(const cv::Vec3d& axis, double degrees) {
@@ -426,4 +434,85 @@ TEST(PlayerModelRotations, RefusesMatricesThatAreNotRotations) {
     EXPECT_THROW(model.poseRotations(g, model.restJoints()[0], shown), std::invalid_argument);
     g[5] = cv::Matx33d::eye();
     EXPECT_THROW(model.poseRotations(g, {0, std::nan(""), 0}, shown), std::invalid_argument);
+}
+
+namespace {
+
+/// Distance from p to the line through a along d.
+double fromLine(const cv::Vec3d& p, const cv::Vec3d& a, const cv::Vec3d& d) {
+    const cv::Vec3d u = d / cv::norm(d);
+    const cv::Vec3d off = p - a;
+    return cv::norm(off - u * off.dot(u));
+}
+
+} // namespace
+
+TEST(PlayerModelSkinning, DualQuaternionMatchesLinearForSkinOnOneJoint) {
+    const preview::PlayerModel linear(tinyCharacter()), dq(tinyCharacter(), preview::RigMode::Constrained,
+                                                            preview::Skinning::DualQuaternion);
+    EXPECT_EQ(dq.skinning(), preview::Skinning::DualQuaternion);
+    std::array<bool, hm::JOINT_COUNT> shown;
+    shown.fill(true);
+    std::array<cv::Matx33d, hm::JOINT_COUNT> g;
+    for (int j = 0; j < hm::JOINT_COUNT; ++j) g[static_cast<std::size_t>(j)] = turn({std::sin(j), 1.0, std::cos(3.0 * j)}, 17.0 * j - 150);
+    const cv::Vec3d hips(0.4, 0.9, -1.2);
+    const auto a = linear.poseRotations(g, hips, shown), b = dq.poseRotations(g, hips, shown);
+    ASSERT_EQ(a.positions.size(), b.positions.size());
+    for (std::size_t v = 0; v < a.positions.size(); ++v) {
+        EXPECT_LT(cv::norm(cv::Vec3d(a.positions[v]) - cv::Vec3d(b.positions[v])), 1e-5);
+        EXPECT_LT(cv::norm(cv::Vec3d(a.normals[v]) - cv::Vec3d(b.normals[v])), 1e-5);
+    }
+}
+
+TEST(PlayerModelSkinning, HalfTwistedElbowKeepsItsThicknessWithDualQuaternions) {
+    // Twist the forearm half a turn about its own bone. Skin shared half and
+    // half with the upper arm should end up a quarter turn round, the same
+    // distance from the bone. Averaging the two transforms (linear) instead
+    // collapses it onto the bone: the "candy wrapper".
+    const std::string path = tinyCharacter(true);
+    const preview::PlayerModel linear(path), dq(path, preview::RigMode::Constrained, preview::Skinning::DualQuaternion);
+    std::array<bool, hm::JOINT_COUNT> shown;
+    shown.fill(true);
+    std::array<cv::Matx33d, hm::JOINT_COUNT> g;
+    g.fill(cv::Matx33d::eye());
+    const auto& J = dq.restJoints();
+    const cv::Vec3d axis = J[9] - J[8];
+    g[8] = turn(axis, 180);
+    const auto a = linear.poseRotations(g, J[0], shown), b = dq.poseRotations(g, J[0], shown);
+    EXPECT_LT(a.thickness[2], 0.01f);    // the measure sees the collapse
+    EXPECT_GT(b.thickness[2], 0.999f);
+    EXPECT_EQ(a.skinning, preview::Skinning::Linear);
+    EXPECT_EQ(b.skinning, preview::Skinning::DualQuaternion);
+    for (std::size_t v = 24; v < 27; ++v) {
+        const double rest = fromLine(cv::Vec3d(dq.restPositions()[v]), J[8], axis);
+        ASSERT_GT(rest, 0.005);
+        EXPECT_LT(fromLine(cv::Vec3d(a.positions[v]), J[8], axis), 1e-6);
+        EXPECT_NEAR(fromLine(cv::Vec3d(b.positions[v]), J[8], axis), rest, 1e-6);
+        const cv::Vec3d quarter = turn(axis, 90) * (cv::Vec3d(dq.restPositions()[v]) - J[8]) + J[8];
+        const cv::Vec3d otherQuarter = turn(axis, -90) * (cv::Vec3d(dq.restPositions()[v]) - J[8]) + J[8];
+        EXPECT_LT(std::min(cv::norm(cv::Vec3d(b.positions[v]) - quarter), cv::norm(cv::Vec3d(b.positions[v]) - otherQuarter)), 1e-5);
+    }
+}
+
+TEST(PlayerModelSkinning, OppositeSignedTurnsBlendTheShortWayRound) {
+    // Upper arm +10 degrees about the forearm's axis, forearm -160 about it:
+    // 170 degrees apart the short way, so skin shared half and half belongs at
+    // -75 degrees. Their quaternions come out with opposite signs, so a blend
+    // that does not line the signs up goes the long way round, to +105.
+    const std::string path = tinyCharacter(true);
+    const preview::PlayerModel dq(path, preview::RigMode::Constrained, preview::Skinning::DualQuaternion);
+    std::array<bool, hm::JOINT_COUNT> shown;
+    shown.fill(true);
+    std::array<cv::Matx33d, hm::JOINT_COUNT> g;
+    g.fill(cv::Matx33d::eye());
+    const auto& J = dq.restJoints();
+    const cv::Vec3d axis = J[9] - J[8];
+    g[7] = turn(axis, 10);
+    g[8] = turn(axis, -160);
+    const auto posed = dq.poseRotations(g, J[0], shown);
+    for (std::size_t v = 24; v < 27; ++v) {
+        const cv::Vec3d elbow = posed.joints[8];   // both bones turn about a line through it
+        const cv::Vec3d want = turn(axis, -75) * (cv::Vec3d(dq.restPositions()[v]) - J[8]) + elbow;
+        EXPECT_LT(cv::norm(cv::Vec3d(posed.positions[v]) - want), 1e-5);
+    }
 }

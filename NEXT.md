@@ -47,6 +47,13 @@ Open: body-only only; fingers not smoothed; cutoff fixed at 6 Hz.
 Next: game export (glTF animation with root motion on the player skeleton).
 ```
 
+### Owner direction: one program (16 December 2026)
+
+"this should all be one software". Added the Kinetica app: `kinetica
+VIDEO` runs every stage in one window and saves a checked game file.
+Next for it: an installer per platform (bundle GEM-X's Python or move GEM-X
+to ONNX), and a Mac / Windows run by the owner.
+
 ### Grounding checkpoint (Claude Code, 16 December 2026)
 
 ```

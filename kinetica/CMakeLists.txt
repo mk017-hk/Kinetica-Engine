@@ -445,6 +445,11 @@ if(HM_BUILD_TOOLS)
     add_executable(kinetica_preview tools/kinetica_preview.cpp tools/PreviewRenderer.cpp tools/BodyRenderer.cpp
                                     tools/PlayerModel.cpp)
     target_link_libraries(kinetica_preview PRIVATE kinetica)
+
+    # The whole pipeline in one window: video in, game animation out.
+    add_executable(kinetica_app tools/kinetica_app.cpp)
+    set_target_properties(kinetica_app PROPERTIES OUTPUT_NAME kinetica)
+    target_link_libraries(kinetica_app PRIVATE kinetica)
 endif()
 
 # -------------------------------------------------------------------

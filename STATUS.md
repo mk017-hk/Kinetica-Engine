@@ -2,6 +2,30 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Kinetica app (`kinetica VIDEO`)
+
+One program from a video to a checked game file, in a window
+(`kinetica/tools/kinetica_app.cpp`, built as `kinetica`). It runs the
+stages in turn and shows progress: open the video, find the people, click
+the player, GEM-X, build the animation (`--ground --solve --plant --smooth
+--export`), check the game file, then play the result.
+
+Real run, recorded on a virtual screen (the owner's shot clip, 4.8 s,
+phone, 60 fps): white-socks player picked by a click on frame 0; GEM-X
+followed frames 0-127; game file checked within 0.0001 mm; exit code 0.
+Times on this CPU-only container: open 5 s, people 34 s, GEM-X 465 s,
+animation 36 s, check 2 s.
+
+Found on the way: OpenCV 4.6 turns phone video with a −90° rotation tag
+upside down when it rotates it itself. The app reads the tag and turns
+frames itself. (`kinetica_preview` and the GEM-X stage given such a file
+directly would still see it upside down; the app always hands them its
+own upright copy.)
+
+Not yet: an installer (the app needs Kinetica's build, the YOLOX model and
+GEM-X's Python environment); not yet run on a Mac or Windows; GEM-X is the
+slow part (no GPU here).
+
 ## Grounding (`--ground on`) and a foot-lock fix • own shot clip
 
 A new own clip (a friend's run-up and shot, phone, 60 fps converted to 30,

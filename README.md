@@ -6,28 +6,60 @@ popping. The engine is C++20, with one Python stage for the 3D body model. It
 runs on a CPU; a GPU is optional. Apple Silicon (with CoreML) and Windows are
 targets that still need on-device testing.
 
-What works today (Milestone 4, awaiting review):
+What works today (Milestone 4):
 
-- **Four-view preview.** The measured skeletons drawn over the broadcast; a
-  selected pose from a second angle, as a skeleton and as a shaded body in
-  the player's kit colours; and every accepted position on an overhead
-  pitch. The shaded body is drawn around the measured joints; only the
-  joints are measured.
-- **Camera from the pitch markings.** The broadcast camera's position,
-  rotation and zoom are solved from the lines and the centre circle, so
-  positions come out in pitch metres.
-- **Full 3D body for one followed player.** NVIDIA GEM-X estimates 77 joints,
-  toes included, from the single camera. Kinetica sizes the body so planted
-  feet rest on the grass and places it on the calibrated pitch.
+- **One program, video in, game animation out.** `kinetica VIDEO` (or drag
+  a video onto `kinetica.exe`) opens a window and runs every stage: it finds
+  the people, you click the player to follow, GEM-X reads their body, and
+  Kinetica builds and checks the animation and saves it as a game file
+  (`.glb`). See "The Kinetica app" below.
+- **Body-only clips from a phone.** For video with no pitch to calibrate
+  against, the followed player's own motion: grounded on the floor, the
+  whole body solved on the player model, planted boots held, shake smoothed,
+  fingers and wrists included.
+- **Game export.** glTF 2.0 with every skin joint keyed at the video's real
+  timestamps and a root joint for root motion; checked joint by joint
+  against the preview. Not yet tried inside Unreal or Unity.
+- **Broadcast clips.** The camera is solved from the pitch markings, so
+  positions come out in pitch metres, with a four-view preview.
 
-Not solved yet: planted feet still slide, mostly because the camera fit
-wobbles from frame to frame (a planted foot moves a median 2.6 px against
-the grass between frames, while the camera fits the pitch lines only to
-about 2.2 px). Following players through a whole match
-(Milestone 3) is unverified, and the Unreal export (Milestone 5) has not
-started.
-[STATUS.md](STATUS.md) records the measurements and limits. The separate
-full-match exporter still requires a depth model.
+Not solved yet: GEM-X's foot contacts drop out when the phone pans fast, so
+some running steps are not planted; GEM-X's floor can drift on broadcast
+footage; broadcast (pitch) clips are not smoothed or exported yet;
+following players through a whole match (Milestone 3) is unverified.
+[STATUS.md](STATUS.md) records the measurements and limits.
+
+## The Kinetica app
+
+```
+kinetica VIDEO [--out DIR] [--python PY] [--gemx-models DIR] [--root in-place|motion] [--pick FRAME:X,Y]
+```
+
+One window walks through six steps, with a progress bar and the time each
+took:
+
+1. **Open the video.** Phone videos are turned upright (their rotation tag
+   is read directly) and brought to about 30 frames a second.
+2. **Find the people** (YOLOX detector, every frame).
+3. **Pick the player.** Click them; A / D step through frames; Enter
+   confirms. `--pick FRAME:X,Y` skips the click.
+4. **Read the body** with GEM-X (77 joints, its own rotations).
+5. **Build the animation**: grounding, whole-body solve on the player
+   model, planted feet, smoothing, and the game file.
+6. **Check the game file**: played back and compared joint by joint.
+
+Then it plays the result (P switches between the 3D views and the video
+with the skeleton). Everything goes in `VIDEO_kinetica/` next to the video:
+`NAME.glb`, the preview videos and each stage's log. If any stage fails the
+window says which, shows its last lines and stops; there is never a result
+without every stage succeeding.
+
+The app runs Kinetica's own tools in turn (`kinetica_preview`, and
+`tools/kinetica_gemx.py` in Python, because GEM-X is a PyTorch model). It
+needs the YOLOX model in `models/` and GEM-X's Python environment and
+models (`--python`, `--gemx-models`, or `KINETICA_PYTHON`). On a CPU, GEM-X
+takes most of the time: about 8 minutes for 4 seconds of video in our test
+container. A one-file installer for Windows and Mac is not built yet.
 
 ## Build and run the preview
 

@@ -42,17 +42,27 @@ checked on one clip only. The ONNX files are about 7 GB at 32-bit plus
 
 ## Kinetica app (`kinetica VIDEO`)
 
-One program from a video to a checked game file, in a window
-(`kinetica/tools/kinetica_app.cpp`, built as `kinetica`). It runs the
-stages in turn and shows progress: open the video, find the people, click
-the player, GEM-X, build the animation (`--ground --solve --plant --smooth
---export`), check the game file, then play the result.
+One program from a video to a checked game file
+(`kinetica/tools/kinetica_app.cpp` plus `tools/app/`, built as `kinetica`).
+Since 16 December 2026 it is an editor window in the style of a game
+engine (Dear ImGui on OpenGL 3): a pipeline strip with the six stages,
+hierarchy, a 3D view of the animated skeleton beside the video, an
+inspector, a timeline of planted boots and grounding, and a console. Every
+number in it is read from the result's own files.
 
-Real run, recorded on a virtual screen (the owner's shot clip, 4.8 s,
-phone, 60 fps): white-socks player picked by a click on frame 0; GEM-X
-followed frames 0-127; game file checked within 0.0001 mm; exit code 0.
-Times on this CPU-only container: open 5 s, people 34 s, GEM-X 465 s,
-animation 36 s, check 2 s.
+Real run through the editor on a virtual screen (the owner's shot clip,
+4.8 s, phone, 60 fps; `--pick 0:282,599 --fast --quit-when-done`): GEM-X
+followed frames 0-127; the game file check passed (worst joint 0.0001 mm);
+exit code 0. Times on this 4-thread CPU container: open 5 s, people 35 s,
+GEM-X (8-bit ONNX) 6 min 29 s, animation 43 s, total 8 min 8 s. A second
+run picked the player by clicking their box and pressing Enter (recorded,
+then stopped during GEM-X). Opening the finished result shows the same
+numbers as the logs, plays the skeleton, the player model and the video
+with skeleton, and selects joints. The result reader has 5 unit tests
+(`tests/test_app_result.cpp`); the suite is 524 passed, 2 skipped.
+
+Earlier the app was an OpenCV window; the first real run with it took
+open 5 s, people 34 s, GEM-X (PyTorch) 465 s, animation 36 s, check 2 s.
 
 Found on the way: OpenCV 4.6 turns phone video with a −90° rotation tag
 upside down when it rotates it itself. The app reads the tag and turns
@@ -61,7 +71,8 @@ directly would still see it upside down; the app always hands them its
 own upright copy.)
 
 Not yet: an installer (the app needs Kinetica's build, the YOLOX model and
-GEM-X's Python environment); not yet run on a Mac or Windows; GEM-X is the
+GEM-X's Python environment); the editor has only run on Linux (virtual
+screen), not yet on a Mac or Windows; GEM-X is the
 slow part (no GPU here; see "Faster GEM-X" above for `--fast`).
 
 ## Grounding (`--ground on`) and a foot-lock fix • own shot clip

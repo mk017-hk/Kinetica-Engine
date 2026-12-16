@@ -54,6 +54,26 @@ VIDEO` runs every stage in one window and saves a checked game file.
 Next for it: an installer per platform (bundle GEM-X's Python or move GEM-X
 to ONNX), and a Mac / Windows run by the owner.
 
+### Kinetica editor checkpoint (Claude Code, 16 December 2026)
+
+```
+Owner: "Let's make it look a bit more technical like a unity or something
+not ai slop", then "Build it into the real app". This owner request
+overrides the Phase 3 hold on a GUI, for the app only (hm_studio in
+kinetica/gui stays as it was).
+Files: tools/kinetica_app.cpp (rewritten: Dear ImGui editor),
+tools/app/AppPipeline.h/.cpp (stages on a worker thread, cancel),
+tools/app/AppResult.h/.cpp (reads a result folder, never throws),
+tests/test_app_result.cpp, CMakeLists (HM_BUILD_APP: ImGui 1.91.8 and GLFW
+fetched or system, OpenGL), assets/fonts (Inter, JetBrains Mono, OFL).
+Command:
+  kinetica VIDEO [--fast] [--pick F:X,Y] [--quit-when-done]
+  kinetica --open VIDEO_kinetica
+Results: STATUS "Kinetica app". Full run in the editor exit 0, check OK,
+8 min 8 s on 4 CPU threads; click-to-pick recorded; 524 tests pass.
+Open: not yet run on a Mac or Windows; no installer.
+```
+
 ### GEM-X on ONNX checkpoint (Claude Code, 16 December 2026)
 
 ```

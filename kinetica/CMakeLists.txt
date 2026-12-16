@@ -446,10 +446,40 @@ if(HM_BUILD_TOOLS)
                                     tools/PlayerModel.cpp)
     target_link_libraries(kinetica_preview PRIVATE kinetica)
 
-    # The whole pipeline in one window: video in, game animation out.
-    add_executable(kinetica_app tools/kinetica_app.cpp)
-    set_target_properties(kinetica_app PROPERTIES OUTPUT_NAME kinetica)
-    target_link_libraries(kinetica_app PRIVATE kinetica)
+    # The Kinetica editor: video in, checked game animation out, in one
+    # window (Dear ImGui + GLFW + OpenGL). GLFW comes from the system when
+    # it is installed, otherwise it is fetched like Dear ImGui.
+    option(HM_BUILD_APP "Build the Kinetica editor (needs OpenGL; fetches Dear ImGui, and GLFW if missing)" ON)
+    find_package(OpenGL QUIET)
+    if(HM_BUILD_APP AND OpenGL_FOUND)
+        include(FetchContent)
+        find_package(glfw3 3.3 QUIET)
+        if(NOT glfw3_FOUND)
+            set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+            set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+            FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 3.4 GIT_SHALLOW TRUE)
+            FetchContent_MakeAvailable(glfw)
+        endif()
+        FetchContent_Declare(imgui_app GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.91.8 GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(imgui_app)
+        set(KINETICA_IMGUI ${imgui_app_SOURCE_DIR})
+        add_executable(kinetica_app WIN32 MACOSX_BUNDLE
+            tools/kinetica_app.cpp tools/app/AppPipeline.cpp tools/app/AppResult.cpp
+            ${KINETICA_IMGUI}/imgui.cpp ${KINETICA_IMGUI}/imgui_draw.cpp ${KINETICA_IMGUI}/imgui_tables.cpp
+            ${KINETICA_IMGUI}/imgui_widgets.cpp ${KINETICA_IMGUI}/backends/imgui_impl_glfw.cpp
+            ${KINETICA_IMGUI}/backends/imgui_impl_opengl3.cpp)
+        set_target_properties(kinetica_app PROPERTIES OUTPUT_NAME kinetica MACOSX_BUNDLE OFF)
+        if(WIN32)
+            target_link_options(kinetica_app PRIVATE "/ENTRY:mainCRTStartup")
+        endif()
+        target_include_directories(kinetica_app PRIVATE tools ${KINETICA_IMGUI} ${KINETICA_IMGUI}/backends)
+        target_compile_definitions(kinetica_app PRIVATE GL_SILENCE_DEPRECATION)
+        target_link_libraries(kinetica_app PRIVATE kinetica glfw OpenGL::GL)
+    else()
+        message(STATUS "Kinetica editor not built (HM_BUILD_APP off or no OpenGL)")
+    endif()
 endif()
 
 # -------------------------------------------------------------------
@@ -538,10 +568,13 @@ if(HM_BUILD_TESTS)
     tests/test_gltf_animation.cpp
     tests/test_grounding.cpp
         tests/test_player_model.cpp
+        tests/test_app_result.cpp
         tools/PlayerModel.cpp
+        tools/app/AppPipeline.cpp
+        tools/app/AppResult.cpp
     )
     target_link_libraries(hm_tests PRIVATE kinetica GTest::gtest_main)
-    target_include_directories(hm_tests PRIVATE ${HM_INCLUDE_DIR})
+    target_include_directories(hm_tests PRIVATE ${HM_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tools)
 
     include(GoogleTest)
     gtest_discover_tests(hm_tests)

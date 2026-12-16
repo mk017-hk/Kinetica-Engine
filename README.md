@@ -8,11 +8,12 @@ targets that still need on-device testing.
 
 What works today (Milestone 4):
 
-- **One program, video in, game animation out.** `kinetica VIDEO` (or drag
-  a video onto `kinetica.exe`) opens a window and runs every stage: it finds
-  the people, you click the player to follow, GEM-X reads their body, and
-  Kinetica builds and checks the animation and saves it as a game file
-  (`.glb`). See "The Kinetica app" below.
+- **One program, video in, game animation out.** `kinetica` is an editor
+  window: drop a video on it and it runs every stage. It finds the people,
+  you click the player to follow, GEM-X reads their body, and Kinetica
+  builds and checks the animation and saves it as a game file (`.glb`).
+  Then the result opens in a 3D view with a timeline and inspector. See
+  "The Kinetica app" below.
 - **Body-only clips from a phone.** For video with no pitch to calibrate
   against, the followed player's own motion: grounded on the floor, the
   whole body solved on the player model, planted boots held, shake smoothed,
@@ -32,27 +33,47 @@ following players through a whole match (Milestone 3) is unverified.
 ## The Kinetica app
 
 ```
-kinetica VIDEO [--out DIR] [--python PY] [--gemx-models DIR] [--root in-place|motion] [--pick FRAME:X,Y] [--fast]
+kinetica [VIDEO] [--open RESULT_DIR] [--out DIR] [--fast] [--pick FRAME:X,Y]
+         [--root in-place|motion] [--python PY] [--gemx-models DIR] [--quit-when-done]
 ```
 
-One window walks through six steps, with a progress bar and the time each
-took:
+An editor window in the style of a game engine (dark panels, a 3D view, a
+timeline). Open a video from File > Open, by dropping it on the window, or
+on the command line. Six steps run along the top, each with its progress
+and time:
 
 1. **Open the video.** Phone videos are turned upright (their rotation tag
    is read directly) and brought to about 30 frames a second.
 2. **Find the people** (YOLOX detector, every frame).
-3. **Pick the player.** Click them; A / D step through frames; Enter
-   confirms. `--pick FRAME:X,Y` skips the click.
+3. **Pick the player.** Click their box (scrub the timeline for another
+   frame), then **Follow this player** or Enter. `--pick FRAME:X,Y` skips
+   the click.
 4. **Read the body** with GEM-X (77 joints, its own rotations).
 5. **Build the animation**: grounding, whole-body solve on the player
    model, planted feet, smoothing, and the game file.
 6. **Check the game file**: played back and compared joint by joint.
 
-Then it plays the result (P switches between the 3D views and the video
-with the skeleton). Everything goes in `VIDEO_kinetica/` next to the video:
-`NAME.glb`, the preview videos and each stage's log. If any stage fails the
-window says which, shows its last lines and stops; there is never a result
-without every stage succeeding.
+When it finishes the window becomes the editor for the result:
+
+- **Hierarchy** (left): the clip, camera, floor, the followed player and
+  their 22 joints. Click one to inspect it.
+- **Scene** (centre): the video with the followed box beside the animated
+  skeleton in 3D. Left-drag orbits, right-drag pans, the wheel zooms,
+  double-click resets. Planted boots get a ring. The **Player model** and
+  **Video + skeleton** tabs play the rendered previews.
+- **Inspector** (right): every number comes from the result's own files
+  (body capture, grounding, foot planting, smoothing, export and the
+  check), or a joint's position, rotation and speed.
+- **Timeline** (bottom): each boot's planted frames, the frames grounding
+  lowered and the keys; drag to scrub, Space plays. **Console** shows
+  every stage's log.
+
+Everything goes in `VIDEO_kinetica/` next to the video: `NAME.glb`, the
+preview videos and each stage's log. Opening a video that already has a
+finished folder opens that result instead of running again; `--open DIR`
+opens any result folder. If a stage fails the window says which, shows
+its log and stops; there is never a result without every stage
+succeeding. Pipeline > Stop cancels a run.
 
 The app runs Kinetica's own tools in turn (`kinetica_preview`, and
 `tools/kinetica_gemx.py` in Python, because GEM-X is a PyTorch model). It
@@ -69,6 +90,15 @@ on a CPU, with the body pose a few millimetres different (worst moments up
 to 16 cm, in mid-air frames). Use it for drafts. ONNX Runtime also uses
 Apple's CoreML or Windows' DirectML when they are there, but that is not
 measured yet.
+
+**Building the app.** It is on by default (`-DHM_BUILD_APP=ON`, target
+`kinetica_app`, file `kinetica`). Besides Kinetica's own needs it uses
+OpenGL 3 (every Mac, Windows and Linux desktop has it; on Linux install
+the GL headers, e.g. `libgl-dev`), GLFW (the system copy if found,
+otherwise CMake downloads 3.4) and Dear ImGui 1.91.8 (downloaded by CMake).
+The fonts are in `assets/fonts/`. Licences: Dear ImGui MIT, GLFW zlib,
+Inter and JetBrains Mono SIL Open Font Licence 1.1 (texts beside the
+fonts); all fine to ship in a commercial product. Help > About lists them.
 
 ## Build and run the preview
 

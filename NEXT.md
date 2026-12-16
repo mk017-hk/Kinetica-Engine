@@ -54,6 +54,25 @@ VIDEO` runs every stage in one window and saves a checked game file.
 Next for it: an installer per platform (bundle GEM-X's Python or move GEM-X
 to ONNX), and a Mac / Windows run by the owner.
 
+### GEM-X on ONNX checkpoint (Claude Code, 16 December 2026)
+
+```
+Owner: "Convert GEM-X to ONNX so it runs faster".
+Files: tools/export_gemx_onnx.py (new), tools/kinetica_gemx.py (--backend
+onnx, --onnx-precision fp32|int8, manifest/SHA checks), test_kinetica_gemx.py
+(OnnxManifestTest), kinetica_app.cpp (ONNX when exported, --fast),
+gemx_requirements.txt, MODELS.md, README, STATUS "Faster GEM-X".
+Command:
+  python tools/export_gemx_onnx.py --models models/gemx
+  python tools/kinetica_gemx.py CLIP FRAMES OUT --seed-px F:X,Y --body-only --backend onnx [--onnx-precision int8]
+Results (own shot clip, CPU): 32-bit ONNX matches PyTorch (pose median
+0.1 mm), 350 -> 314 s; 8-bit 173 s, pose median 4 mm, worst 16 cm in
+mid-air frames; the whole pipeline and game export check pass.
+Open: CoreML / DirectML / CUDA speed unmeasured; 8-bit checked on one clip;
+heads and SOMA still PyTorch, so GEM-X's Python is still needed.
+Next: owner run on the Mac mini; then an installer.
+```
+
 ### Grounding checkpoint (Claude Code, 16 December 2026)
 
 ```

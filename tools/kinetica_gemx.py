@@ -432,8 +432,88 @@ def cached_features(folder, name, key, shape, compute, log):
     return values
 
 
+ONNX_FORMAT = "kinetica-gemx-onnx-v1"
+
+
+def onnx_providers(device: str):
+    """The fastest ONNX Runtime engine this machine has, CPU last."""
+    import onnxruntime as ort
+    available = ort.get_available_providers()
+    wanted = (["CUDAExecutionProvider"] if device == "cuda" else []) + [
+        "CoreMLExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
+    return [p for p in wanted if p in available]
+
+
+def onnx_backbone_files(folder: Path, sources: dict, precision="fp32"):
+    """The ONNX files to use for each backbone, after checking the manifest
+    written by tools/export_gemx_onnx.py: refuses a missing or foreign
+    manifest, a missing network or precision, and files made from other
+    GEM-X weights than the ones loaded now."""
+    manifest_path = folder / "manifest.json"
+    if not manifest_path.exists():
+        raise Refusal(f"No ONNX backbones in {folder}. Run tools/export_gemx_onnx.py first")
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("format") != ONNX_FORMAT:
+        raise Refusal(f"{manifest_path} is not a Kinetica GEM-X ONNX manifest")
+    files = {}
+    for name, source in sources.items():
+        entry = manifest.get("networks", {}).get(name)
+        if entry is None:
+            raise Refusal(f"{manifest_path} has no {name} backbone")
+        if entry["source_sha256"] != file_sha256(Path(source).resolve()):
+            raise Refusal(f"{name} ONNX backbone was made from different GEM-X weights; export it again")
+        if precision == "int8":
+            if "int8" not in entry:
+                raise Refusal(f"{manifest_path} has no 8-bit {name} backbone; export without --no-int8")
+            entry = entry["int8"]
+        path = folder / entry["file"]
+        if not path.exists():
+            raise Refusal(f"{path} is missing; export the ONNX backbones again")
+        files[name] = path
+    return files
+
+
+def onnx_backbones(folder: Path, sources: dict, device: str, log, precision="fp32"):
+    """ONNX Runtime sessions for the two GEM-X backbones, as drop-in
+    replacements for the PyTorch ones."""
+    files = onnx_backbone_files(folder, sources, precision)
+    import torch
+    import onnxruntime as ort
+
+    providers = onnx_providers(device)
+
+    class OnnxBackbone(torch.nn.Module):
+        def __init__(self, path):
+            super().__init__()
+            options = ort.SessionOptions()
+            options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            self.session = ort.InferenceSession(str(path), options, providers=providers)
+
+        def forward(self, images):
+            out = self.session.run(None, {"images": images.detach().cpu().numpy().astype(np.float32, copy=False)})[0]
+            return torch.from_numpy(out)
+
+    backbones = {name: OnnxBackbone(path) for name, path in files.items()}
+    log(f"ONNX Runtime {ort.__version__} backbones ({precision}) on {providers[0]}")
+    return backbones
+
+
+_SHA_CACHE = {}
+
+
+def file_sha256(path: Path) -> str:
+    key = (str(path), path.stat().st_size, path.stat().st_mtime_ns)
+    if key not in _SHA_CACHE:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 24), b""):
+                h.update(chunk)
+        _SHA_CACHE[key] = h.hexdigest()
+    return _SHA_CACHE[key]
+
+
 def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
-             batch_size=4, feature_cache=None, static_camera=False):
+             batch_size=4, feature_cache=None, static_camera=False, onnx_dir=None, onnx_precision="fp32"):
     import torch
     from dataclasses import asdict
     from gem.common.detectors.tracks import smooth_boxes, square_crops
@@ -457,6 +537,10 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
     # GEM-X's own crop rule, applied to Kinetica's boxes.
     xys = square_crops(smooth_boxes(boxes_xyxy.astype(np.float32)), 1.2).astype(np.float32)
     intrinsics = torch.from_numpy(K)
+    onnx = None
+    if onnx_dir is not None:
+        onnx = onnx_backbones(onnx_dir, {"vitpose": config["observations"]["checkpoint"],
+                                         "body": config["pose"]["checkpoint"]}, device, log, onnx_precision)
 
     log("GEM-X 1/4: 2D keypoints (ViTPose, 77 joints)")
     observations = config["observations"]
@@ -464,7 +548,7 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
         if not feature_cache:
             return None
         settings = ["kinetica-features-v1", config[stage], torch.__version__, device,
-                    batch_size, asdict(expected)]
+                    batch_size, asdict(expected)] + (["onnx", onnx_precision] if onnx else [])
         return feature_key(clip, xys, matrix, settings, config[stage]["checkpoint"])
 
     def detect():
@@ -473,6 +557,8 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
                                           device=device, batch_size=batch_size)
         if detector.release_id != expected.observation_source:
             raise Refusal("GEM-X detector release mismatch")
+        if onnx:
+            detector.model.backbone = onnx["vitpose"]
         return detector.predict(clip, xys).cpu().numpy()
 
     keypoints = torch.from_numpy(cached_features(
@@ -488,6 +574,8 @@ def run_gemx(clip, boxes_xyxy, K, R, fps, models: Path, device: str, log,
     log("GEM-X 3/4: body features")
     def encode():
         pose = load_pose_checkpoint(config["pose"]["checkpoint"], release, device=device)
+        if onnx:
+            pose.backbone = onnx["body"]
         tokens, version = extract_body_features(
             clip, xys, intrinsics, pose, batch_size=batch_size, device=device)
         if version != expected.pose_release_id:
@@ -685,6 +773,12 @@ def main(argv=None) -> int:
     parser.add_argument("--models", type=Path, default=Path("models/gemx"))
     parser.add_argument("--device", choices=["auto","cpu","cuda"], default="auto")
     parser.add_argument("--batch-size", type=int, help="frames per neural network call")
+    parser.add_argument("--backend", choices=["torch", "onnx"], default="torch",
+                        help="run GEM-X's two image backbones in PyTorch or ONNX Runtime "
+                             "(tools/export_gemx_onnx.py makes the ONNX files)")
+    parser.add_argument("--onnx-dir", type=Path, help="default: MODELS/onnx")
+    parser.add_argument("--onnx-precision", choices=["fp32", "int8"], default="fp32",
+                        help="int8: 8-bit backbones, about 4x faster on a CPU, slightly less exact")
     parser.add_argument("--frame-cache-mb", type=int, default=1024, help="RGB budget in MiB, 0 streams")
     parser.add_argument("--feature-cache", type=Path, help="private folder for reusable image features")
     parser.add_argument("--body-only", action="store_true",
@@ -745,7 +839,9 @@ def main(argv=None) -> int:
     log(f"GEM-X range {frames[0]}-{frames[-1]}: {len(frames)} frames, {sum(known)} calibrated")
     boxes = np.array([track.boxes[f] for f in frames], dtype=np.float32)
     result, keypoints, xys = run_gemx(clip, boxes, K, R, clip.fps, args.models, device, log, batch, args.feature_cache,
-                                     static_camera=args.body_only)
+                                     static_camera=args.body_only,
+                                     onnx_dir=(args.onnx_dir or args.models / "onnx") if args.backend == "onnx" else None,
+                                     onnx_precision=args.onnx_precision)
 
     log("Reconstructing joints (SOMA body model)")
     from gem.motion.frontend.joint_sets import SOMA77_JOINT_NAMES
@@ -801,6 +897,8 @@ def main(argv=None) -> int:
             "boxes": "Kinetica YOLOX-s COCO, followed by tools/kinetica_gemx.py",
             "camera": ("static assumption with estimated gravity" if args.body_only else
                        "Kinetica calibration (provided rotations and focal length)"),
+            "backbones": (f"ONNX Runtime {args.onnx_precision} (tools/export_gemx_onnx.py)"
+                          if args.backend == "onnx" else "PyTorch"),
         },
         "joint_names": names,
         "joint_parents": native.PARENTS,

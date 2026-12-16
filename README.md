@@ -32,7 +32,7 @@ following players through a whole match (Milestone 3) is unverified.
 ## The Kinetica app
 
 ```
-kinetica VIDEO [--out DIR] [--python PY] [--gemx-models DIR] [--root in-place|motion] [--pick FRAME:X,Y]
+kinetica VIDEO [--out DIR] [--python PY] [--gemx-models DIR] [--root in-place|motion] [--pick FRAME:X,Y] [--fast]
 ```
 
 One window walks through six steps, with a progress bar and the time each
@@ -59,7 +59,16 @@ The app runs Kinetica's own tools in turn (`kinetica_preview`, and
 needs the YOLOX model in `models/` and GEM-X's Python environment and
 models (`--python`, `--gemx-models`, or `KINETICA_PYTHON`). On a CPU, GEM-X
 takes most of the time: about 8 minutes for 4 seconds of video in our test
-container. A one-file installer for Windows and Mac is not built yet.
+container, or about 3½ with `--fast` (below). A one-file installer for
+Windows and Mac is not built yet.
+
+**Faster GEM-X.** Run `tools/export_gemx_onnx.py` once (see "3D body with
+GEM-X"). After that the app runs GEM-X on ONNX Runtime by itself, with the
+same result as PyTorch. `--fast` uses the 8-bit copies: about twice as fast
+on a CPU, with the body pose a few millimetres different (worst moments up
+to 16 cm, in mid-air frames). Use it for drafts. ONNX Runtime also uses
+Apple's CoreML or Windows' DirectML when they are there, but that is not
+measured yet.
 
 ## Build and run the preview
 
@@ -259,6 +268,23 @@ without guessing, when the camera is unknown for longer than
 `--max-camera-gap` frames, or when its decoder does not return exactly the
 frames the preview saw. The last command runs the stage's tests; they need
 only numpy. [STATUS.md](STATUS.md) has the first result and its limits.
+
+**ONNX backbones (faster).** Almost all of GEM-X's time goes into two large
+image networks. `tools/export_gemx_onnx.py` turns those two into ONNX files
+(about 7 GB, plus 3 GB of 8-bit copies). It checks them against PyTorch and
+writes `models/gemx/onnx/manifest.json`. These are made from the GEM-X
+weights, so they stay out of Git and carry GEM-X's licence notes.
+
+```sh
+.venv-gemx/bin/pip install onnx onnxruntime onnxscript
+.venv-gemx/bin/python tools/export_gemx_onnx.py --models models/gemx      # ran with 15 GB RAM here
+.venv-gemx/bin/python tools/kinetica_gemx.py ... --backend onnx           # same result as PyTorch
+.venv-gemx/bin/python tools/kinetica_gemx.py ... --backend onnx --onnx-precision int8   # about 2x faster on a CPU
+```
+
+The stage refuses ONNX files that were made from other GEM-X weights (the
+manifest records each source checkpoint's SHA-256). It picks CUDA, CoreML,
+DirectML or the CPU, in that order, from what ONNX Runtime offers.
 
 ## Fast preview and RTX setup
 

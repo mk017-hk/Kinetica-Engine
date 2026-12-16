@@ -2,6 +2,44 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Faster GEM-X: ONNX backbones (`--backend onnx`, app `--fast`)
+
+GEM-X's two DINOv3 image backbones (about 840 million weights each) now
+convert to ONNX (`tools/export_gemx_onnx.py`). GEM-X's own cropping, heads
+and the rest stay in PyTorch. The ViTPose backbone computes rotary
+positions in bfloat16, which ONNX Runtime cannot run. The export uses fixed
+position tables and rounds the same values through bfloat16 in 32-bit
+operations, giving the same numbers. It also makes an 8-bit copy of each
+backbone: most layers have 8-bit weights, but the last MLP layer of each
+block stays 32-bit, because 8 bits moved the pose too far (below).
+
+Owner's shot clip, frames 0-127, CPU only (4 cores), compared with PyTorch:
+
+| GEM-X backbones | GEM-X stage | 2D keypoints | 3D pose (hips-relative) | Hips position |
+|---|---|---|---|---|
+| PyTorch | 350 s | — | — | — |
+| ONNX 32-bit | 314 s | median 0.0 px | median 0.1, p95 0.7, worst 3.6 mm | worst 16 mm (any joint) |
+| ONNX 8-bit (kept, `int8`) | 173 s | median 0.0, p95 2.9 px | median 4.1, p95 23, worst 160 mm | worst 20 cm |
+| ONNX 8-bit, every layer (rejected) | 100 s | median 1.9, p95 5.9 px | median 19, p95 90, worst 359 mm | worst 50 cm |
+
+The worst 8-bit differences are in the mid-air frames 96-111, where
+GEM-X's own height is already unreliable and grounding overrides it. The
+8-bit motion still passes the rest of the pipeline: `--ground --solve
+--plant --smooth --export`, the foot lock's largest move 5.0 cm, planted
+boots vary 4.0 cm, and `check_gltf_animation.py` OK. 2D fit to the video:
+median 5.6 px, the same as PyTorch.
+
+App: `kinetica` uses the ONNX backbones when the manifest is there and
+`--fast` picks the 8-bit ones. Real run, `--pick 0:282,599 --fast`: whole
+app 278 s (GEM-X 205 s) against 590 s (GEM-X 506 s) in the earlier
+recording; exit 0, game file check OK.
+
+Honest limits: on this CPU, 32-bit ONNX is only about 10 % faster than
+PyTorch. The bigger gains expected from CoreML (Mac) and DirectML or CUDA
+(Windows) are not measured: none of them is in this container. 8-bit is
+checked on one clip only. The ONNX files are about 7 GB at 32-bit plus
+3 GB at 8-bit, all made locally and never committed.
+
 ## Kinetica app (`kinetica VIDEO`)
 
 One program from a video to a checked game file, in a window
@@ -24,7 +62,7 @@ own upright copy.)
 
 Not yet: an installer (the app needs Kinetica's build, the YOLOX model and
 GEM-X's Python environment); not yet run on a Mac or Windows; GEM-X is the
-slow part (no GPU here).
+slow part (no GPU here; see "Faster GEM-X" above for `--fast`).
 
 ## Grounding (`--ground on`) and a foot-lock fix • own shot clip
 

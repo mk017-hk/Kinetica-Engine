@@ -241,5 +241,51 @@ class BodyOnlyTest(unittest.TestCase):
         self.assertEqual(known, 0)
 
 
+class OnnxManifestTest(unittest.TestCase):
+    """The ONNX backbones are used only when their manifest says they were
+    made from the very GEM-X weights loaded now."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.weights = self.dir / "body.ckpt"
+        self.weights.write_bytes(b"weights")
+        (self.dir / "body_backbone.onnx").write_bytes(b"onnx")
+        (self.dir / "body_backbone_int8.onnx").write_bytes(b"onnx8")
+        self.entry = {"file": "body_backbone.onnx", "source_sha256": gx.file_sha256(self.weights),
+                      "int8": {"file": "body_backbone_int8.onnx"}}
+
+    def write(self, manifest):
+        (self.dir / "manifest.json").write_text(json.dumps(manifest))
+
+    def files(self, precision="fp32"):
+        return gx.onnx_backbone_files(self.dir, {"body": self.weights}, precision)
+
+    def test_matching_manifest_gives_each_precision(self):
+        self.write({"format": gx.ONNX_FORMAT, "networks": {"body": self.entry}})
+        self.assertEqual(self.files()["body"].name, "body_backbone.onnx")
+        self.assertEqual(self.files("int8")["body"].name, "body_backbone_int8.onnx")
+
+    def test_refusals(self):
+        with self.assertRaisesRegex(gx.Refusal, "export_gemx_onnx"):
+            self.files()
+        self.write({"format": "something else", "networks": {"body": self.entry}})
+        with self.assertRaisesRegex(gx.Refusal, "not a Kinetica"):
+            self.files()
+        self.write({"format": gx.ONNX_FORMAT, "networks": {}})
+        with self.assertRaisesRegex(gx.Refusal, "no body backbone"):
+            self.files()
+        self.write({"format": gx.ONNX_FORMAT, "networks": {"body": dict(self.entry, source_sha256="0" * 64)}})
+        with self.assertRaisesRegex(gx.Refusal, "different GEM-X weights"):
+            self.files()
+        no8 = {k: v for k, v in self.entry.items() if k != "int8"}
+        self.write({"format": gx.ONNX_FORMAT, "networks": {"body": no8}})
+        with self.assertRaisesRegex(gx.Refusal, "no 8-bit"):
+            self.files("int8")
+        self.write({"format": gx.ONNX_FORMAT, "networks": {"body": self.entry}})
+        (self.dir / "body_backbone.onnx").unlink()
+        with self.assertRaisesRegex(gx.Refusal, "missing"):
+            self.files()
+
+
 if __name__ == "__main__":
     unittest.main()

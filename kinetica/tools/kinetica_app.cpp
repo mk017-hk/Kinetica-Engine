@@ -13,7 +13,10 @@
 // Options: --out DIR, --python PY (GEM-X's Python, default python3 /
 // python, or KINETICA_PYTHON), --gemx-models DIR, --repo DIR (where tools/
 // and models/ are), --pick FRAME:X,Y (choose the player without clicking),
-// --root in-place|motion.
+// --root in-place|motion, --fast (GEM-X's 8-bit ONNX backbones: about twice
+// as fast on a CPU, pose a few millimetres different; see STATUS.md).
+// GEM-X runs on ONNX Runtime when tools/export_gemx_onnx.py has made the
+// backbones (MODELS/onnx), otherwise on PyTorch; both give the same result.
 
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
@@ -136,6 +139,7 @@ struct Stage {
 struct App {
     fs::path video, out, repo, python, gemxModels, tools, clip;
     std::string pick, root = "in-place";
+    bool fast = false;
     std::vector<Stage> stages{{"Open the video", ""},       {"Find the people", ""},
                               {"Pick the player", ""},       {"Read the body (GEM-X)", ""},
                               {"Build the animation", ""},   {"Check the game file", ""}};
@@ -277,6 +281,7 @@ int main(int argc, char** argv) {
         else if (f == "--repo") a.repo = next();
         else if (f == "--pick") a.pick = next();
         else if (f == "--root") a.root = next();
+        else if (f == "--fast") a.fast = true;
         else if (a.video.empty()) a.video = f;
         else {
             std::cerr << "Unknown option " << f << "\n";
@@ -284,7 +289,7 @@ int main(int argc, char** argv) {
         }
     }
     if (a.video.empty() || !fs::is_regular_file(a.video)) {
-        std::cerr << "Usage: kinetica VIDEO [--out DIR] [--python PY] [--gemx-models DIR] [--pick FRAME:X,Y]\n"
+        std::cerr << "Usage: kinetica VIDEO [--out DIR] [--python PY] [--gemx-models DIR] [--pick FRAME:X,Y] [--fast]\n"
                      "On Windows you can also drag a video onto kinetica.exe.\n";
         return 2;
     }
@@ -310,6 +315,13 @@ int main(int argc, char** argv) {
 #endif
     }
     if (a.gemxModels.empty()) a.gemxModels = a.repo / "models" / "gemx";
+    const bool haveOnnx = fs::exists(a.gemxModels / "onnx" / "manifest.json");
+    if (a.fast && !haveOnnx) {
+        std::cerr << "--fast needs GEM-X's ONNX backbones in " << (a.gemxModels / "onnx")
+                  << ". Make them with: python tools/export_gemx_onnx.py --models " << a.gemxModels << "\n";
+        return 2;
+    }
+    const std::string gemxBackend = !haveOnnx ? "" : a.fast ? " --backend onnx --onnx-precision int8" : " --backend onnx";
     if (a.out.empty()) a.out = a.video.parent_path() / (a.video.stem().string() + "_kinetica");
     if (fs::exists(a.out)) {
         std::cerr << "Output folder " << a.out << " already exists. Move it or pass --out\n";
@@ -507,7 +519,7 @@ int main(int argc, char** argv) {
         };
         if (runTool(quote(a.python) + " " + quote(a.repo / "tools" / "kinetica_gemx.py") + " " + quote(a.clip) + " " +
                         quote(a.out / "people" / "frames.jsonl") + " " + quote(motion) + " --seed-px " + seed.str() +
-                        " --body-only --device auto --models " + quote(a.gemxModels),
+                        " --body-only --device auto --models " + quote(a.gemxModels) + gemxBackend,
                     gemxProgress, a.out / "gemx.log")) {
             std::ifstream f(motion);
             const json m = json::parse(f);

@@ -11,4 +11,11 @@
 # transformers 5.3.0, py-soma-x 0.3.3, numpy 2.5.4, opencv-python-headless
 # 4.14.0. Mac and Windows use the same packages but have not been run yet.
 torch==2.10.*
+# ONNX backbones (tools/export_gemx_onnx.py, --backend onnx). onnx and
+# onnxscript: Apache-2.0; onnxruntime: MIT. Run with onnx 1.23.2,
+# onnxruntime 1.32.0. On Windows, onnxruntime-directml uses the GPU; on a
+# Mac, onnxruntime includes CoreML.
+onnx>=1.23
+onnxscript
+onnxruntime>=1.32
 gem @ git+https://github.com/NVlabs/GEM-X.git@4aef1452e5df171deff4f293c08e643eb450981e

@@ -155,6 +155,16 @@ downloaded (see Rejected). Kinetica gives GEM-X its YOLOX-s COCO boxes instead.
 Python packages: `tools/gemx_requirements.txt` (PyTorch 2.10 and the GEM-X
 package at the pinned commit, which brings SOMA 0.3.3).
 
+**ONNX copies (made locally, never downloaded or committed).**
+`tools/export_gemx_onnx.py` converts the two DINOv3 image backbones inside
+the GEM-X checkpoints (the native77 ViTPose detector's and the body
+network's) to ONNX, and also makes 8-bit copies of them. They are the same
+weights in another file format, so the GEM-X licence notes above, including
+the open question, apply to them unchanged. No new training data is
+involved. `models/gemx/onnx/manifest.json` records the SHA-256 of each
+source checkpoint, so the stage refuses ONNX files made from other weights.
+Tools used: onnx and onnxscript (Apache-2.0) and onnxruntime (MIT).
+
 ### Historical Milestone 2 models — excluded from all download profiles
 
 | Model | File | Input | Licence | Training data | SHA-256 |

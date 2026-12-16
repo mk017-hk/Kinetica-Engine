@@ -86,6 +86,7 @@ struct PosedModel {
     /// thickness, below 1 is pinched. Median, 5th percentile, smallest; all 1
     /// when no such skin exists.
     std::array<float, 3> thickness{1.f, 1.f, 1.f};
+    std::vector<cv::Vec3d> detailJoints;  ///< Preview-only helper and phalanx centres.
     Skinning skinning = Skinning::Linear;              ///< how the skin followed the joints
 };
 
@@ -116,11 +117,12 @@ public:
     /// Every bone keeps this character's length. Used for native rotations
     /// moved across with hm::skeleton::RotationTransfer (C4).
     PosedModel poseRotations(const std::array<cv::Matx33d, hm::JOINT_COUNT>& rotations, const cv::Vec3d& hips,
-                             const std::array<bool, hm::JOINT_COUNT>& shown) const;
+                             const std::array<bool, hm::JOINT_COUNT>& shown,
+             const std::vector<cv::Matx33d>& detail = {}) const;
 
     /// The rest skeleton as a RigProfile, in the model's own axes, with the
     /// end points (head top, hand and toe ends) as the bones' aims.
-    hm::skeleton::RigProfile rigProfile() const;
+    hm::skeleton::RigProfile rigProfile(bool includeHands = true) const;
 
     /// Draw a posed character over the grass, with the same view, light and
     /// 0.5 m floor grid as the capsule body. Safe to call from any thread.
@@ -134,7 +136,8 @@ public:
     std::size_t triangleCount() const;
 
 private:
-    PosedModel skin(const RigPose& pose, const std::array<bool, hm::JOINT_COUNT>& shown) const;
+    PosedModel skin(const RigPose& pose, const std::array<bool, hm::JOINT_COUNT>& shown,
+             const std::vector<cv::Matx33d>& detail = {}) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
     RigMode mode_;

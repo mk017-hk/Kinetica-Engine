@@ -6,24 +6,43 @@ Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
 The owner asked for the known limits from C4 to be fixed. Status of each:
 
-- **Mesh stretch: improved, not gone.** Re-weighting the skin (three
-  variants of a reach limit, plus smoothing) changed nothing (worst edge
-  3.3x to 4.0x, P95 about 18 % in every case), and the posed joints agree
-  with the rotations exactly (0.00 cm), so the skeleton is not tearing the
-  mesh. Every stretched edge lies where two joints share the skin: hips and
-  thighs 51 %, shoulders and upper arms 25 %; edges that follow one joint
-  never stretch. The skin now follows its joints by dual-quaternion
-  skinning (Kavan et al. 2007; `--skinning linear` keeps the old way). On
-  AFC-MF-03 native playback, the 5th-percentile thickness of shared skin
-  goes from 0.842 to 0.865 of its rest distance from the bone (worst frame
-  0.774 to 0.813), the median P95 stretch from 18.1 % to 17.9 % and the
-  worst edge from 3.83x to 3.65x (positions mode: 18.1 % to 16.7 %, 3.66x
-  to 3.38x). The rest comes from the poses themselves (raised arms, wide
-  leg swings); pose-driven corrective shapes would need authored assets.
-  Tests: dual quaternions equal linear skinning for skin on one joint; a
-  half-twisted elbow keeps its thickness (linear collapses it onto the
-  bone); turns whose quaternions have opposite signs blend the short way
-  (this test fails if the sign alignment is removed).
+- **Mesh stretch: roughly halved by fixing the rig tool.** After the owner
+  said the stretch was still very bad, the cause was traced to the
+  automatic rig, not the poses. (1) The three spine joints zig-zagged
+  (bones 37°, 11° and 21° off the hips-to-neck line, against at most 5° in
+  SOMA), so every frame bent the torso; they now sit on that line. (2) The
+  shirt's sides and the shorts were tied to the hanging arms and hands
+  because those bones were nearest; a piece now follows a limb only where
+  it wraps at least 9 of 12 directions round it. (3) Clothing triangles are
+  2.7 to 3.4 cm against 0.7 cm on the skin, so weights jumped across one
+  edge; limbs now fade out 5 to 15 cm (along the surface) beyond where
+  they are wrapped, and weights are blurred along the surface over 8 cm.
+  Measured with dual-quaternion skinning (`tools/rig_player_model.py`
+  defaults; per-frame P95 edge stretch, median over frames):
+
+  | Run | P95 stretch (worst frame) | Worst edge | Shared-skin thickness, 5th pct |
+  |---|---|---|---|
+  | AFC-MF-03 native, old rig | 17.9 % (24.0 %) | 3.65x | 0.865 |
+  | AFC-MF-03 native, new rig | 9.0 % (11.3 %) | 2.70x | 0.776 |
+  | No. 42 calibrated native, old rig | 14.1 % (17.2 %) | 2.06x | |
+  | No. 42 calibrated native, new rig | 7.3 % (9.1 %) | 1.23x | |
+
+  Triangles stretched over 30 % at AFC-MF-03 frame 2124: 7.7 % to 2.7 %.
+  Cost: shared skin thins a little more at the joints (0.865 to 0.776);
+  more blurring lowers stretch further but thins it more. What remains is
+  on the shirt front and at the shoulders, where neighbouring points keep
+  different bones within the four glTF allows. Re-cutting the four bones
+  so neighbours agree was tried and did not help (P95 9.0 %, thinner). Both
+  runs pass `check_preview.py --native`. Tests cover the blur (keeps sums,
+  does not mix separate pieces), the limb fade, the wrap rule (a sleeve
+  keeps its arm; a patch beside the arm does not) and the straight spine
+  (needs `KINETICA_PLAYER_GLB`). The skin also follows its joints by
+  dual-quaternion skinning (Kavan et al. 2007; `--skinning linear` keeps
+  the old way); tests: dual quaternions equal linear skinning for skin on
+  one joint, a half-twisted elbow keeps its thickness, and turns whose
+  quaternions have opposite signs blend the short way. The rigged GLB is
+  private and not in Git: re-run
+  `python3 tools/rig_player_model.py player.glb player_rigged.glb`.
 - **Native rotations on the calibrated pitch: built.** `--pose native` now
   plays calibrated clips with `--player-model`. Each bone's pitch rotation
   is the camera-to-pitch rotation times GEM-X's camera rotation, because

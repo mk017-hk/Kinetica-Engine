@@ -97,6 +97,10 @@ Use a private, authorised character in metres with Y up and +Z forward.
 The automatic rigging tool expects a centred, upright player with arms at
 the sides, an uncompressed GLB and no existing skin. If the GLB already
 has Kinetica's 22 named joints and bind pose, skip the first command.
+The tool straightens the spine, ties clothing to an arm or leg only where
+it wraps round it, and blurs weights along the surface so coarse clothing
+does not tear (STATUS.md has the measurements). Re-run it after updating
+the tool; older rigged files keep their old weights.
 
 ```sh
 python3 tools/rig_player_model.py ../private/player.glb ../private/rigged.glb

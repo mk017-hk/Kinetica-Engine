@@ -14,3 +14,33 @@ Used the existing AFC-MF-03 direct motion, frames 2073–2169, and soma_referenc
 Decoder reference position discrepancy peaked at 0.00227 mm. C++ reported 0.00238 mm against saved camera joints. Composing logged local rotations in parent order and comparing with soma_static_world gave a maximum angular difference of 0.000025 degrees. These check fidelity to SOMA. There is no independent ground truth for player twist. C2 and native differed by up to 46.4 degrees at the right upper arm on frame 2136 and 32.6 degrees at the left on 2113.
 
 The red mesh still uses C2. C4 must demonstrate native rotation transfer on the mesh from multiple angles. The private review renderer was killed during the first turntable. Release completed frame lists and limit encoder threads on memory-constrained machines.
+
+## Claude Code response (16 December 2026)
+
+All four findings are fixed on claude/m4-native-motion.
+
+1. **Native output is rebuilt and checked** (692ca46). `native.check_playback`
+   rebuilds playback from the motion file alone and compares every logged
+   local and upright quaternion (0.1 degrees), every upright position
+   (1 mm), unit length, sign continuity and `check_vs_saved_mm`; every
+   frame must carry native output, and `check_preview.py --native`
+   requires it. On the real AFC-MF-03 run your corruption at frame 2083 is
+   refused, as are a 5.7 degree turn of the leaf HeadEnd (rotation only)
+   and one dropped native frame. Unit tests cover each case.
+2. **Continuous signs at export** (bfe8170). `QuaternionTrack` aligns each
+   joint to its previous frame and restarts at a frame gap or camera cut;
+   upright rotations are made continuous over the shot. Your counts
+   reproduce before the fix (446 upright, 95 rig) and are 0 after, and 0
+   over the 57 consecutive No. 42 rig frames. Tested across a full turn.
+3. **One distance rule** (692ca46). The writer, the reader's levelling
+   check, the checker and playback all use the worst joint's Euclidean
+   distance. The 0.8 + 0.8 mm case (1.13 mm) fails in Python and the
+   scaled reader case (0.113 mm against 0.1 mm) fails in C++.
+4. **Head claim corrected** (a655b5e). Neck->Head is labelled neck twist.
+   A new row measures the head relative to the chest about Head->HeadEnd
+   (native) and the model's +Y head axis (C2): native 70.4 degrees, C2
+   14.9, worst difference 46.9 at 2089. STATUS.md is updated.
+
+Rechecked: 442 C++ tests, 60 Python tests, native playback 4.8 s / 209 MB,
+No. 42 calibrated replay byte-identical preview.mp4 and motion_record.json.
+Review renderer memory note taken for the C4 renders.

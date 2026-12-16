@@ -20,18 +20,29 @@ from the original video; source SHA-256 80e47827...6675c):
   identity, and each joint's rotation is relative to them:
   L = O[parent]^T exp(aa) O[joint]; Hips takes the translation once.
   Procedural twist joints only move the mesh, not the 77 joints.
-- **Gates.** The writer refuses to save a file whose rotations do not
+- **Gates.** One rule everywhere: the worst joint's straight-line
+  distance. The writer refuses to save a file whose rotations do not
   reproduce its joints within 1 mm. `--pose native` refuses the same
   way, refuses files without native rotations or rest skeleton, and
   refuses calibrated pitch playback (not built yet). Older body-only
   files have their levelling recovered by a rigid fit (2e-12 mm here).
+  `check_preview.py --native` rebuilds the whole playback from the
+  motion file and checks every logged rotation (0.1 degrees), position
+  (1 mm), unit length and sign; on this clip the worst is 0.00016 mm and
+  0.00001 degrees. It refuses a corrupted terminal-joint rotation, a
+  missing frame and Codex's 1 m corruption at frame 2083.
+- **Smooth signs.** Exported quaternions keep their sign from frame to
+  frame within a shot, so interpolating them cannot spin. Before the
+  fix: 446 sign reversals in upright_wxyz and 95 in rig_rotations_wxyz;
+  now 0 in both, and 0 over No. 42's 57 placed frames.
 - **C2 versus native twist** (`tools/compare_native.py`, each bone
   relative to its parent; C2 rotations come from the same run):
 
 | Bone | Native twist range | C2 twist range | C2 minus native median / P95 / max (worst frame) |
 |---|---|---|---|
 | Hips heading | 197.8 | 197.7 | 0.9 / 2.6 / 3.1 (2111) |
-| Neck to head | 20.4 | 4.4 | 2.5 / 8.9 / 14.6 (2089) |
+| Neck twist (neck link) | 20.4 | 4.4 | 2.5 / 8.9 / 14.6 (2089) |
+| Head turn (about head-up, vs chest) | 70.4 | 14.9 | 6.6 / 30.1 / 46.9 (2089) |
 | Left upper arm | 38.8 | 84.9 | 7.0 / 19.9 / 32.6 (2113) |
 | Left forearm | 30.6 | 17.6 | 6.0 / 16.8 / 22.5 (2091) |
 | Right upper arm | 34.2 | 57.2 | 7.1 / 25.6 / 46.4 (2136) |
@@ -41,8 +52,10 @@ from the original video; source SHA-256 80e47827...6675c):
 | Right foot | 26.2 | 6.4 | 3.5 / 10.2 / 13.1 (2141) |
 
   Degrees. In plain terms: C2 over-twists the upper arms, gives the
-  forearms and head about half their roll and leaves the feet almost
-  unrolled. Native link lengths are constant to 0.0001 mm. The turn
+  forearms about half their roll, barely turns the head (15 degrees
+  against 70) and leaves the feet almost unrolled. The neck row is the
+  neck joint's twist about the neck link, not head roll; the head row
+  measures the head itself about its own up axis (Codex review). Native link lengths are constant to 0.0001 mm. The turn
   peaks at frame 2116 (15 degrees per frame) and the pass swing at 2152
   (left toe 13.7 m/s relative to the hips).
 - **Not measured.** No independent annotations exist for this crop, so
@@ -54,11 +67,12 @@ from the original video; source SHA-256 80e47827...6675c):
 - **Regression.** The calibrated No. 42 replay (frames 91513-91619,
   `--camera lines`) built from base 72f1ed2 and from C3 gives a
   byte-identical preview.mp4 and motion_record.json; frames.jsonl only
-  gains `rig_rotations_wxyz`. Foot slide is unchanged at a median
+  gains `rig_rotations_wxyz` (rechecked after the review fixes). Foot slide is unchanged at a median
   2.31 m/s (P95 3.84 m/s) over 15 samples, still a defect.
 - Runtime on 4 CPU cores: writer rerun with cached features 19 s; native
   preview 4.8 s for 97 frames, peak 210 MB (positions mode 5.0 s, 208 MB).
-  Tests: 440 C++ passed; 49 Python ran, 48 passed and 1 skipped (it needs PyTorch).
+  Tests after the review fixes: 442 C++ passed; all 60 Python tests
+  passed in the GEM-X environment (which has PyTorch, so none skipped).
 
 ## Direct video reconstruction • Arsenal No. 8
 

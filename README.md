@@ -636,6 +636,7 @@ frame's levelling. Play them instead of the position-based rig input:
 
 ```sh
 ./build/bin/kinetica_preview VIDEO OUT --motion motion.json --player-model PLAYER.glb --pose native
+python3 tools/check_preview.py OUT --motion motion.json --native
 python3 tools/compare_native.py OUT/frames.jsonl twist.json
 .venv-gemx/bin/python tools/render_native_review.py VIDEO OUT REVIEW --turn FRAME --kick FRAME
 .venv-gemx/bin/python tools/soma_reference.py motion.json reference.json
@@ -645,6 +646,8 @@ python3 tools/compare_native.py OUT/frames.jsonl twist.json
 within 1 mm and refuses otherwise. It plays body-only files so far. The
 skeleton panel shows marks across the limbs that turn with each bone's
 twist. The character in the 03 panel is still posed by C2 until C4.
-`compare_native.py` compares C2's estimated twist with native twist per
-bone; `soma_reference.py` checks Kinetica's decoder against SOMA itself.
+`check_preview.py --native` rebuilds the playback from the motion file
+and checks every logged rotation and position. `compare_native.py`
+compares C2's estimated twist with native twist per bone, plus the head
+about its own up axis; `soma_reference.py` checks Kinetica's decoder against SOMA itself.
 The default is `--pose positions`, the earlier behaviour.

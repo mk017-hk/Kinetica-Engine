@@ -47,6 +47,24 @@ Open: body-only only; fingers not smoothed; cutoff fixed at 6 Hz.
 Next: game export (glTF animation with root motion on the player skeleton).
 ```
 
+### C10 checkpoint: game export (Claude Code, 16 December 2026) • ready for review
+
+```
+Files: export/GltfAnimation.h/.cpp (glTF writer, root joint insertion),
+tests/test_gltf_animation.cpp, PlayerModel (skinRotations/skinPositions,
+skinJointNames/Parents), kinetica_preview.cpp (--export, --export-root),
+tools/check_gltf_animation.py + tools/test_gltf_animation.py.
+Command:
+  kinetica_preview CLIP OUT --motion M --player-model assets/player_model/player_rigged.glb --pose native --solve on --plant on --smooth on --export OUT.glb [--export-root in-place|motion]
+  python tools/check_gltf_animation.py OUT.glb OUT --motion M
+Results: STATUS.md "C10". 10 exports, every joint within 0.0001 mm of the
+preview; Khronos validator 0 errors, no warnings beyond the source model's.
+Open: not yet imported into a real engine (owner to try UE5/Unity); GEM-X
+height drift (AFC 03 floor spread ~31 cm); body-only clips only.
+Next: owner engine test; then measure against licensed motion capture
+(ask before using any dataset).
+```
+
 ### Hands and wrists handed to Codex (16 December 2026)
 
 The owner wants finger motion and realistic hand and wrist movement. GEM-X's

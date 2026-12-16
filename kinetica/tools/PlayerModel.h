@@ -96,6 +96,11 @@ struct PosedModel {
     /// when no such skin exists.
     std::array<float, 3> thickness{1.f, 1.f, 1.f};
     std::vector<cv::Vec3d> detailJoints;  ///< Preview-only helper and phalanx centres.
+    /// Every skin joint (the 22 body joints, then the twist and finger bones,
+    /// in skinJointNames() order): its rotation from rest axes to posed axes
+    /// and where it is. Used by the game export.
+    std::vector<cv::Matx33d> skinRotations;
+    std::vector<cv::Vec3d> skinPositions;
     Skinning skinning = Skinning::Linear;              ///< how the skin followed the joints
     /// Objects drawn with the player, in the same axes (preview only).
     std::vector<SceneProp> props;
@@ -161,6 +166,10 @@ public:
     /// The mesh at rest, in the same axes.
     const std::vector<cv::Vec3f>& restPositions() const;
     double height() const;          ///< sole to top of head at rest, metres
+    /// Names and parents (index into the same list, -1 for the hips) of every
+    /// skin joint, in the order PosedModel::skinRotations uses.
+    std::vector<std::string> skinJointNames() const;
+    std::vector<int> skinJointParents() const;
     std::size_t triangleCount() const;
 
 private:

@@ -688,6 +688,18 @@ PlayerModel::~PlayerModel() = default;
 const std::array<cv::Vec3d, hm::JOINT_COUNT>& PlayerModel::restJoints() const { return impl_->rig.joints; }
 const std::vector<cv::Vec3f>& PlayerModel::restPositions() const { return impl_->rest; }
 double PlayerModel::height() const { return impl_->height; }
+
+std::vector<std::string> PlayerModel::skinJointNames() const {
+    std::vector<std::string> names(hm::JOINT_NAMES, hm::JOINT_NAMES + hm::JOINT_COUNT);
+    for (const auto& b : impl_->detail) names.push_back(b.name);
+    return names;
+}
+
+std::vector<int> PlayerModel::skinJointParents() const {
+    std::vector<int> parents(hm::JOINT_PARENT, hm::JOINT_PARENT + hm::JOINT_COUNT);
+    for (const auto& b : impl_->detail) parents.push_back(b.parent);
+    return parents;
+}
 std::size_t PlayerModel::triangleCount() const { return impl_->triangles.size(); }
 
 // ---------------------------------------------------------------------------
@@ -1043,6 +1055,8 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
     out.shown = shown;
 
     out.detailJoints.assign(posedAt.begin()+hm::JOINT_COUNT,posedAt.end());
+    out.skinRotations = G;
+    out.skinPositions = posedAt;
     std::vector<cv::Matx34d> skinning(G.size());
     std::vector<DualQuaternion> dual(G.size());
     std::vector<char> rigid(G.size());

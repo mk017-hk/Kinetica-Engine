@@ -2,6 +2,7 @@
 #include "PreviewRenderer.h"
 #include "HandFit.h"
 #include "Kinetica/signal/MotionSmoother.h"
+#include "Kinetica/export/GltfAnimation.h"
 #include "Kinetica/pitch/BodyMotion.h"
 #include "Kinetica/pitch/BodyMotionLifter.h"
 #include "Kinetica/pose/PlayerDetector.h"
@@ -45,6 +46,8 @@ struct Args {
     bool solve = false;        ///< --solve on: whole-body constraints on the native pose (C5)
     bool plant = false;        ///< --plant on: hold planted boots where they land (C6)
     bool smooth = false;       ///< --smooth on: take the shake out of the finished motion (C7)
+    std::filesystem::path exportGlb;   ///< --export FILE.glb: the player model with this clip as a game animation
+    bool exportMotion = false;         ///< --export-root motion: the root joint carries the travel; in-place otherwise
 };
 
 Args parse(int argc, char** argv) {
@@ -90,6 +93,10 @@ Args parse(int argc, char** argv) {
             args.plant = value == "on";
         else if (flag == "--smooth" && (value == "on" || value == "off"))
             args.smooth = value == "on";
+        else if (flag == "--export")
+            args.exportGlb = value;
+        else if (flag == "--export-root" && (value == "in-place" || value == "motion"))
+            args.exportMotion = value == "motion";
         else {
             size_t n;
             int number = std::stoi(value, &n);
@@ -115,6 +122,13 @@ Args parse(int argc, char** argv) {
         throw std::invalid_argument("--plant on holds the boots through the whole-body solve: add --solve on");
     if (args.smooth && !args.solve)
         throw std::invalid_argument("--smooth on smooths the whole-body solve: add --solve on");
+    if (!args.exportGlb.empty() && !args.plant)
+        throw std::invalid_argument("--export needs the floor the planted boots give: add --solve on --plant on "
+                                    "(and --smooth on for clean motion)");
+    if (!args.exportGlb.empty() && args.exportGlb.extension() != ".glb")
+        throw std::invalid_argument("--export writes a binary glTF: give a file name ending in .glb");
+    if (!args.exportGlb.empty() && std::filesystem::exists(args.exportGlb))
+        throw std::invalid_argument("--export file already exists. Choose a new name.");
     if (!args.ball.empty() && (args.motion.empty() || args.playerModel.empty() || !args.nativePose))
         throw std::invalid_argument("--ball places the ball beside the player model: add --motion, --pose native and --player-model");
     return args;
@@ -954,6 +968,142 @@ BallTrack loadBall(const std::filesystem::path& path, const BodyMotion& motion) 
     return b;
 }
 
+/// The posed player, frame by frame, for the game export.
+struct ExportFrames {
+    std::vector<double> times;                         ///< seconds from the first frame
+    std::vector<int> frames;                           ///< source frame numbers
+    std::vector<std::vector<cv::Matx33d>> rotations;   ///< [frame][skin joint], rest axes to pitch axes
+    std::vector<std::vector<cv::Vec3d>> positions;     ///< [frame][skin joint], pitch metres (Z up)
+};
+
+/// Write the player model with this clip added as a glTF animation.
+///
+/// Axes: the pitch frame is Z up; glTF is Y up, metres, right-handed, and
+/// the model faces +Z at rest. One fixed basis C maps pitch (x, y, z) to glTF
+/// (x, z, -y), then a turn about the vertical makes the hips face +Z on the
+/// first frame. The floor under the player comes from the planted boots
+/// (C6): the median height of every held heel and toe point, subtracted so
+/// planted soles sit on y = 0. The first frame's hips are over the origin.
+///
+/// A "root" joint is inserted above the hips on the floor. In-place (the
+/// default) it stays at the origin. With --export-root motion it carries the
+/// hips' path over the ground; for a body-only clip that is only the travel
+/// the planted feet imply, not measured ground travel, because how the
+/// phone camera moved is not known.
+void exportAnimation(const Args& args, const preview::PlayerModel& model, const Planting& plant, const ExportFrames& in) {
+    const std::size_t n = in.times.size();
+    if (n < 2) throw std::runtime_error("--export needs at least two frames");
+    // The ground is flat: one floor height for the clip, the median height
+    // of every held boot point (heel or toe, weight 1). Per-frame heights
+    // would make the whole body bob by the anchors' few-centimetre spread.
+    std::vector<double> held;
+    for (std::size_t t = 0; t < n; ++t)
+        for (int f = 0; f < 2; ++f)
+            for (int k = 0; k < 2; ++k) {
+                const int a = plant.plan.anchorOf[t][f][k];
+                if (a >= 0 && plant.plan.weight[t][f][k] >= 1.0 - 1e-9)
+                    held.push_back(plant.plan.anchors[static_cast<std::size_t>(a)].at.z());
+            }
+    if (held.empty()) throw std::runtime_error("--export: no boot is ever planted, so the floor is unknown");
+    std::sort(held.begin(), held.end());
+    const double floorHeight = held[held.size() / 2];
+    // How flat that ground really is: the middle 80 % of held heights. GEM-X
+    // can drift in height over a shot (seen on broadcast footage); the
+    // export keeps that drift rather than hide it, and says so.
+    const double floorSpread = held[held.size() * 9 / 10] - held[held.size() / 10];
+    const std::vector<double> floorZ(n, floorHeight);
+    auto eigen = [](const cv::Matx33d& m) {
+        Eigen::Matrix3d e;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) e(a, b) = m(a, b);
+        return e;
+    };
+    Eigen::Matrix3d C;
+    C << 1, 0, 0, 0, 0, 1, 0, -1, 0;
+    const Eigen::Vector3d forward = C * eigen(in.rotations[0][0]) * Eigen::Vector3d::UnitZ();
+    const double yaw = std::atan2(forward.x(), forward.z());
+    const Eigen::Matrix3d M = Eigen::AngleAxisd(-yaw, Eigen::Vector3d::UnitY()).toRotationMatrix() * C;
+    const cv::Vec3d& hips0 = in.positions[0][0];
+    auto place = [&](const cv::Vec3d& p, std::size_t t) {
+        return Eigen::Vector3d(M * Eigen::Vector3d(p[0] - hips0[0], p[1] - hips0[1], p[2] - floorZ[t]));
+    };
+
+    const auto names = model.skinJointNames();
+    const auto parents = model.skinJointParents();
+    const auto file = hm::xport::readGltfSkeleton(args.playerModel.string());
+    std::map<std::string, std::size_t> inFile;
+    for (std::size_t k = 0; k < file.names.size(); ++k) inFile[file.names[k]] = k;
+    if (file.names.size() != names.size())
+        throw std::runtime_error("--export: the model file's skin has a different joint list from the loaded rig");
+    for (std::size_t j = 0; j < names.size(); ++j) {
+        if (!inFile.count(names[j])) throw std::runtime_error("--export: the model file has no joint " + names[j]);
+        if (in.rotations.front().size() != names.size())
+            throw std::runtime_error("--export: the posed model is missing joints");
+    }
+
+    hm::xport::GltfClip clip;
+    clip.name = args.exportGlb.stem().string();
+    clip.times = in.times;
+    std::vector<hm::xport::GltfNodeTrack> tracks(names.size());
+    hm::xport::GltfNodeTrack root{"root", {}, {}};
+    double worstBone = 0;   // a joint's offset from its parent versus the file's rest offset
+    for (std::size_t t = 0; t < n; ++t) {
+        const Eigen::Vector3d hips = place(in.positions[t][0], t);
+        const Eigen::Vector3d rootAt = args.exportMotion ? Eigen::Vector3d(hips.x(), 0, hips.z()) : Eigen::Vector3d::Zero();
+        root.rotation.push_back(Eigen::Quaterniond::Identity());
+        root.translation.push_back(rootAt);
+        for (std::size_t j = 0; j < names.size(); ++j) {
+            auto& track = tracks[j];
+            track.node = names[j];
+            const Eigen::Matrix3d R = eigen(in.rotations[t][j]);
+            const int up = parents[j];
+            if (up < 0) {
+                track.rotation.emplace_back(M * R);
+                track.translation.push_back(hips - rootAt);
+                continue;
+            }
+            const Eigen::Matrix3d Rp = eigen(in.rotations[t][static_cast<std::size_t>(up)]);
+            track.rotation.emplace_back(Rp.transpose() * R);
+            const cv::Vec3d d = in.positions[t][j] - in.positions[t][static_cast<std::size_t>(up)];
+            const Eigen::Vector3d local = Rp.transpose() * Eigen::Vector3d(d[0], d[1], d[2]);
+            worstBone = std::max(worstBone, (local - file.translation[inFile[names[j]]]).norm());
+        }
+    }
+    if (worstBone > 0.002)
+        throw std::runtime_error("--export: a bone's posed length or direction differs from the model file by " +
+                                 std::to_string(worstBone * 1000) + " mm; the rig and file disagree");
+    tracks.push_back(std::move(root));
+    clip.tracks = std::move(tracks);
+    json basis = json::array();
+    for (int r = 0; r < 3; ++r) basis.push_back({M(r, 0), M(r, 1), M(r, 2)});
+    clip.extrasJson = json{{"generator", "Kinetica kinetica_preview --export"},
+                           {"root_mode", args.exportMotion ? "motion" : "in-place"},
+                           {"root_note", args.exportMotion
+                                             ? "Root travel is what the planted feet imply on a body-only clip, "
+                                               "not measured ground travel (the camera's own movement is unknown)."
+                                             : "In place: the root joint stays at the origin."},
+                           {"basis_pitch_to_gltf", basis},
+                           {"yaw_deg", yaw * 180 / CV_PI},
+                           {"origin_pitch_m", {hips0[0], hips0[1]}},
+                           {"floor_pitch_m", floorZ},
+                           {"floor_spread_m", floorSpread},
+                           {"source_frames", in.frames},
+                           {"bone_check_mm", worstBone * 1000}}
+                          .dump();
+    hm::xport::GltfExportOptions options;
+    options.rootJoint = "root";
+    if (args.exportGlb.has_parent_path()) std::filesystem::create_directories(args.exportGlb.parent_path());
+    hm::xport::writeAnimatedGlb(args.playerModel.string(), args.exportGlb.string(), {clip}, options);
+    std::cout << "Game export: " << args.exportGlb.string() << " (" << n << " keys, " << in.times.back()
+              << " s, " << names.size() << " joints + root, root " << (args.exportMotion ? "motion" : "in place")
+              << "; bones match the file within " << worstBone * 1000 << " mm)\n";
+    std::cout << "Floor: planted boots vary " << floorSpread * 100 << " cm in height (middle 80 %)"
+              << (floorSpread > 0.05 ? ". WARNING: the ground is not flat in this motion, so feet will dip below "
+                                       "or float above the floor at times"
+                                     : "")
+              << "\n";
+}
+
 int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFile, const preview::PlayerModel* model) {
     for (const char* name : {"HeadEnd", "LeftToeEnd", "RightToeEnd"})
         if (motion.jointIndex(name) < 0)
@@ -1126,6 +1276,8 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             std::cout << "Foot lock after smoothing: largest joint move " << worstLock * 100 << " cm\n";
         }
     }
+    ExportFrames exported;
+    double exportStart = 0;
     std::optional<BallTrack> ball;
     double viewScale = 0;   // mesh views: zoomed out to keep the ball and cones in frame
     if (!args.ball.empty()) {
@@ -1314,6 +1466,14 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                 if (state == "seen" && bf.value("method", "") == "size") h.ballStatus = "Ball: seen (YOLOX), off the ground";
             }
             logPosed(h, args.smooth ? "native_c7" : plant ? "native_c6" : fit ? "native_c5" : "native", record, index, rigSigns);
+            if (!args.exportGlb.empty()) {
+                const double seconds = source.ptsMs ? *source.ptsMs / 1000.0 : source.frame / fps;
+                if (exported.times.empty()) exportStart = seconds;
+                exported.times.push_back(seconds - exportStart);
+                exported.frames.push_back(source.frame);
+                exported.rotations.push_back(h.posed->skinRotations);
+                exported.positions.push_back(h.posed->skinPositions);
+            }
         } else if (model) {
             posePlayer(h, *model, record, index, rigSigns);
         }
@@ -1332,6 +1492,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }
     std::cout << (last - first + 1) << " frames processed, body only\n";
+    if (!args.exportGlb.empty()) exportAnimation(args, *model, *plant, exported);
     return 0;
 }
 
@@ -1502,6 +1663,8 @@ int run(const Args& args) {
         if (source->bodyOnly) return runBodyOnly(args, *source, sourceFile, playerModel.get());
         if (args.smooth)
             throw std::runtime_error("--smooth on works on body-only clips so far; pitch (calibrated) clips are not smoothed yet");
+        if (!args.exportGlb.empty())
+            throw std::runtime_error("--export works on body-only clips so far; pitch (calibrated) clips are not exported yet");
         motion = placeMotion(std::move(*source), std::move(sourceFile));
         if (args.nativePose) {
             if (!playerModel)

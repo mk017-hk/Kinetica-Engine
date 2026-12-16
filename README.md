@@ -745,6 +745,19 @@ anchors. Each frame logs a `c7` record; `check_preview.py --native`
 checks it, and the planted-feet checks run on the smoothed result. Body-only
 clips only for now. Results are in STATUS.md "C7".
 
+**Game export (C10).** Add `--export OUT.glb` (needs `--solve on --plant
+on`; add `--smooth on` for clean motion) to write the player model with the
+clip as a glTF 2.0 animation that Unreal Engine 5, Unity, Godot and Blender
+import. Every skin joint, fingers included, is keyed at the video's real
+timestamps; a `root` joint sits on the floor above the hips.
+`--export-root in-place` (default) keeps it still; `--export-root motion`
+gives it the hips' path. On a body-only clip that is only the travel the
+planted feet imply. Axes are converted to glTF's (metres, Y up, facing +Z),
+with the planted soles on the floor. Check a file with
+`python tools/check_gltf_animation.py OUT.glb OUT_DIR --motion M`: it plays
+the file back and compares every joint with the preview. Not yet tried
+inside an engine. Results are in STATUS.md "C10".
+
 **Ball and cones (body-only clips).** `tools/kinetica_ball.py` finds the
 player's ball with the YOLOX-s detector ("sports ball") and white training
 cones by shape and colour, and places both in 3D next to the GEM-X body:

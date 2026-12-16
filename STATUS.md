@@ -2,6 +2,73 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## C10 • Game export (`--export FILE.glb`)
+
+The finished animation now leaves Kinetica as a game file: the player
+model (`player_rigged.glb`) with the clip added as a glTF 2.0 animation.
+glTF is the open Khronos format that Unreal Engine 5 (Interchange), Unity
+(glTFast), Godot and Blender import. Written by Kinetica's own code
+(`kinetica/src/export/GltfAnimation.cpp`): no exporter SDK, nothing to
+licence.
+
+What is in the file:
+- All 54 skin joints (22 body, forearm twist, 30 finger bones) keyed every
+  frame with local rotations at the video's real timestamps. Hips keep
+  their translation; every other bone keeps the model's own length (checked
+  on every frame: within 3e-12 mm of the file's rest offsets).
+- A `root` joint inserted above the hips on the floor, for root motion.
+  `--export-root in-place` (default) keeps it at the origin;
+  `--export-root motion` lets it carry the hips' path over the ground. On a
+  body-only clip that is only the travel the planted feet imply, not
+  measured ground travel (how the phone moved is unknown). The file says so.
+- Axes converted once through a tested basis: pitch (x, y, z) to glTF
+  (x, z, -y), metres, Y up, then turned so the player faces +Z on the first
+  frame, with the first frame's hips over the origin and planted soles on
+  y = 0. The floor is the median height of every held boot point (C6).
+- The basis, turn, origin, floor, floor spread and source frames are written
+  in the animation's `extras`.
+
+How it is checked:
+- `tools/check_gltf_animation.py OUT.glb PREVIEW_DIR --motion M` reads the
+  file with its own reader, plays it by forward kinematics at every key and
+  compares every body joint with the preview's frames.jsonl.
+- Khronos glTF Validator (Apache-2.0, run locally): 0 errors on every
+  export. Its warnings are the same as the source model's (skinned mesh
+  nodes not at the root, zero-weight joint slots); one more info because the
+  old inverse-bind list is left unused.
+- A small independent player (plain linear skinning from the file alone)
+  renders the exported clips; they match the previews.
+
+Ten exports (five body-only clips, both root modes), all with
+`--solve on --plant on --smooth on`:
+
+| Clip | Keys | Seconds | Worst joint vs preview | Worst turn | Root travel (motion) | Floor spread |
+|------|-----:|--------:|-----------------------:|-----------:|---------------------:|-------------:|
+| AFC 03 | 97 | 3.84 | 0.0001 mm | 0.03° | 1.06 m | 30.9 cm ⚠ |
+| Own kick | 37 | 1.20 | 0.0001 mm | 0.03° | 0.28 m | 2.4 cm |
+| Own walk | 86 | 2.83 | 0.0001 mm | 0.03° | 0.65 m | 6.5 cm ⚠ |
+| Own training run | 114 | 4.52 | 0.0001 mm | 0.03° | 0.32 m | 6.7 cm ⚠ |
+| Coach, side | 95 | 3.13 | 0.0001 mm | 0.03° | 0.71 m | 4.6 cm |
+
+(The 0.03° is float32 rounding in the file.) "Floor spread" is how much
+planted boots vary in height (middle 80 %). Above 5 cm the export prints a
+warning: GEM-X's height drifts over the shot, so feet dip below or float
+above the floor at times. On the AFC 03 broadcast clip this drift is large
+(planted boots range over about 30 cm), so that export is not usable as a
+game clip yet. The phone clips are within a few centimetres. The own kick
+clip's first two frames keep GEM-X's own start-up (hips high, feet off the
+floor); trim them in the engine or with a shorter source.
+
+Tests: 6 in `tests/test_gltf_animation.cpp` (times and values, quaternion
+signs, root joint inserted without moving the mesh, a mesh node sharing a
+joint's name, bad input refused) and 3 in `tools/test_gltf_animation.py`.
+
+Not yet proven: **playback inside a real engine.** These are file-level
+checks. Import a file into UE5 or Unity and check it before relying on it.
+Other limits: body-only clips only; one clip per file; engine skinning will
+not reproduce the preview's kit corrections (the joints are exact); fixing
+GEM-X's height drift is open work.
+
 ## C7 • Smoothing (`--smooth on`)
 
 The finished animation used to shake more than GEM-X's own output: the

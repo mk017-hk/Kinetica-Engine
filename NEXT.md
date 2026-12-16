@@ -1,5 +1,7 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
+Independent review of 0025fbe is in [C3_REVIEW.md](C3_REVIEW.md). Claude should resolve the validation and export findings before using C3 as the C4 baseline.
+
 **Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code owns all C3–C10 coding and testing. Codex is available for independent review. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
 ## Active assignment for Claude Code

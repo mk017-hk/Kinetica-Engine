@@ -13,6 +13,14 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### Owner decision on the fitted kit (16 December 2026)
+
+Owner reviewed the fitted kit (merged into claude/m4-native-motion at f514a5a):
+for now the player only needs to look right in Kinetica's own preview.
+Making it work outside Kinetica (stock glTF viewers, Unreal: the same
+surface solve at runtime or baked geometry) is deferred. Do not start it
+without the owner's go-ahead.
+
 ### Fitted kit checkpoint • Codex • awaiting owner review
 
 Owner asked to remake the player to address deformation. Branch

@@ -123,4 +123,6 @@ the rig measured above) are on this branch. See that folder's README: testing
 only, not for redistribution. The Arsenal clips (AFC-MF-03) and No. 42 match
 video are not in Git: the club's permission covers training, not publishing
 in a public repository, and clip 3 is 191 MB, over GitHub's 100 MB file
-limit. The owner shares them privately.
+limit. They are in the owner's Google Drive, folder "Kinetica mesh stretch
+(private)": the extended clip 3, both native motion files, and a README.txt
+naming the full source videos they refer to and the exact run commands.

@@ -668,3 +668,86 @@ TEST(NativeSoma, RefusesNativeParametersWithoutTimestamps) {
     for (auto& f : file["frames"]) f.erase("pts_ms");
     EXPECT_NE(refusal(file).find("decoder timestamps"), std::string::npos);
 }
+
+namespace {
+
+// A native file with SOMA's rest skeleton and levelling, as the writer saves them.
+nlohmann::json nativeFileWithRest() {
+    auto file = nativeFile();
+    const std::size_t n = somaJointNames().size() + 1;
+    nlohmann::json names = nlohmann::json::array({"Root"});
+    for (const auto& name : somaJointNames()) names.push_back(name);
+    nlohmann::json parents = nlohmann::json::array({0});
+    for (int p : somaJointParents()) parents.push_back(p + 1);
+    nlohmann::json orient = nlohmann::json::array(), offsets = nlohmann::json::array();
+    for (std::size_t j = 0; j < n; ++j) {
+        // A quarter turn about x for every joint but Root: not the identity.
+        orient.push_back(j == 0 ? nlohmann::json{1, 0, 0, 0, 1, 0, 0, 0, 1} : nlohmann::json{1, 0, 0, 0, 0, -1, 0, 1, 0});
+        offsets.push_back({0.0, 0.01 * double(j), 0.0});
+    }
+    file["soma_rest"] = {{"public_joint_names", names}, {"public_parents", parents},
+                         {"joint_orient", orient}, {"rest_offsets_m", offsets}};
+    file["body_only"] = true;
+    for (auto& f : file["frames"]) {
+        // Upright x = camera z (away), y = -camera x (left), z = -camera y (up).
+        const nlohmann::json rotation = {0, 0, 1, -1, 0, 0, 0, -1, 0};
+        const nlohmann::json offset = {-9.0, 0.0, 0.0};
+        nlohmann::json upright = nlohmann::json::array();
+        for (const auto& c : f["joints_cam_m"])
+            upright.push_back({c[2].get<double>() - 9.0, -c[0].get<double>(), -c[1].get<double>()});
+        f["joints_upright_m"] = upright;
+        f["upright_from_camera"] = {{"rotation", rotation}, {"offset_m", offset}};
+    }
+    return file;
+}
+
+} // namespace
+
+TEST(NativeSoma, ReadsTheRestSkeletonAndLevelling) {
+    std::string why;
+    const auto motion = parseBodyMotion(nativeFileWithRest().dump(), &why);
+    ASSERT_TRUE(motion.has_value()) << why;
+    ASSERT_TRUE(motion->somaRest.has_value());
+    EXPECT_EQ(motion->somaRest->parents.size(), 78u);
+    EXPECT_EQ(motion->somaRest->parents[0], -1);
+    EXPECT_EQ(motion->somaRest->orient[5][5], -1.0);
+    EXPECT_EQ(motion->somaRest->offsets[77][1], 0.77);
+    ASSERT_TRUE(motion->frames[1].uprightFromCamera.has_value());
+    EXPECT_EQ(motion->frames[1].uprightFromCamera->offset[0], -9.0);
+    // Native files written before the rest skeleton was saved still read.
+    auto older = nativeFileWithRest();
+    older.erase("soma_rest");
+    const auto old = parseBodyMotion(older.dump(), &why);
+    ASSERT_TRUE(old.has_value()) << why;
+    EXPECT_FALSE(old->somaRest.has_value());
+}
+
+TEST(NativeSoma, RefusesARestSkeletonThatIsNotSoma77) {
+    auto file = nativeFileWithRest();
+    file["soma_rest"]["joint_orient"][3] = {1, 0, 0, 0, 1, 0, 0, 0, -1};
+    EXPECT_NE(refusal(file).find("mirror"), std::string::npos);
+    file = nativeFileWithRest();
+    file["soma_rest"]["public_parents"][9] = 2;
+    EXPECT_NE(refusal(file).find("parents are not SOMA-77's"), std::string::npos);
+    file = nativeFileWithRest();
+    file["soma_rest"]["rest_offsets_m"].erase(4);
+    EXPECT_NE(refusal(file).find("one orientation and one offset"), std::string::npos);
+    file = nativeFileWithRest();
+    std::swap(file["soma_rest"]["public_joint_names"][3], file["soma_rest"]["public_joint_names"][4]);
+    EXPECT_NE(refusal(file).find("not SOMA-77"), std::string::npos);
+    file = nativeFileWithRest();
+    for (auto& f : file["frames"]) {
+        f.erase("soma_incam");
+        f.erase("observations_px_score");
+    }
+    EXPECT_NE(refusal(file).find("soma_rest without native"), std::string::npos);
+}
+
+TEST(NativeSoma, RefusesLevellingThatDoesNotMatchTheUprightJoints) {
+    auto file = nativeFileWithRest();
+    file["frames"][1]["upright_from_camera"]["offset_m"][2] = 0.01;
+    EXPECT_NE(refusal(file).find("levelling does not turn"), std::string::npos);
+    file = nativeFileWithRest();
+    file["frames"][0]["upright_from_camera"]["rotation"] = {0, 0, 1, 1, 0, 0, 0, -1, 0};  // determinant -1
+    EXPECT_NE(refusal(file).find("levelling rotation is a mirror"), std::string::npos);
+}

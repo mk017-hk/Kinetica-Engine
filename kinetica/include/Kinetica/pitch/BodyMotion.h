@@ -82,6 +82,23 @@ struct BodyMotionFrame {
     std::vector<float> contact;
     /// GEM-X's native parameters. Present on every frame or on none.
     std::optional<NativeSomaSample> native;
+    /// Body-only files: how jointsCamera became jointsUpright, as written.
+    /// upright = rotation * camera + offset; rotation row-major, its rows the
+    /// upright x, y, z axes in camera coordinates. Absent on older files.
+    struct Levelling {
+        std::array<double, 9> rotation{};
+        std::array<double, 3> offset{};
+    };
+    std::optional<Levelling> uprightFromCamera;
+};
+
+/// The skeleton GEM-X's native rotations are played on, as the writer saved
+/// it from SOMA: virtual Root first, then the 77 joints. joint_orient is O
+/// (row-major), rest_offsets the joint's position in its parent's frame.
+struct SomaRest {
+    std::vector<int> parents;                     ///< Root -1
+    std::vector<std::array<double, 9>> orient;
+    std::vector<std::array<double, 3>> offsets;
 };
 
 /// One player's body, frame by frame, as written by tools/kinetica_gemx.py.
@@ -99,6 +116,9 @@ struct BodyMotion {
     /// True when every frame carries GEM-X's native parameters. Older
     /// position-only files are false and can only drive the C1/C2 rigs.
     bool hasNative = false;
+    /// SOMA's rest skeleton for native playback. Only with hasNative, and
+    /// absent on native files written before it was saved.
+    std::optional<SomaRest> somaRest;
     /// The joint each contact probability describes, e.g. "LeftFoot".
     std::vector<std::string> contactJoints;
     /// The model's body standing upright: its height, and how far each foot

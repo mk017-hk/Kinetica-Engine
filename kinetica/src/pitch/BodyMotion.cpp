@@ -93,6 +93,45 @@ NativeSomaSample readNative(const json& f, const std::string& where) {
     return s;
 }
 
+std::array<double, 9> rotation9(const json& value, const std::string& what) {
+    const auto m = fixed<9>(value, what);
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) {
+            const double d = m[a * 3] * m[b * 3] + m[a * 3 + 1] * m[b * 3 + 1] + m[a * 3 + 2] * m[b * 3 + 2];
+            if (std::abs(d - (a == b ? 1.0 : 0.0)) > 1e-5) fail(what + " is not a rotation");
+        }
+    const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                       m[2] * (m[3] * m[7] - m[4] * m[6]);
+    if (det < 0.0) fail(what + " is a mirror, not a rotation");
+    return m;
+}
+
+SomaRest readSomaRest(const json& r) {
+    SomaRest rest;
+    if (r.at("public_joint_names").get<std::vector<std::string>>().front() != "Root")
+        fail("soma_rest must start with the virtual Root");
+    std::vector<std::string> names = r.at("public_joint_names").get<std::vector<std::string>>();
+    names.erase(names.begin());
+    if (names != somaJointNames()) fail("soma_rest joints are not SOMA-77 in GEM-X order");
+    rest.parents = r.at("public_parents").get<std::vector<int>>();
+    const std::size_t n = somaJointNames().size() + 1;
+    if (rest.parents.size() != n) fail("soma_rest parents have the wrong length");
+    // Root is its own parent in SOMA's list; Kinetica writes -1 at the boundary.
+    if (rest.parents[0] != 0 && rest.parents[0] != -1) fail("soma_rest Root has a parent");
+    rest.parents[0] = -1;
+    for (std::size_t j = 1; j < n; ++j)
+        if (rest.parents[j] != somaJointParents()[j - 1] + 1) fail("soma_rest parents are not SOMA-77's");
+    const auto& orient = r.at("joint_orient");
+    const auto& offsets = r.at("rest_offsets_m");
+    if (!orient.is_array() || orient.size() != n || !offsets.is_array() || offsets.size() != n)
+        fail("soma_rest needs one orientation and one offset per public joint");
+    for (std::size_t j = 0; j < n; ++j) {
+        rest.orient.push_back(rotation9(orient[j], "soma_rest joint_orient " + std::to_string(j)));
+        rest.offsets.push_back(triple(offsets[j], "soma_rest offset"));
+    }
+    return rest;
+}
+
 BodyMotion read(const json& root) {
     if (!root.is_object() || root.value("schema", std::string{}) != BODY_MOTION_SCHEMA)
         fail(std::string("not a body-motion file (expected schema ") + BODY_MOTION_SCHEMA + ")");
@@ -142,6 +181,9 @@ BodyMotion read(const json& root) {
         if (motion.jointParents != somaJointParents())
             fail("native SOMA parameters need SOMA-77 joint_parents");
         if (!timed) fail("native SOMA parameters need decoder timestamps (pts_ms)");
+        if (root.contains("soma_rest")) motion.somaRest = readSomaRest(root.at("soma_rest"));
+    } else if (root.contains("soma_rest")) {
+        fail("soma_rest without native SOMA parameters");
     }
     for (const auto& f : frames) {
         BodyMotionFrame frame;
@@ -186,6 +228,20 @@ BodyMotion read(const json& root) {
             if (!f.contains("joints_upright_m") || f["joints_upright_m"].size() != motion.jointNames.size())
                 fail(where + " has no upright joints, which a body-only file needs");
             for (const auto& j : f["joints_upright_m"]) frame.jointsUpright.push_back(triple(j, "upright joint"));
+            if (f.contains("upright_from_camera")) {
+                const auto& l = f.at("upright_from_camera");
+                frame.uprightFromCamera = BodyMotionFrame::Levelling{
+                    rotation9(l.at("rotation"), where + " levelling rotation"), triple(l.at("offset_m"), "levelling offset")};
+                const auto& r = frame.uprightFromCamera->rotation;
+                const auto& o = frame.uprightFromCamera->offset;
+                for (std::size_t j = 0; j < frame.jointsCamera.size(); ++j) {
+                    const auto& c = frame.jointsCamera[j];
+                    const auto& u = frame.jointsUpright[j];
+                    for (int a = 0; a < 3; ++a)
+                        if (std::abs(r[a * 3] * c[0] + r[a * 3 + 1] * c[1] + r[a * 3 + 2] * c[2] + o[a] - u[a]) > 1e-4)
+                            fail(where + " levelling does not turn the camera joints into the upright joints");
+                }
+            }
         }
         const auto& contact = f.at("contact_prob");
         if (!contact.is_array() || contact.size() != motion.contactJoints.size())

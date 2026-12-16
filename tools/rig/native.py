@@ -509,6 +509,78 @@ C5_STOPS = ("converged", "iteration cap", "no step lowers the cost")
 C5_BONE_LIMIT_DEG = 30.0
 
 
+C6_PLANTED_JOINTS = {"LeftFoot": (0, "heel"), "LeftToeBase": (0, "toe"),
+                     "RightFoot": (1, "heel"), "RightToeBase": (1, "toe")}
+C6_STATES = ("airborne", "landing", "stance", "toe_pivot", "release")
+C6_HELD_LIMIT_M = 0.02    # a fully held sole point stays this close to its anchor
+C6_STEP_LIMIT_M = 0.01    # and slides at most this far sideways between two held frames
+
+
+def _held(row, side, point):
+    c = row.get("c6")
+    return bool(c) and c[f"{point}_weight"][side] >= 1
+
+
+def check_c6(rows):
+    """Independent checks of a `--plant on` run (C6), on top of check_c5.
+
+    Every frame logs each foot's state and heel/toe weights, the anchors
+    in use, and both boots' heel and toe sole points before and after
+    planting. A point with weight 1 must sit within C6_HELD_LIMIT_M of its
+    anchor, and slide (horizontally) at most C6_STEP_LIMIT_M between two
+    consecutive frames where it is held to the same anchor. Any point with weight above 0 must
+    name its anchor. Returns slip before and after on those held pairs.
+    """
+    if not rows or any(r.get("rig") != "native_c6" or "c6" not in r for r in rows):
+        raise ValueError("Every frame needs a native_c6 rig and its c6 record")
+    report = {"frames": len(rows), "held_point_frames": 0}
+    worst_anchor = 0.0
+    before, after = [], []
+    points = [(f, side, pt) for f, side in enumerate(("left", "right")) for pt in ("heel", "toe")]
+    for i, r in enumerate(rows):
+        c = r["c6"]
+        frame = r["frame"]
+        for f in range(2):
+            if c["state"][f] not in C6_STATES:
+                raise ValueError(f"Unknown foot state {c['state'][f]!r} at frame {frame}")
+            for key in ("heel_weight", "toe_weight"):
+                if not 0 <= c[key][f] <= 1:
+                    raise ValueError(f"{key} outside 0..1 at frame {frame}")
+            if c["state"][f] == "airborne" and (c["heel_weight"][f] or c["toe_weight"][f]):
+                raise ValueError(f"An airborne foot is held at frame {frame}")
+        if not all(np.isfinite(c["root_change_m"])):
+            raise ValueError(f"Non-finite root change at frame {frame}")
+        for f, side, pt in points:
+            weight = c[f"{pt}_weight"][f]
+            anchor = c["anchors_m"][f"{side}_{pt}"]
+            if weight > 0 and anchor is None:
+                raise ValueError(f"The {side} {pt} is held with no anchor at frame {frame}")
+            if weight < 1:
+                continue
+            report["held_point_frames"] += 1
+            d = float(np.linalg.norm(np.subtract(c["soles_after_m"][side][pt], anchor)))
+            worst_anchor = max(worst_anchor, d)
+            if not d <= C6_HELD_LIMIT_M:
+                raise ValueError(f"The held {side} {pt} is {d * 100:.1f} cm off its anchor at frame {frame}")
+            if i == 0 or rows[i - 1]["frame"] != frame - 1:
+                continue
+            p = rows[i - 1]["c6"]
+            if p[f"{pt}_weight"][f] < 1 or p["anchors_m"][f"{side}_{pt}"] != anchor:
+                continue
+            step = float(np.linalg.norm(np.subtract(c["soles_after_m"][side][pt][:2], p["soles_after_m"][side][pt][:2])))
+            if not step <= C6_STEP_LIMIT_M:
+                raise ValueError(f"The held {side} {pt} slides {step * 100:.1f} cm into frame {frame}")
+            after.append(step)
+            before.append(float(np.linalg.norm(np.subtract(c["soles_before_m"][side][pt][:2],
+                                                           p["soles_before_m"][side][pt][:2]))))
+    report["held_off_anchor_m_max"] = worst_anchor
+    if after:
+        report["held_slip_m"] = {"pairs": len(after),
+                                 "before": {"median": float(np.median(before)), "max": float(np.max(before))},
+                                 "after": {"median": float(np.median(after)), "max": float(np.max(after))}}
+    return report
+
+
 def check_c5(rows):
     """Independent checks of a `--solve on` run (C5).
 
@@ -520,7 +592,7 @@ def check_c5(rows):
     hips, k = hips height / GEM-X hips height) and must match the logged
     after-errors to 0.01 mm.
     """
-    if not rows or any(r.get("rig") != "native_c5" or "c5" not in r or "native" not in r for r in rows):
+    if not rows or any(r.get("rig") not in ("native_c5", "native_c6") or "c5" not in r or "native" not in r for r in rows):
         raise ValueError("Every frame needs a native_c5 rig, its c5 record and native playback")
     rig = np.asarray([r["rig_local_m"] for r in rows], dtype=np.float64)
     key = "upright_m" if "upright_m" in rows[0]["native"] else "pitch_m"
@@ -564,13 +636,18 @@ def check_c5(rows):
     hips_src = src[:, 1]
     shift = np.asarray([r["c5"]["pelvis_shift_m"] for r in rows], dtype=np.float64)
     hips = rig[:, 0] - shift
-    k = hips[:, 2] / hips_src[:, 2]
+    # C6 may raise or lower the whole body to keep a planted boot where it
+    # landed; the targets move with it, but their scale is GEM-X's height.
+    planted = np.asarray([r["c6"]["root_change_m"] if "c6" in r else (0.0, 0.0, 0.0) for r in rows], dtype=np.float64)
+    k = (hips[:, 2] - planted[:, 2]) / hips_src[:, 2]
     worst_mm = 0.0
     for j, name in enumerate(KINETICA_NAMES):
         target = hips + k[:, None] * (src[:, KINETICA_SOMA[j] + 1] - hips_src)
         error_cm = np.linalg.norm(rig[:, j] - target, axis=-1) * 100
         for i, r in enumerate(rows):
             logged = r["c5"]["target_cm_before_after"].get(name)
+            if logged is None and name in C6_PLANTED_JOINTS and _held(r, *C6_PLANTED_JOINTS[name]):
+                continue   # C6: a fully held sole point replaces GEM-X's target for its joint
             if logged is None:
                 raise ValueError(f"No target error logged for {name} at frame {frame_ids[i]}")
             worst_mm = max(worst_mm, abs(logged[1] - error_cm[i]) * 10)

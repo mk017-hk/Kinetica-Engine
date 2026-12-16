@@ -500,6 +500,68 @@ class CheckC5Tests(unittest.TestCase):
             native.check_c5(rows)
 
 
+class CheckC6Tests(unittest.TestCase):
+    """Planted feet (C6) checked from the logged rows alone."""
+
+    def rows(self):
+        rows = CheckC5Tests().rows()
+        anchor = [0.30, 0.10, 0.0]
+        for i, r in enumerate(rows):
+            r["rig"] = "native_c6"
+            toe = [anchor[0] + 0.001 * i, anchor[1], anchor[2]]        # held to within a millimetre
+            free = [0.5, -0.1, 0.2]
+            soles = {"left": {"heel": [0.05, 0.1, 0.0], "toe": toe}, "right": {"heel": free, "toe": free}}
+            r["c6"] = {"state": ["toe_pivot", "airborne"], "heel_weight": [0.0, 0.0], "toe_weight": [1.0, 0.0],
+                       "why": ["", ""], "root_change_m": [0.0, 0.0, 0.0],
+                       "anchors_m": {"left_heel": None, "left_toe": anchor, "right_heel": None, "right_toe": None},
+                       "soles_before_m": {"left": {"heel": [0.0, 0.1, 0.0], "toe": [0.3 + 0.05 * i, 0.1, 0.0]},
+                                          "right": {"heel": free, "toe": free}},
+                       "soles_after_m": soles}
+            del r["c5"]["target_cm_before_after"]["LeftToeBase"]   # replaced by the held toe
+        return rows
+
+    def test_accepts_a_held_toe_and_reports_the_slip_it_removed(self):
+        rows = self.rows()
+        native.check_c5(rows)
+        report = native.check_c6(rows)
+        self.assertEqual(report["held_point_frames"], 3)
+        self.assertEqual(report["held_slip_m"]["pairs"], 2)
+        self.assertAlmostEqual(report["held_slip_m"]["before"]["median"], 0.05)
+        self.assertAlmostEqual(report["held_slip_m"]["after"]["max"], 0.001)
+
+    def test_a_missing_target_is_only_excused_while_that_point_is_held(self):
+        rows = self.rows()
+        rows[1]["c6"]["toe_weight"][0] = 0.5
+        rows[1]["c6"]["state"][0] = "release"
+        with self.assertRaisesRegex(ValueError, "No target error logged for LeftToeBase"):
+            native.check_c5(rows)
+
+    def test_refuses_a_sliding_or_unanchored_or_airborne_hold(self):
+        rows = self.rows()
+        rows[2]["c6"]["soles_after_m"]["left"]["toe"] = [0.315, 0.10, 0.0]   # 1.5 cm off, 1.4 cm slide
+        with self.assertRaisesRegex(ValueError, "slides"):
+            native.check_c6(rows)
+        rows = self.rows()
+        rows[2]["c6"]["soles_after_m"]["left"]["toe"] = [0.30, 0.10, 0.05]  # 5 cm above its anchor
+        with self.assertRaisesRegex(ValueError, "off its anchor"):
+            native.check_c6(rows)
+        rows = self.rows()
+        rows[0]["c6"]["anchors_m"]["left_toe"] = None
+        with self.assertRaisesRegex(ValueError, "no anchor"):
+            native.check_c6(rows)
+        rows = self.rows()
+        rows[0]["c6"]["state"][0] = "airborne"
+        with self.assertRaisesRegex(ValueError, "airborne foot is held"):
+            native.check_c6(rows)
+
+    def test_a_raised_body_keeps_gemx_scale_for_the_targets(self):
+        rows = self.rows()
+        for r in rows:                                   # C6 lifted the whole body 4 cm
+            r["c6"]["root_change_m"] = [0.0, 0.0, 0.04]
+            r["rig_local_m"] = (np.asarray(r["rig_local_m"]) + [0.0, 0.0, 0.04]).tolist()
+        self.assertLess(native.check_c5(rows)["target_rebuild_mm"], 1e-9)
+
+
 class CheckPitchPlaybackTests(unittest.TestCase):
     """Native rotations on the pitch are rebuilt from the motion file and the motion record."""
 

@@ -1353,10 +1353,31 @@ void Editor::statusBar(float h) {
     ImGui::PopStyleColor();
 }
 
+#ifdef __APPLE__
+/// macOS's own file chooser (via AppleScript). Empty when cancelled.
+fs::path chooseOnMac() {
+    FILE* p = popen("osascript -e 'try' -e 'POSIX path of (choose file with prompt \"Open a video or a result\")' "
+                    "-e 'end try' 2>/dev/null",
+                    "r");
+    if (!p) return {};
+    std::string out;
+    char buf[1024];
+    while (std::fgets(buf, sizeof buf, p)) out += buf;
+    pclose(p);
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+}
+#endif
+
 void Editor::openDialog() {
     if (openPopup_) {
-        ImGui::OpenPopup("Open");
         openPopup_ = false;
+#ifdef __APPLE__
+        // The Mac's own chooser; a result folder can still be dropped on the window.
+        if (const fs::path chosen = chooseOnMac(); !chosen.empty()) dropped_ = chosen;
+        return;
+#endif
+        ImGui::OpenPopup("Open");
     }
     ImGui::SetNextWindowSize({560, 0});
     if (ImGui::BeginPopupModal("Open", nullptr, ImGuiWindowFlags_NoResize)) {

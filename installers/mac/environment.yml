@@ -1,0 +1,26 @@
+# Everything Kinetica needs on an Intel Mac, from conda-forge (free, no
+# account). Made by install.command into ~/Kinetica/env.
+#
+# PyTorch 2.10 is the version GEM-X was run with; pip stopped making Intel
+# Mac PyTorch after 2.2, but conda-forge still builds it (with Intel's MKL).
+# libopencv is OpenCV's C++ part only (with FFmpeg); Python's cv2 comes from
+# pip (requirements.txt), so the two do not clash.
+name: kinetica
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pytorch=2.10.0=cpu_mkl*
+  - numpy=2
+  - scipy
+  - libopencv=4.*=headless*
+  - ffmpeg=*=lgpl*
+  - eigen=3.4
+  - nlohmann_json>=3.11
+  - glfw>=3.3
+  - cmake>=3.20
+  - ninja
+  - pkg-config
+  - cxx-compiler
+  - c-compiler
+  - pip

@@ -1,0 +1,67 @@
+KINETICA FOR MAC
+================
+
+What you need
+-------------
+- A Mac with macOS 11 or newer. Made for an Intel Mac (e.g. Mac mini 2018);
+  Apple Silicon uses the same steps but has not been tested yet.
+- About 30 GB of free disk space and a good internet connection
+  (roughly 10 GB of downloads).
+- About an hour, most of it waiting. No account, login or payment.
+
+
+Install: the easy way (Terminal)
+--------------------------------
+1. Open Terminal (Cmd-Space, type Terminal, press Return).
+2. Type  bash  and a space, drag "Install Kinetica.command" from this
+   folder into the Terminal window, and press Return.
+
+Or, without this folder, paste this one line into Terminal and press Return:
+
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/mk017-hk/Kinetica-Engine/claude/m4-native-motion/installers/mac/install.command)"
+
+(Running it through Terminal avoids macOS's warning about files downloaded
+from the internet.)
+
+
+Install: double-click
+---------------------
+Double-click "Install Kinetica.command". The first time, macOS says it
+cannot check the file. Open System Settings > Privacy & Security, scroll
+down, click "Open Anyway" next to "Install Kinetica.command", and confirm.
+
+
+What happens
+------------
+1. If Apple's Command Line Tools are missing, macOS asks to install them
+   (free, about 1 GB). Click Install, wait, then run the installer again.
+2. It downloads Kinetica's code, a private copy of Python with PyTorch and
+   OpenCV (in ~/Kinetica, nothing system-wide), and builds the app.
+3. It downloads the models: YOLOX finds the people, GEM-X reads the 3D body
+   (about 7.5 GB).
+4. It makes faster copies of GEM-X (30-60 minutes, about 10 GB). To skip
+   this step:  bash "Install Kinetica.command" --no-fast
+5. It puts Kinetica in your Applications folder (the one in your home
+   folder) and shows it in Finder.
+
+If something goes wrong, the installer stops and says which step failed.
+Everything it printed is in ~/Kinetica/install.log. Running it again
+carries on from where it stopped.
+
+
+Using Kinetica
+--------------
+Open Kinetica (Spotlight: Cmd-Space, type Kinetica). Drop a video on the
+window, or File > Open. It finds the people; click the player to follow and
+press Enter. GEM-X then reads their body. On a 2018 Mac mini, expect several
+minutes for a 5-second clip; "Fast GEM-X (8-bit)" is about twice as fast.
+The result (a .glb game file, previews and logs) is saved next to the video
+in a folder called NAME_kinetica, and opens in the editor.
+
+Only use footage you have the right to use.
+
+
+Updating and removing
+---------------------
+Update: run "Install Kinetica.command" again.
+Remove: run "Uninstall Kinetica.command" (your videos and results are kept).

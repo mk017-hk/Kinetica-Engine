@@ -1,0 +1,22 @@
+# Python packages for GEM-X on an Intel Mac, installed by install.command
+# into ~/Kinetica/env on top of environment.yml (which brings PyTorch,
+# NumPy and SciPy). Pinned to the newest versions that still publish Intel
+# Mac (x86_64) builds for Python 3.12; the same set was run end to end on
+# Linux before release (see STATUS.md, "Mac installation pack").
+transformers==5.3.0
+tokenizers==0.22.2
+huggingface_hub==1.33.0
+safetensors==0.8.0
+py-soma-x==0.3.3
+warp-lang==1.9.1
+usd-core==26.11
+trimesh==5.2.5
+rtree==1.4.1
+cholespy==2.2.0
+einops==0.8.2
+pillow==12.3.0
+opencv-python-headless==4.14.0.94
+omegaconf==2.3.1
+onnx==1.23.2
+onnxscript==0.7.2
+onnxruntime==1.23.2

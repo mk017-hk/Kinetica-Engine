@@ -287,5 +287,29 @@ class OnnxManifestTest(unittest.TestCase):
             self.files()
 
 
+class OnnxProviderTest(unittest.TestCase):
+    """CoreML is skipped on an Intel Mac unless asked for."""
+
+    def providers(self, platform_name, machine, available, env=None):
+        import os
+        import types
+        from unittest import mock
+        fake_ort = types.SimpleNamespace(get_available_providers=lambda: available)
+        with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort}), \
+                mock.patch.object(gx.sys, "platform", platform_name), \
+                mock.patch("platform.machine", return_value=machine), \
+                mock.patch.dict(os.environ, env or {}, clear=False):
+            if not env:
+                os.environ.pop("KINETICA_ORT_COREML", None)
+            return gx.onnx_providers("cpu")
+
+    def test_intel_mac_uses_the_cpu(self):
+        both = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+        self.assertEqual(self.providers("darwin", "x86_64", both), ["CPUExecutionProvider"])
+        self.assertEqual(self.providers("darwin", "x86_64", both, {"KINETICA_ORT_COREML": "1"}), both)
+        self.assertEqual(self.providers("darwin", "arm64", both), both)
+        self.assertEqual(self.providers("linux", "x86_64", ["CPUExecutionProvider"]), ["CPUExecutionProvider"])
+
+
 if __name__ == "__main__":
     unittest.main()

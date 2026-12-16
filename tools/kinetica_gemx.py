@@ -48,6 +48,7 @@ import tempfile
 import time
 import json
 import math
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -441,7 +442,17 @@ def onnx_providers(device: str):
     available = ort.get_available_providers()
     wanted = (["CUDAExecutionProvider"] if device == "cuda" else []) + [
         "CoreMLExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
+    if intel_mac() and os.environ.get("KINETICA_ORT_COREML") != "1":
+        # CoreML on an Intel Mac has no Neural Engine to use, and GEM-X's 8-bit
+        # layers are not CoreML operations, so the CPU engine is used there.
+        # KINETICA_ORT_COREML=1 tries CoreML anyway.
+        wanted.remove("CoreMLExecutionProvider")
     return [p for p in wanted if p in available]
+
+
+def intel_mac() -> bool:
+    import platform
+    return sys.platform == "darwin" and platform.machine() == "x86_64"
 
 
 def onnx_backbone_files(folder: Path, sources: dict, precision="fp32"):

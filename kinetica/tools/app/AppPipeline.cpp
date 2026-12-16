@@ -246,7 +246,10 @@ void Pipeline::run() {
     bool ok = !failed_;
     if (ok) {
         startStage(Open);
-        cv::VideoCapture in(o.video.string());
+        // FFmpeg first: it is the backend that reports the rotation tag (on a
+        // Mac, OpenCV would otherwise pick AVFoundation, which does not).
+        cv::VideoCapture in;
+        if (!in.open(o.video.string(), cv::CAP_FFMPEG)) in.open(o.video.string());
         in.set(cv::CAP_PROP_ORIENTATION_AUTO, 0);
         const int turn = ((int(std::lround(in.get(cv::CAP_PROP_ORIENTATION_META))) % 360) + 360) % 360;
         if (!in.isOpened()) {

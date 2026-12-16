@@ -440,3 +440,107 @@ class CheckTransferTests(unittest.TestCase):
         rows[1]["rig"] = "c2"
         with self.assertRaisesRegex(ValueError, "native rig"):
             native.check_transfer(rows)
+
+
+class CheckPitchPlaybackTests(unittest.TestCase):
+    """Native rotations on the pitch are rebuilt from the motion file and the motion record."""
+
+    def setUp(self):
+        rng = np.random.default_rng(7)
+        joints, count = len(native.PUBLIC_PARENTS), 7
+        orient = native.rotation_matrices(rng.normal(size=(joints, 3)) * 0.7)
+        orient[0] = np.eye(3)
+        offsets = rng.normal(size=(joints, 3)) * 0.08
+        go = rng.normal(size=(count, 3)) * 0.5
+        pose = rng.normal(size=(count, 228)) * 0.3
+        transl = np.c_[rng.normal(size=(count, 2)) * 0.1, np.full(count, 30.0)]
+        local = native.native_local_rotations(go, pose, orient)
+        world = native.forward_kinematics(local, offsets, transl)
+        camera = world[:, 1:, :3, 3]
+        scale = 1.07
+        frames, placements, rows = [], [], []
+        raw_pitch = []
+        for t in range(count):
+            R = native.rotation_matrices(np.array([1.4 + 0.01 * t, -0.3, 0.2]))
+            centre = np.array([-10.0 + t, 40.0, 18.0])
+            k = 0.97 + 0.01 * t
+            frames.append({"frame": 500 + t, "joints_cam_m": camera[t].tolist(),
+                           "camera": {"world_to_camera": R.ravel().tolist(), "xyz_m": centre.tolist()},
+                           "soma_incam": {"global_orient": go[t].tolist(), "body_pose": pose[t].tolist(),
+                                          "transl": transl[t].tolist()}})
+            p = world[t, :, :3, 3]
+            pitch = scale * (p + p[1] * (k - 1)) @ R + centre
+            if t == 3:   # an uncalibrated frame: not placed, so a gap
+                placements.append({"frame": 500 + t, "placement": None})
+                continue
+            placements.append({"frame": 500 + t, "placement": {"joints_pitch_m": pitch[1:].tolist(),
+                                                               "depth_correction": k}})
+            raw_pitch.append(_matrix_to_wxyz(R.T[None] @ world[t, :, :3, :3]))
+            rows.append({"frame": 500 + t, "cut": t == 5, "native": {
+                "local_wxyz": None, "pitch_wxyz": None, "pitch_m": pitch.tolist(),
+                "check_vs_saved_mm": 0.0, "check_vs_placed_mm": 0.0}})
+        self.local = [_matrix_to_wxyz(local[r["frame"] - 500]) for r in rows]
+        self.raw_pitch = raw_pitch
+        self.doc = {"soma_rest": {"joint_orient": orient.reshape(-1, 9).tolist(), "rest_offsets_m": offsets.tolist()},
+                    "joint_names": native.NAMES, "frames": frames}
+        self.record = {"body_scale": scale, "frames": placements}
+        self.rows = rows
+        self.fill(self.rows)
+
+    def fill(self, rows):
+        """Signs continuous within each run (frames 500-502, 504, 505-506: a gap, then a cut)."""
+        runs = [(0, 3), (3, 4), (4, 6)]
+        for a, b in runs:
+            loc = _continuous(np.asarray(self.local[a:b]))
+            pit = _continuous(np.asarray(self.raw_pitch[a:b]))
+            for i in range(a, b):
+                rows[i]["native"]["local_wxyz"] = loc[i - a].tolist()
+                rows[i]["native"]["pitch_wxyz"] = pit[i - a].tolist()
+
+    def rows_copy(self):
+        return json.loads(json.dumps(self.rows))
+
+    def test_accepts_faithful_playback(self):
+        report = native.check_pitch_playback(self.doc, self.record, self.rows)
+        self.assertEqual(report["frames"], 6)
+        self.assertEqual(report["runs"], 3)
+        self.assertLess(report["pitch_m_mm_max"], 1e-6)
+        self.assertLess(report["placed_joints_mm_max"], 1e-6)
+        self.assertLess(report["pitch_wxyz_deg_max"], 1e-4)
+
+    def test_a_sign_may_reset_after_a_gap_or_cut_but_not_within_a_run(self):
+        rows = self.rows_copy()
+        for i in (3, 4):   # first frame after the gap, first frame of the cut's run
+            rows[i]["native"]["pitch_wxyz"] = [[-v for v in q] for q in rows[i]["native"]["pitch_wxyz"]]
+        rows[5]["native"]["pitch_wxyz"] = [[-v for v in q] for q in rows[5]["native"]["pitch_wxyz"]]
+        native.check_pitch_playback(self.doc, self.record, rows)
+        rows[1]["native"]["pitch_wxyz"][9] = [-v for v in rows[1]["native"]["pitch_wxyz"][9]]
+        with self.assertRaisesRegex(ValueError, "pitch_wxyz changes sign at frame 501, joint 9"):
+            native.check_pitch_playback(self.doc, self.record, rows)
+
+    def test_a_moved_joint_is_refused(self):
+        rows = self.rows_copy()
+        rows[2]["native"]["pitch_m"][20][1] += 0.0011
+        with self.assertRaisesRegex(ValueError, "pitch_m is 1.100 mm off at frame 502, joint 20"):
+            native.check_pitch_playback(self.doc, self.record, rows)
+
+    def test_a_turned_joint_is_refused(self):
+        rows = self.rows_copy()
+        q = np.asarray(rows[4]["native"]["pitch_wxyz"][30])
+        turn = np.array([np.cos(np.radians(0.1)), np.sin(np.radians(0.1)), 0, 0])   # 0.2 degrees
+        w1, x1, y1, z1 = turn
+        w2, x2, y2, z2 = q
+        rows[4]["native"]["pitch_wxyz"][30] = [w1*w2 - x1*x2 - y1*y2 - z1*z2, w1*x2 + x1*w2 + y1*z2 - z1*y2,
+                                               w1*y2 - x1*z2 + y1*w2 + z1*x2, w1*z2 + x1*y2 - y1*x2 + z1*w2]
+        with self.assertRaisesRegex(ValueError, "pitch_wxyz is 0.200 degrees off at frame 505, joint 30"):
+            native.check_pitch_playback(self.doc, self.record, rows)
+
+    def test_a_record_that_disagrees_with_the_camera_is_refused(self):
+        record = json.loads(json.dumps(self.record))
+        record["frames"][1]["placement"]["joints_pitch_m"][4][2] += 0.002
+        with self.assertRaisesRegex(ValueError, "2.000 mm from the placed joints at frame 501, joint 5"):
+            native.check_pitch_playback(self.doc, record, self.rows)
+
+    def test_a_missing_placed_frame_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "exactly the placed frames"):
+            native.check_pitch_playback(self.doc, self.record, self.rows_copy()[:-1])

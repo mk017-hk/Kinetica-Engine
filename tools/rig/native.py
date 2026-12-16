@@ -371,6 +371,95 @@ def transfer_bones():
     return exact, spanning
 
 
+def check_pitch_playback(document, record, rows):
+    """Rebuild native playback on the pitch (calibrated clips) and compare every logged value.
+
+    `document` is the motion file (with soma_rest and native SOMA
+    parameters), `record` the run's motion_record.json, and `rows` one dict
+    per placed frame: {"frame", "cut", "native"} taken from frames.jsonl.
+    Pitch joints come from the camera joints the same way the body lifter
+    places them: scale * (q + q_hips * (depth_correction - 1)) turned into
+    pitch axes plus the camera centre. They must match the logged pitch_m
+    and the record's placed joints to 1 mm; pitch_wxyz must be the camera
+    rotations turned into pitch axes to 0.1 degrees, with continuous signs
+    within each run of consecutive frames without a cut.
+    """
+    rest = document.get("soma_rest")
+    if rest is None:
+        raise ValueError("Native playback needs soma_rest in the motion file")
+    placed = {r["frame"]: r["placement"] for r in record["frames"] if r["placement"] is not None}
+    if sorted(placed) != [r["frame"] for r in rows]:
+        raise ValueError("Native pitch playback does not cover exactly the placed frames")
+    if not rows:
+        raise ValueError("No placed frames")
+    frames = {f["frame"]: f for f in document["frames"]}
+    joints = len(PUBLIC_PARENTS)
+    orient = np.asarray(rest["joint_orient"], dtype=np.float64).reshape(joints, 3, 3)
+    offsets = np.asarray(rest["rest_offsets_m"], dtype=np.float64)
+    picked = [frames[r["frame"]] for r in rows]
+    soma = [f["soma_incam"] for f in picked]
+    local = native_local_rotations([s["global_orient"] for s in soma], [s["body_pose"] for s in soma], orient)
+    world = forward_kinematics(local, offsets, [s["transl"] for s in soma])
+    camera = np.asarray([f["joints_cam_m"] for f in picked], dtype=np.float64)
+    frame_ids = [r["frame"] for r in rows]
+    saved_mm = np.linalg.norm(world[:, 1:, :3, 3] - camera, axis=-1).max(axis=1) * 1000
+    if not saved_mm.max() <= PLAYBACK_LIMIT_MM:
+        raise ValueError(f"Native rotations miss the saved joints by {saved_mm.max():.3f} mm "
+                         f"at frame {frame_ids[int(saved_mm.argmax())]}")
+    scale = record["body_scale"]
+    hips = 1 + document["joint_names"].index("Hips")
+    expect_p, expect_r = [], []
+    for i, f in enumerate(picked):
+        R = np.asarray(f["camera"]["world_to_camera"], dtype=np.float64).reshape(3, 3)
+        k = placed[f["frame"]]["depth_correction"]
+        p = world[i, :, :3, 3]
+        expect_p.append(scale * (p + p[hips] * (k - 1)) @ R + np.asarray(f["camera"]["xyz_m"], dtype=np.float64))
+        expect_r.append(R.T[None] @ world[i, :, :3, :3])
+    expect_p, expect_r = np.asarray(expect_p), np.asarray(expect_r)
+    record_p = np.asarray([placed[i]["joints_pitch_m"] for i in frame_ids], dtype=np.float64)
+    report = {"frames": len(rows), "saved_joints_mm_max": float(saved_mm.max())}
+    against_record = np.linalg.norm(expect_p[:, 1:] - record_p, axis=-1) * 1000
+    if not against_record.max() <= PLAYBACK_LIMIT_MM:
+        t, j = np.unravel_index(against_record.argmax(), against_record.shape)
+        raise ValueError(f"Rebuilt pitch joints are {against_record.max():.3f} mm from the placed joints "
+                         f"at frame {frame_ids[t]}, joint {j + 1}")
+    report["placed_joints_mm_max"] = float(against_record.max())
+    try:
+        logged_p = np.asarray([r["native"]["pitch_m"] for r in rows], dtype=np.float64)
+    except (KeyError, ValueError) as error:
+        raise ValueError("Native pitch_m is missing or ragged") from error
+    if logged_p.shape != expect_p.shape or not np.isfinite(logged_p).all():
+        raise ValueError(f"Native pitch_m should be {joints} finite points per frame, got {logged_p.shape}")
+    distance = np.linalg.norm(logged_p - expect_p, axis=-1) * 1000
+    if not distance.max() <= PLAYBACK_LIMIT_MM:
+        t, j = np.unravel_index(distance.argmax(), distance.shape)
+        raise ValueError(f"Native pitch_m is {distance.max():.3f} mm off at frame {frame_ids[t]}, joint {j}")
+    report["pitch_m_mm_max"] = float(distance.max())
+    # Signs are continuous within runs of consecutive frames without a cut.
+    runs, start = [], 0
+    for i in range(1, len(rows) + 1):
+        if i == len(rows) or frame_ids[i] != frame_ids[i - 1] + 1 or rows[i].get("cut"):
+            runs.append((start, i))
+            start = i
+    for name, expect in (("local_wxyz", local), ("pitch_wxyz", expect_r)):
+        angles = []
+        for a, b in runs:
+            q = _unit_quaternions(rows[a:b], name, joints, frame_ids[a:b])
+            angles.append(rotation_angle_deg(matrices_from_wxyz(q), expect[a:b]))
+        angle = np.concatenate(angles)
+        if not angle.max() <= PLAYBACK_LIMIT_DEG:
+            t, j = np.unravel_index(angle.argmax(), angle.shape)
+            raise ValueError(f"Native {name} is {angle.max():.3f} degrees off at frame {frame_ids[t]}, joint {j}")
+        report[f"{name}_deg_max"] = float(angle.max())
+    report["runs"] = len(runs)
+    for r, mm, placed_mm in zip(rows, saved_mm, against_record.max(axis=1)):
+        if not abs(r["native"].get("check_vs_saved_mm", -1) - mm) <= 0.01:
+            raise ValueError(f"Native check_vs_saved_mm disagrees with the rebuilt joints at frame {r['frame']}")
+        if not abs(r["native"].get("check_vs_placed_mm", -1) - placed_mm) <= 0.01:
+            raise ValueError(f"Native check_vs_placed_mm disagrees with the rebuilt joints at frame {r['frame']}")
+    return report
+
+
 def check_transfer(rows):
     """Bone directions of the transferred rig against native playback.
 
@@ -381,7 +470,8 @@ def check_transfer(rows):
     if not rows or any(r.get("rig") != "native" or "native" not in r for r in rows):
         raise ValueError("Every frame needs a native rig and native playback")
     rig = np.asarray([r["rig_local_m"] for r in rows], dtype=np.float64)
-    src = np.asarray([r["native"]["upright_m"] for r in rows], dtype=np.float64)
+    key = "upright_m" if "upright_m" in rows[0]["native"] else "pitch_m"
+    src = np.asarray([r["native"][key] for r in rows], dtype=np.float64)
     if rig.shape != (len(rows), 22, 3) or src.shape[1:] != (len(PUBLIC_PARENTS), 3):
         raise ValueError("Unexpected rig or native shapes")
     frame_ids = [r["frame"] for r in rows]

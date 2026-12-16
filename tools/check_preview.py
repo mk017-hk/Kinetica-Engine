@@ -24,6 +24,8 @@ def check(directory, motion=None, require_native=False):
     upright = {}
     body_only = None
     rig_samples = []
+    record = None
+    pitch_rows = []   # calibrated native playback, one per placed frame
     if motion is not None:
         document = json.loads(motion.read_text(encoding="utf-8"))
         samples = document["frames"]
@@ -118,6 +120,10 @@ def check(directory, motion=None, require_native=False):
                     require(body["placed"] == expected.pop(frame) == row["calibrated"],
                             f"Incorrect body placement at {frame}")
                     if body["placed"]:
+                        if "native" in body:
+                            pitch_rows.append({"frame": frame, "cut": row["cut"], "native": body["native"],
+                                               "rig": body.get("rig"), "rig_local_m": body.get("rig_local_m"),
+                                               "rig_rotations_wxyz": body.get("rig_rotations_wxyz")})
                         joints = body["kinetica22_xyz_m"]
                         require(len(joints) == 22 and all(len(j) == 3 and all(
                             math.isfinite(v) for v in j) for j in joints),
@@ -195,7 +201,25 @@ def check(directory, motion=None, require_native=False):
             except ValueError as error:
                 raise ValueError(f"Native playback: {error}") from error
         return dict(**counts, fps=fps, body_only=True)
-    require(not require_native, "Native playback is body-only so far")
+    if require_native or pitch_rows:
+        require(document is not None and record is not None,
+                "Checking native playback on the pitch needs --motion and the run's motion_record.json")
+        require(pitch_rows and len(pitch_rows) == placed, "Native playback is missing on placed frames")
+        try:
+            counts["native_check"] = native.check_pitch_playback(document, record, pitch_rows)
+            counts["transfer_check"] = native.check_transfer(pitch_rows)
+        except ValueError as error:
+            raise ValueError(f"Native playback: {error}") from error
+        # The rig's rotations keep their sign within each unbroken run.
+        start = 0
+        for i in range(1, len(pitch_rows) + 1):
+            if (i == len(pitch_rows) or pitch_rows[i]["frame"] != pitch_rows[i - 1]["frame"] + 1
+                    or pitch_rows[i]["cut"]):
+                q = np.asarray([r["rig_rotations_wxyz"] for r in pitch_rows[start:i]], dtype=float)
+                flips = native.negative_steps(q)
+                require(not flips, f"rig_rotations_wxyz changes sign at frame "
+                        f"{pitch_rows[start + flips[0][0]]['frame'] if flips else ''}")
+                start = i
     require(errors, "No lifted poses")
     if motion is not None:
         require(not expected and placed, "Missing motion frames or no placed body")

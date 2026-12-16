@@ -1,9 +1,15 @@
 #include "../tools/HandFit.h"
 #include "../tools/PlayerModel.h"
 #include <gtest/gtest.h>
+#include <filesystem>
 
 namespace {
 using namespace preview::hands;
+
+std::string playerPath() {
+    auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+    return (root / "assets/player_model/player_rigged.glb").string();
+}
 
 TEST(HandFit, AnatomicalAxesRoundTripAndLimitsMirror) {
     for (int sign : {1, -1}) {
@@ -21,7 +27,7 @@ TEST(HandFit, AnatomicalAxesRoundTripAndLimitsMirror) {
 }
 
 TEST(HandFit, OnlyLeftIndexCurlsTowardPalmAndSegmentLengthsStayFixed) {
-    preview::PlayerModel model("assets/player_model/player_rigged.glb", preview::RigMode::Constrained,
+    preview::PlayerModel model(playerPath(), preview::RigMode::Constrained,
                                preview::Skinning::DualQuaternion);
     const auto rig = model.rigProfile();
     ASSERT_EQ(rig.names.size(), 54u);
@@ -50,7 +56,7 @@ TEST(HandFit, OnlyLeftIndexCurlsTowardPalmAndSegmentLengthsStayFixed) {
 }
 
 TEST(HandFit, InvisibleHandKeepsItsParentTurnAndRollUsesTheForearm) {
-    preview::PlayerModel model("assets/player_model/player_rigged.glb");
+    preview::PlayerModel model(playerPath());
     auto rig = model.rigProfile();
     std::vector<hm::skeleton::JointLink> links(54);
     for (int i = 0; i < 54; ++i)
@@ -78,7 +84,7 @@ TEST(HandFit, InvisibleHandKeepsItsParentTurnAndRollUsesTheForearm) {
     EXPECT_LT((repeat.pose.wrist - result.pose.wrist).norm(), 1e-6);
 }
 TEST(HandFit, PictureFitNeedsSizeAndConfidenceAndLowersError) {
-    preview::PlayerModel model("assets/player_model/player_rigged.glb");
+    preview::PlayerModel model(playerPath());
     auto rig = model.rigProfile();
     std::vector<hm::skeleton::JointLink> links(54);
     for (int i = 0; i < 54; ++i)

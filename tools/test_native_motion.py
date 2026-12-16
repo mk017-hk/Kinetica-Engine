@@ -197,6 +197,33 @@ class CompareNativeTests(unittest.TestCase):
         directions = np.broadcast_to(bone, (20, 3))
         np.testing.assert_allclose(self.c.twist_track(frames, directions), 12.0 * np.arange(20), atol=1e-9)
 
+    def test_head_is_measured_about_an_explicit_head_axis(self):
+        # Native and C2 heads both turn 0..40 degrees about the head's up axis
+        # while the neck stays still. The neck link shows no twist; the head does.
+        rng = np.random.default_rng(1)
+        n_pos = rng.normal(size=(78, 3))
+        head, end = native.NAMES.index("Head") + 1, native.NAMES.index("HeadEnd") + 1
+        n_pos[end] = n_pos[head] + [0, 0, 0.2]                # head-up is pitch +z here
+        c_pos = rng.normal(size=(22, 3))
+        model_to_pitch = self.about([1, 0, 0], 90)            # model +Y onto pitch +Z
+        rows = []
+        for t in range(9):
+            yaw = self.about([0, 0, 1], 5.0 * t)
+            n_rot = np.broadcast_to(np.eye(3), (78, 3, 3)).copy()
+            n_rot[head] = yaw
+            c_rot = np.broadcast_to(model_to_pitch, (22, 3, 3)).copy()
+            c_rot[5] = yaw @ model_to_pitch                    # Kinetica joint 5 is Head
+            rows.append({"frame": t, "native": {"upright_wxyz": _matrix_to_wxyz(n_rot).tolist(),
+                                                "upright_m": n_pos.tolist(), "check_vs_saved_mm": 0.0},
+                         "rig_rotations_wxyz": _matrix_to_wxyz(c_rot).tolist(), "rig_local_m": c_pos.tolist()})
+        report = self.c.compare(rows)["bones"]
+        head_row = report[self.c.HEAD]
+        self.assertAlmostEqual(head_row["native_twist_range_deg"], 40.0, places=6)
+        self.assertAlmostEqual(head_row["c2_twist_range_deg"], 40.0, places=6)
+        self.assertLess(head_row["c2_minus_native_twist_deg"]["max"], 1e-6)
+        self.assertAlmostEqual(report["Neck->Head"]["native_twist_range_deg"], 0.0, places=6)
+        self.assertIn("not head roll", report["Neck->Head"]["note"])
+
     def test_swing_alone_is_not_twist(self):
         frames, directions = [], []
         for t in range(15):

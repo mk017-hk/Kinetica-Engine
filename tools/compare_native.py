@@ -11,6 +11,13 @@ relative to its parent bone (Hips: relative to the upright axes, i.e. the
 body's heading), is measured the same way: the bone's frame is carried from frame 0 by the
 shortest swing onto the new bone direction, and what remains is turning
 about the bone. Bind conventions cancel, so the two tracks are comparable.
+"Neck->Head" is the Neck joint's twist about the neck link (SOMA Neck1 to
+Head), i.e. neck twist, not head roll. The head itself is measured
+separately as "Head (about head-up)": the Head joint's rotation relative to
+the chest, about an explicit head axis. Native uses Head to HeadEnd; C2,
+which has no head-end joint, uses its Head frame's model up axis (glTF +Y,
+which the rig refuses to load otherwise) carried by the logged rotation.
+
 Also reported: frame-to-frame angular jumps of the same parent-relative frames, twist reversals and link
 length change, with distributions and the worst frame IDs. Only NumPy.
 """
@@ -42,6 +49,8 @@ BONES = [("Hips", "Spine"), ("Spine2", "Neck"), ("Neck", "Head"),
 PARENT = {"Spine2": "Spine1", "Neck": "Spine2", "LeftArm": "LeftShoulder", "LeftForeArm": "LeftArm",
           "RightArm": "RightShoulder", "RightForeArm": "RightArm", "LeftUpLeg": "Hips", "LeftLeg": "LeftUpLeg",
           "LeftFoot": "LeftLeg", "RightUpLeg": "Hips", "RightLeg": "RightUpLeg", "RightFoot": "RightLeg"}
+MODEL_UP = np.array([0.0, 1.0, 0.0])   # the C2 player model's rest up axis (glTF +Y)
+HEAD = "Head (about head-up)"
 REVERSAL_DEG = 5.0   # a twist reversal: velocity changes sign, both sides faster than this per frame
 
 
@@ -114,14 +123,28 @@ def compare(rows):
     c_pos = np.array([r["rig_local_m"] for r in rows])
     bones = {}
     worst_frames = {}
-    for joint, child in BONES:
-        nj, nc = public[SOMA_OF[k[joint]]], public[SOMA_OF[k[child]]]
-        n_frame, c_frame = n_rot[:, nj], c_rot[:, k[joint]]
-        n_dir, c_dir = n_pos[:, nc] - n_pos[:, nj], c_pos[:, k[child]] - c_pos[:, k[joint]]
-        if joint != "Hips":
+    for joint, child in BONES + [(HEAD, None)]:
+        if joint == HEAD:
+            # The head about its own up axis, relative to the chest (Spine2).
+            nj, nc = public["Head"], public["HeadEnd"]
+            n_frame, c_frame = n_rot[:, nj], c_rot[:, k["Head"]]
+            n_dir = n_pos[:, nc] - n_pos[:, nj]
+            c_dir = c_frame @ MODEL_UP
+            parent_n, parent_c = public[SOMA_OF[k["Spine2"]]], k["Spine2"]
+            n_len = c_len = None
+        else:
+            nj, nc = public[SOMA_OF[k[joint]]], public[SOMA_OF[k[child]]]
+            n_frame, c_frame = n_rot[:, nj], c_rot[:, k[joint]]
+            n_dir, c_dir = n_pos[:, nc] - n_pos[:, nj], c_pos[:, k[child]] - c_pos[:, k[joint]]
+            n_len = np.linalg.norm(n_dir, axis=-1)
+            c_len = np.linalg.norm(c_dir, axis=-1)
+            parent_n = parent_c = None
+            if joint != "Hips":
+                parent_n, parent_c = public[SOMA_OF[k[PARENT[joint]]]], k[PARENT[joint]]
+        if parent_n is not None:
             # Twist relative to the parent bone, so turning the whole body
             # (or the upper arm, for the forearm) does not count as twist.
-            np_, cp = public[SOMA_OF[k[PARENT[joint]]]], k[PARENT[joint]]
+            np_, cp = parent_n, parent_c
             n_frame = np.swapaxes(n_rot[:, np_], -1, -2) @ n_frame
             c_frame = np.swapaxes(c_rot[:, cp], -1, -2) @ c_frame
             n_dir = (np.swapaxes(n_rot[:, np_], -1, -2) @ n_dir[..., None])[..., 0]
@@ -129,9 +152,7 @@ def compare(rows):
         native_twist = twist_track(n_frame, n_dir)
         c2_twist = twist_track(c_frame, c_dir)
         difference = c2_twist - native_twist
-        n_len = np.linalg.norm(n_pos[:, nc] - n_pos[:, nj], axis=-1)
-        c_len = np.linalg.norm(c_pos[:, k[child]] - c_pos[:, k[joint]], axis=-1)
-        name = f"{joint}->{child}"
+        name = joint if child is None else f"{joint}->{child}"
         bones[name] = {
             "native_twist_range_deg": round(float(np.ptp(native_twist)), 2),
             "c2_twist_range_deg": round(float(np.ptp(c2_twist)), 2),
@@ -140,9 +161,12 @@ def compare(rows):
             "c2_jump_deg": summary(jumps(c_frame), ids[1:]),
             "native_twist_reversal_frames": [int(ids[i]) for i in reversals(native_twist)],
             "c2_twist_reversal_frames": [int(ids[i]) for i in reversals(c2_twist)],
-            "native_length_change_mm": round(float(np.ptp(n_len) * 1000), 4),
-            "c2_length_change_mm": round(float(np.ptp(c_len) * 1000), 4),
         }
+        if n_len is not None:
+            bones[name]["native_length_change_mm"] = round(float(np.ptp(n_len) * 1000), 4)
+            bones[name]["c2_length_change_mm"] = round(float(np.ptp(c_len) * 1000), 4)
+        if joint == "Neck":
+            bones[name]["note"] = "neck twist about the neck link, not head roll"
         worst_frames[name] = bones[name]["c2_minus_native_twist_deg"]["worst_frame"]
     return {"frames": [int(ids[0]), int(ids[-1])], "count": len(ids), "bones": bones,
             "native_check_vs_saved_mm_max": float(max(r["native"]["check_vs_saved_mm"] for r in rows)),

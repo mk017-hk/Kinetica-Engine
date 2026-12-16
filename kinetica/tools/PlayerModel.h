@@ -64,6 +64,8 @@ struct PosedModel {
     /// HeadTop, LeftHandEnd, RightHandEnd, LeftToeEnd, RightToeEnd).
     std::array<cv::Vec3d, 5> ends{};
     std::array<bool, hm::JOINT_COUNT> shown{};         ///< as in the targets
+    /// Each bone's rotation from the model's rest axes to the posed axes.
+    std::array<cv::Matx33d, hm::JOINT_COUNT> rotations{};
 };
 
 /// A textured character with Kinetica's 22-joint skeleton, read from a .glb

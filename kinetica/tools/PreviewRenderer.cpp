@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <sstream>
 
 namespace preview {
@@ -116,6 +117,12 @@ void fullSkeleton(cv::Mat& panel, const MotionHero& hero, Map project, bool larg
         if (hero.planted[k]) {
             cv::circle(panel, project(feet[k]), large ? 10 : 6, mint, 2, cv::LINE_AA);
         }
+    if constexpr (requires(const Map& m, const Vec3& v) { { m.at(v) } -> std::convertible_to<Point>; })
+        for (const auto& [a, b] : large ? hero.twistMarks : decltype(hero.twistMarks){}) {
+            const auto pa = project.at(a), pb = project.at(b);
+            cv::line(panel, pa, pb, ink, 5, cv::LINE_AA);
+            cv::line(panel, pa, pb, amber, 3, cv::LINE_AA);
+        }
 }
 
 /// The 22 joints as COCO-17 pixels, for sampling the kit colours.
@@ -214,6 +221,7 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
         const MotionHero& m;
         BodyView view;
         Point operator()(int j) const { return bodyPoint(m.body.joints[j], view); }
+        Point at(const Vec3& p) const { return bodyPoint(p, view); }
         std::optional<Point> endpoint(const std::optional<Vec3>& p) const {
             return p ? std::optional(bodyPoint(*p, view)) : std::nullopt;
         }
@@ -237,7 +245,8 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
             cv::line(close, bodyPoint({-2.5, a, 0}), bodyPoint({2.5, a, 0}), c, 1, cv::LINE_AA);
         }
         fullSkeleton(close, *motion, Projection{*motion, bodyView}, true);
-        text(close, bodyOnly ? "Hip-centred   o estimated plant" : "0.5 m grid   o planted", {14, 448}, .48, muted);
+        text(close, motion->nativePose ? "Native rotations   - twist marks"
+                    : bodyOnly ? "Hip-centred   o estimated plant" : "0.5 m grid   o planted", {14, 448}, .48, muted);
     } else if (hero)
         detail(close, *hero);
     else
@@ -286,7 +295,7 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
             text(out, value, {x, 898}, .92, light, 2);
         };
         metric(24, "SOURCE", "GEM-X");
-        metric(340, "RIG INPUT", "22 joints");
+        metric(340, "RIG INPUT", motion->nativePose ? "Native rotations" : "22 joints");
         metric(640, "BODY MODEL HEIGHT", fixed(motion->standingHeight) + " m");
         metric(960, "REFERENCE", "Hips");
         cv::line(out, {24, 930}, {1224, 930}, Scalar(79, 64, 50));

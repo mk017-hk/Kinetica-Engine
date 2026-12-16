@@ -5,6 +5,7 @@
 #include "Kinetica/pose/PlayerDetector.h"
 #include "Kinetica/pose/PoseTracker.h"
 #include "Kinetica/pose/SinglePoseEstimator.h"
+#include "Kinetica/skeleton/NativePose.h"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/imgproc.hpp>
@@ -32,6 +33,7 @@ struct Args {
     int start = 0, count = 0, focus = -1;
     int workers = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
     bool render = true, requireCuda = false, useGrass = true, bodyInput = false;
+    bool nativePose = false;   ///< --pose native: play GEM-X's own rotations
 };
 
 Args parse(int argc, char** argv) {
@@ -59,6 +61,8 @@ Args parse(int argc, char** argv) {
             args.motion = value;
         else if (flag == "--rig" && (value == "c1" || value == "c2"))
             args.rig = value == "c1" ? preview::RigMode::Fixed : preview::RigMode::Constrained;
+        else if (flag == "--pose" && (value == "native" || value == "positions"))
+            args.nativePose = value == "native";
         else if (flag == "--player-model")
             args.playerModel = value;
         else {
@@ -163,6 +167,124 @@ void posePlayer(preview::MotionHero& h, const preview::PlayerModel& model, json&
     record["rig"] = model.mode() == preview::RigMode::Fixed ? "c1" : "c2";
     auto& joints = record["rig_local_m"] = json::array();
     for (const auto& p : h.posed->joints) joints.push_back({p[0], p[1], p[2]});
+    // Each bone's rotation from the model's rest axes, {w, x, y, z}, so the
+    // rig's estimated twist can be compared with native rotations.
+    auto& rotations = record["rig_rotations_wxyz"] = json::array();
+    for (const auto& r : h.posed->rotations) {
+        Eigen::Matrix3d m;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) m(a, b) = r(a, b);
+        const auto q = hm::skeleton::toWxyz(Eigen::Quaterniond(m).normalized());
+        rotations.push_back({q[0], q[1], q[2], q[3]});
+    }
+}
+
+/// GEM-X's own rotations played on SOMA's skeleton, checked against the
+/// joints the file saved, and turned into the same upright axes.
+struct NativePlayback {
+    hm::skeleton::NativeRest rest;
+    std::vector<std::vector<Eigen::Quaterniond>> local;     ///< [frame][public joint], signs continuous
+    std::vector<std::vector<Eigen::Vector3d>> upright;      ///< [frame][public joint]
+    std::vector<std::vector<Eigen::Matrix3d>> uprightRotation;
+    std::vector<double> checkMm;                            ///< worst joint vs joints_cam_m
+    std::vector<double> levellingMm;                        ///< worst residual of the levelling
+    std::size_t signFlips = 0;
+    bool levellingRecovered = false;                        ///< older file: fitted, not saved
+    /// Bones that get a twist mark, with the local axis drawn across them.
+    std::vector<std::pair<int, int>> marks;                 ///< public joint, axis column
+};
+
+NativePlayback nativePlayback(const BodyMotion& motion) {
+    if (!motion.hasNative)
+        throw std::runtime_error("--pose native needs GEM-X's native rotations, which this motion file lacks. "
+                                 "Regenerate it with tools/kinetica_gemx.py, or play it with --pose positions");
+    if (!motion.somaRest)
+        throw std::runtime_error("--pose native needs SOMA's rest skeleton (soma_rest), which files written "
+                                 "before it was saved lack. Regenerate with tools/kinetica_gemx.py");
+    NativePlayback n;
+    const auto& r = *motion.somaRest;
+    n.rest.parents = r.parents;
+    for (std::size_t j = 0; j < r.parents.size(); ++j) {
+        Eigen::Matrix3d o;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) o(a, b) = r.orient[j][static_cast<std::size_t>(a * 3 + b)];
+        n.rest.orient.push_back(o);
+        n.rest.offsets.emplace_back(r.offsets[j][0], r.offsets[j][1], r.offsets[j][2]);
+    }
+    if (const auto why = n.rest.problem(); !why.empty()) throw std::runtime_error("Native skeleton: " + why);
+    for (const auto& f : motion.frames) {
+        const auto& s = *f.native;
+        n.local.push_back(hm::skeleton::nativeLocalRotations(n.rest, s.globalOrient, s.bodyPose.data(), s.bodyPose.size()));
+    }
+    n.signFlips = hm::skeleton::keepQuaternionSignsContinuous(n.local);
+    for (std::size_t t = 0; t < motion.frames.size(); ++t) {
+        const auto& f = motion.frames[t];
+        const auto& s = *f.native;
+        const auto world = hm::skeleton::forwardKinematics(n.rest, n.local[t], {s.transl[0], s.transl[1], s.transl[2]});
+        double worst = 0;
+        std::vector<Eigen::Vector3d> camera, saved, upright;
+        for (std::size_t j = 0; j < f.jointsCamera.size(); ++j) {
+            const auto& q = f.jointsCamera[j];
+            camera.push_back(world[j + 1].translation());
+            saved.emplace_back(q[0], q[1], q[2]);
+            worst = std::max(worst, (camera.back() - saved.back()).norm());
+            const auto& u = f.jointsUpright[j];
+            upright.emplace_back(u[0], u[1], u[2]);
+        }
+        if (!(worst <= 1e-3))
+            throw std::runtime_error("Native rotations disagree with the saved joints by " + std::to_string(worst * 1000) +
+                                     " mm at frame " + std::to_string(f.frame) + " (limit 1 mm)");
+        n.checkMm.push_back(worst * 1000);
+        Eigen::Matrix3d level;
+        Eigen::Vector3d offset;
+        if (f.uprightFromCamera) {
+            for (int a = 0; a < 3; ++a) {
+                for (int b = 0; b < 3; ++b) level(a, b) = f.uprightFromCamera->rotation[static_cast<std::size_t>(a * 3 + b)];
+                offset[a] = f.uprightFromCamera->offset[static_cast<std::size_t>(a)];
+            }
+        } else {
+            // Older files: recover the levelling as the rigid motion between
+            // the two saved copies of the same joints, and check it.
+            const auto fit = hm::skeleton::fitRigid(saved, upright);
+            if (!fit) throw std::runtime_error("Cannot recover the levelling at frame " + std::to_string(f.frame));
+            level = fit->rotation;
+            offset = fit->translation;
+            n.levellingRecovered = true;
+        }
+        double residual = 0;
+        for (std::size_t j = 0; j < saved.size(); ++j)
+            residual = std::max(residual, (level * saved[j] + offset - upright[j]).norm());
+        if (!(residual <= 1e-3))
+            throw std::runtime_error("The levelling does not match the upright joints at frame " + std::to_string(f.frame) +
+                                     " (" + std::to_string(residual * 1000) + " mm)");
+        n.levellingMm.push_back(residual * 1000);
+        std::vector<Eigen::Vector3d> up(world.size());
+        std::vector<Eigen::Matrix3d> rot(world.size());
+        for (std::size_t j = 0; j < world.size(); ++j) {
+            up[j] = level * world[j].translation() + offset;
+            rot[j] = level * world[j].linear();
+        }
+        n.upright.push_back(std::move(up));
+        n.uprightRotation.push_back(std::move(rot));
+    }
+    // Mark the axis most across each bone at rest, so the mark shows twist.
+    const auto& names = somaJointNames();
+    const auto publicOf = [&](const char* name) {
+        for (std::size_t i = 0; i < names.size(); ++i)
+            if (names[i] == name) return static_cast<int>(i) + 1;
+        throw std::runtime_error(std::string("SOMA has no ") + name);
+    };
+    const std::pair<const char*, const char*> bones[] = {
+        {"LeftArm", "LeftForeArm"}, {"RightArm", "RightForeArm"}, {"LeftForeArm", "LeftHand"},
+        {"RightForeArm", "RightHand"}, {"LeftShin", "LeftFoot"}, {"RightShin", "RightFoot"},
+        {"LeftFoot", "LeftToeBase"}, {"RightFoot", "RightToeBase"}, {"Head", "HeadEnd"}};
+    for (const auto& [joint, child] : bones) {
+        const Eigen::Vector3d along = n.rest.offsets[static_cast<std::size_t>(publicOf(child))].cwiseAbs();
+        int column = 0;
+        along.minCoeff(&column);
+        n.marks.emplace_back(publicOf(joint), column);
+    }
+    return n;
 }
 
 int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFile, const preview::PlayerModel* model) {
@@ -200,6 +322,15 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
     log.open(measurements);
     std::cout << "Body-only motion: frames " << first << "-" << last
               << ". No pitch camera, so no position, speed or foot-slide check.\n";
+    std::optional<NativePlayback> native;
+    if (args.nativePose) {
+        native = nativePlayback(motion);
+        std::cout << "Native rotations: worst " << *std::max_element(native->checkMm.begin(), native->checkMm.end())
+                  << " mm from the saved joints over " << native->checkMm.size() << " frames; "
+                  << native->signFlips << " quaternion signs made continuous; levelling "
+                  << (native->levellingRecovered ? "recovered by rigid fit" : "as saved") << ", worst "
+                  << *std::max_element(native->levellingMm.begin(), native->levellingMm.end()) << " mm\n";
+    }
     const ShotCamera noCamera;
     const CameraFrame view{};
     cv::Mat frame;
@@ -217,7 +348,12 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         h.bodyOnly = true;
         h.standingHeight = motion.restStandingHeight;
         // x points away from the broadcast camera, so the 3D views look from its side.
+        const std::size_t t = next - 1;
         const auto body = [&](std::size_t i) {
+            if (native) {
+                const auto& p = native->upright[t][i + 1];
+                return Vec3(static_cast<float>(p.x()), static_cast<float>(p.y()), static_cast<float>(p.z()));
+            }
             const auto& p = source.jointsUpright[i];
             return Vec3(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
         };
@@ -246,6 +382,30 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                 if (motion.contactJoints[c] == feet[k] && source.contact[c] >= 0.5f) h.planted[static_cast<std::size_t>(k)] = true;
         json record{{"frame", index}, {"time_s", index / fps}, {"calibrated", false}, {"body_only", true},
                     {"box_px", box(source.box)}, {"joints_body_m", joints}};
+        if (native) {
+            h.nativePose = true;
+            for (const auto& [joint, column] : native->marks) {
+                const auto& p = native->upright[t][static_cast<std::size_t>(joint)];
+                const Eigen::Vector3d e = p + 0.09 * native->uprightRotation[t][static_cast<std::size_t>(joint)].col(column);
+                h.twistMarks.emplace_back(Vec3(float(p.x()), float(p.y()), float(p.z())),
+                                          Vec3(float(e.x()), float(e.y()), float(e.z())));
+            }
+            json local = json::array(), world = json::array(), positions = json::array();
+            for (std::size_t j = 0; j < native->local[t].size(); ++j) {
+                const auto q = hm::skeleton::toWxyz(native->local[t][j]);
+                local.push_back({q[0], q[1], q[2], q[3]});
+                const auto w = hm::skeleton::toWxyz(Eigen::Quaterniond(native->uprightRotation[t][j]).normalized());
+                world.push_back({w[0], w[1], w[2], w[3]});
+                const auto& p = native->upright[t][j];
+                positions.push_back({p.x(), p.y(), p.z()});
+            }
+            record["native"] = {{"joints", "SOMA public skeleton, virtual Root first"},
+                                {"local_wxyz", std::move(local)},
+                                {"upright_wxyz", std::move(world)},
+                                {"upright_m", std::move(positions)},
+                                {"check_vs_saved_mm", native->checkMm[t]},
+                                {"levelling", native->levellingRecovered ? "recovered" : "saved"}};
+        }
         if (model) posePlayer(h, *model, record);
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
@@ -407,12 +567,16 @@ int run(const Args& args) {
                   << " triangles, " << playerModel->height() << " m tall at rest\n";
     }
     std::optional<Motion> motion;
+    if (args.nativePose && args.motion.empty()) throw std::runtime_error("--pose native needs --motion");
     if (!args.motion.empty()) {
         std::string why;
         json sourceFile;
         auto source = loadBodyMotion(args.motion, &why, &sourceFile);
         if (!source) throw std::runtime_error(why);
         if (source->bodyOnly) return runBodyOnly(args, *source, sourceFile, playerModel.get());
+        if (args.nativePose)
+            throw std::runtime_error("--pose native plays body-only motion so far. Calibrated pitch playback "
+                                     "of native rotations is not built yet; use --pose positions");
         motion = placeMotion(std::move(*source), std::move(sourceFile));
     }
 #ifndef HM_HAS_ONNXRUNTIME
@@ -765,7 +929,7 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2] [--pose positions|native]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {

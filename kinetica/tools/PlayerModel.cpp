@@ -804,6 +804,7 @@ PosedModel PlayerModel::pose(const PoseTargets& targets) const {
     PosedModel out;
     out.joints = pose.joints;
     out.ends = pose.ends;
+    out.rotations = pose.rotations;
     out.shown = targets.shown;
 
     std::array<cv::Matx34d, hm::JOINT_COUNT> skinning;

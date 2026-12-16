@@ -37,6 +37,10 @@ struct MotionHero {
     /// `ground` and `speed` mean nothing and the overhead view stays empty.
     bool bodyOnly = false;
     std::optional<PosedModel> posed;  ///< same rig output as the measurements
+    /// Native playback (--pose native): short marks across chosen bones, in
+    /// the same axes as `body`, that turn with the bone's measured twist.
+    std::vector<std::pair<hm::Vec3, hm::Vec3>> twistMarks;
+    bool nativePose = false;
 };
 
 constexpr int width = 1920, height = 1080;

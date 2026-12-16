@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <random>
@@ -23,7 +24,7 @@ namespace {
 
 struct Proportions {
     double thigh = 0.45, shin = 0.43, upperArm = 0.30, foreArm = 0.27, armAngleDeg = 0.0;  // 0 = T-pose
-    bool twistBone = false, fingers = false, randomBind = false;
+    bool twistBone = false, fingers = false, randomBind = false, twoNeckJoints = false;
     Matrix3d axes = Matrix3d::Identity();   ///< columns: forward, left, up in rig axes
     unsigned seed = 1;
 };
@@ -51,8 +52,14 @@ RigProfile humanoid(const Proportions& p) {
     add("Hips", "", {0, 0, h}, Vector3d(0, 0, h + 0.1));
     add("Spine", "Hips", {0, 0, h + 0.1}, Vector3d(0, 0, h + 0.3));
     add("Chest", "Spine", {0, 0, h + 0.3}, Vector3d(0, 0, h + 0.5));
-    add("Neck", "Chest", {0, 0, h + 0.5}, Vector3d(0, 0, h + 0.6));
-    add("Head", "Neck", {0, 0, h + 0.6}, Vector3d(0, 0, h + 0.82));
+    if (p.twoNeckJoints) {   // like SOMA: Neck, Neck2, Head
+        add("Neck", "Chest", {0, 0, h + 0.5}, Vector3d(0.01, 0, h + 0.55));
+        add("Neck2", "Neck", {0.01, 0, h + 0.55}, Vector3d(0, 0, h + 0.6));
+        add("Head", "Neck2", {0, 0, h + 0.6}, Vector3d(0, 0, h + 0.82));
+    } else {
+        add("Neck", "Chest", {0, 0, h + 0.5}, Vector3d(0, 0, h + 0.6));
+        add("Head", "Neck", {0, 0, h + 0.6}, Vector3d(0, 0, h + 0.82));
+    }
     for (const char* side : {"Left", "Right"}) {
         const double s = std::string(side) == "Left" ? 1.0 : -1.0;
         const std::string n = side;
@@ -427,6 +434,40 @@ TEST(RotationTransfer, MatchesTheLocalFormula) {
         ++checked;
     }
     EXPECT_EQ(checked, 20);   // every joint but the root, which has no parent
+}
+
+TEST(RotationTransfer, ABoneSpanningExtraSourceJointsPointsAtTheRightJoint) {
+    // SOMA has two neck joints; the player model one. Bending the second one
+    // moves the head, so the target neck must aim at the posed head.
+    auto shape = sourceShape();
+    shape.twoNeckJoints = true;
+    const auto source = humanoid(shape);
+    const auto target = humanoid(targetShape());
+    auto links = linksByName(source, target);
+    const Vector3d left = source.bodyFrame().col(1);
+    const auto posed = poseSource(source, {{"Neck", turnAbout(source, "Neck", left, 15)},
+                                           {"Neck2", turnAbout(source, "Neck2", left, 30)}});
+    const auto neck = static_cast<std::size_t>(target.index("Neck"));
+    const auto sNeck = static_cast<std::size_t>(source.index("Neck")), sHead = static_cast<std::size_t>(source.index("Head"));
+    const Vector3d want = (posed.positions[sHead] - posed.positions[sNeck]).normalized();
+    const auto offBy = [&](const RotationTransfer& t) {
+        const auto g = t.transfer(posed.world);
+        return std::acos(std::clamp(targetBone(target, g, "Neck").dot(want), -1.0, 1.0)) * 180 / M_PI;
+    };
+    links[neck].sourceAim = source.restPositions[sHead];
+    EXPECT_GT(offBy(RotationTransfer(source, target, links)), 5.0);   // the second neck bend is lost
+    links[neck].sourceAim.reset();
+    links[neck].sourceAimJoint = static_cast<int>(sHead);
+    const RotationTransfer t(source, target, links);
+    EXPECT_LT(offBy(t), 1e-7);
+    // The correcting swing adds no twist: both bends are sideways, so the
+    // neck's twist about its own bone stays zero.
+    const auto g = t.transfer(posed.world);
+    const auto rest = t.transfer(poseSource(source, {}).world);
+    EXPECT_NEAR(twistDeg(rest[neck].transpose() * g[neck], *target.restAim[neck] - target.restPositions[neck]), 0.0, 1e-6);
+    // Other bones are untouched by the correction.
+    for (const char* bone : {"LeftArm", "RightLeg", "Spine"})
+        EXPECT_LT((targetBone(target, g, bone) - sourceBone(source, posed, bone)).norm(), 1e-9) << bone;
 }
 
 TEST(RotationTransfer, RefusesUnusableLinks) {

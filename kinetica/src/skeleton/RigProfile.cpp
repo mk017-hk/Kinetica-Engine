@@ -39,7 +39,8 @@ int RigProfile::index(const std::string& name) const {
 std::string RigProfile::problem() const {
     const std::size_t n = names.size();
     if (n == 0) return "the rig has no joints";
-    if (parents.size() != n || restPositions.size() != n || restOrientations.size() != n || restAim.size() != n)
+    if (parents.size() != n || restPositions.size() != n || restOrientations.size() != n || restAim.size() != n ||
+        (!aimNames.empty() && aimNames.size() != n))
         return "the rig's joint lists have different lengths";
     int roots = 0;
     for (std::size_t j = 0; j < n; ++j) {
@@ -184,7 +185,12 @@ RotationTransfer::RotationTransfer(RigProfile source, RigProfile target, std::ve
         align_[j] = inherited;
         if (link.source >= 0 && target_.restAim[j]) {
             const auto s = static_cast<std::size_t>(link.source);
-            const auto aim = link.sourceAim ? link.sourceAim : source_.restAim[s];
+            if (link.sourceAimJoint >= sourceCount || link.sourceAimJoint == link.source)
+                throw std::invalid_argument("Target joint " + target_.names[j] + " aims at an unusable source joint");
+            const auto aim = link.sourceAim ? link.sourceAim
+                             : link.sourceAimJoint >= 0
+                                 ? std::optional<Eigen::Vector3d>(source_.restPositions[static_cast<std::size_t>(link.sourceAimJoint)])
+                                 : source_.restAim[s];
             if (aim) {
                 const Eigen::Vector3d dT = axes_ * (*target_.restAim[j] - target_.restPositions[j]);
                 const Eigen::Vector3d dS = *aim - source_.restPositions[s];
@@ -213,6 +219,28 @@ std::vector<Eigen::Matrix3d> RotationTransfer::transfer(const std::vector<Eigen:
         if (!sourceWorld[ss].allFinite()) throw std::invalid_argument("Non-finite source rotation at " + source_.names[ss]);
         const Eigen::Matrix3d delta = sourceWorld[ss] * source_.restOrientations[ss].transpose();
         g[j] = delta * align_[j] * axes_;
+    }
+    // Bones spanning extra source joints: swing onto the posed source direction.
+    bool spanning = false;
+    for (const auto& link : links_) spanning |= link.sourceAimJoint >= 0;
+    if (spanning) {
+        const std::size_t m = source_.names.size();
+        std::vector<Eigen::Vector3d> at(m, Eigen::Vector3d::Zero());
+        for (std::size_t s = 0; s < m; ++s) {
+            const int p = source_.parents[s];
+            if (p < 0) continue;
+            const auto ps = static_cast<std::size_t>(p);
+            at[s] = at[ps] + sourceWorld[ps] * source_.restOrientations[ps].transpose() *
+                                 (source_.restPositions[s] - source_.restPositions[ps]);
+        }
+        for (std::size_t j = 0; j < n; ++j) {
+            const auto& link = links_[j];
+            if (link.source < 0 || link.sourceAimJoint < 0 || !target_.restAim[j]) continue;
+            const Eigen::Vector3d want = at[static_cast<std::size_t>(link.sourceAimJoint)] - at[static_cast<std::size_t>(link.source)];
+            const Eigen::Vector3d have = g[j] * (*target_.restAim[j] - target_.restPositions[j]);
+            if (want.norm() < 1e-9) continue;
+            g[j] = swing(have.normalized(), want.normalized()) * g[j];
+        }
     }
     for (std::size_t j = 1; j < n; ++j) {
         if (links_[j].source >= 0) continue;

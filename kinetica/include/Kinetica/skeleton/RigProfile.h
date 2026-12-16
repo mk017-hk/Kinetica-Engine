@@ -56,6 +56,9 @@ struct RigProfile {
     /// of its own; it then keeps its rest angle to its parent.
     std::vector<std::optional<Eigen::Vector3d>> restAim;
     BodyLandmarks landmarks;
+    /// Optional: the name of the joint or end point each bone aims at, so
+    /// two rigs can be linked by meaning (empty when unknown).
+    std::vector<std::string> aimNames;
 
     int index(const std::string& name) const;          ///< -1 when absent
 
@@ -93,6 +96,12 @@ struct JointLink {
     /// The source point the source bone aims at, for lining up rest poses.
     /// Defaults to the source joint's own aim.
     std::optional<Eigen::Vector3d> sourceAim;
+    /// The source joint the bone aims at, when the source has extra joints
+    /// in between (SOMA's two neck joints for one target neck). The posed
+    /// bone is then swung, by the smallest turn, onto the posed source
+    /// direction, so it points exactly at that joint; its twist is kept.
+    /// Also sets the rest aim when sourceAim is empty.
+    int sourceAimJoint = -1;
 };
 
 class RotationTransfer {

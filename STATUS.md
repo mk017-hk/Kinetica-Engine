@@ -2,6 +2,70 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Hands and wrists • preview trial on codex/hands
+
+The 54-joint player uses the existing saved ViTPose observations. No new
+weights, training, procedural gestures or separate crop detector. The CPU
+fit needs wrist and point confidence ≥0.55, at least 12 points, three digits
+with three points each, projected hand size ≥42 px, span ≥35 px and a
+nearby projected wrist. It bounds wrist bend to −65…75°, sideways movement
+to −35…20° and forearm roll to ±85°. These are engineering limits.
+The raw counts below use the transferred native palm relative to the
+forearm before limiting, including roll. Zero final samples exceeded them.
+
+Native replay with C5 and mesh views, compared to 3076071. Counts are
+per hand on placed frames. Errors are mean original-image pixels over
+accepted points on tracked hands, before and after fitting the same
+observations on the **new rig**. The old model lacked finger joints.
+These errors measure consistency with the input. They cannot establish
+3D accuracy or successful physical contact.
+
+| Clip | Placed / frames | Tracked / estimated | Raw outside | Pixels before → after | Fit ms per pair | Total s per video frame |
+|---|---:|---:|---:|---:|---:|---:|
+| Phone walk and crouch | 86/86 | 52 / 120 | 74 | 16.04 → 9.06 | 0.405 | 1.08 |
+| Phone kick | 37/37 | 29 / 45 | 11 | 11.93 → 6.80 | 1.960 | 1.56 |
+| Arsenal training | 114/114 | 188 / 40 | 23 | 16.24 → 9.21 | 2.618 | 1.14 |
+| Arsenal 3 | 97/97 | 174 / 20 | 11 | 13.58 → 7.59 | 1.473 | 1.10 |
+| No. 42 | 57/107 | 0 / 114 | 0 | unavailable | 0.039 | 2.59 |
+
+Totals include rendering, video I/O and concurrent CPU work, excluding
+motion extraction. Hand fit timing excludes drawing and skinning.
+No. 42 used the original shot from a partial match download with line
+calibration and one worker. Fifty frames lacked placement. The body and
+pitch have existing limitations including foot sliding.
+
+For the phone clip, the local 30 fps rebuild used CFR with a 30000 time
+scale. After checking all 86 saved thumbnails (maximum grey difference 2),
+only fingerprints in a private motion copy were refreshed to match the
+encode. Times and poses stayed unchanged. Production checks were unchanged.
+
+The crouch index rises, but the middle finger stays too open and lip
+contact is missed. Four visual left index tip marks on frames 270, 274,
+278 and 281 gave mean distances 83.8 → 45.8 px, with 63.2 px remaining
+at 281. This is a small manual spot check. Close-ups can be obscured by
+the kit or other limbs. No collision solver or guarantee against finger
+intersections. Rest views showed continuous webbing and wrists.
+
+All 391 placed C5 records matched exactly. Medians of the per-frame
+whole-mesh stretch p95 and thickness p5 follow. These include the changed
+arms. Stretch increased by up to 0.0053, so mesh parity is unresolved.
+
+| Clip | Stretch before → after | Thickness before → after |
+|---|---:|---:|
+| Walk | .05374 → .05899 | .81169 → .80739 |
+| Kick | .04834 → .05167 | .85684 → .85272 |
+| Training | .04761 → .04737 | .86958 → .87862 |
+| Arsenal 3 | .04680 → .04965 | .85836 → .86239 |
+| No. 42 | .04178 → .04564 | .88040 → .87529 |
+
+Both runs passed check_preview.py --native on each clip. The new runs
+passed check_hands.py, including link lengths and wrist limits. The old
+22-joint kick replay produced identical frames.jsonl, mesh_views.mp4 and
+preview.mp4 bytes with both binaries. Rebuilding the fitted GLB was
+byte-identical. Linux CPU tests passed (480 C++, 84 Python with the
+Torch-dependent check run in the GEM-X environment). Mac and Windows
+remain untested. See README for replay commands. Awaiting owner review.
+
 ## C5 • Whole-body constraints (`--solve on`)
 
 A solver now adjusts the whole native pose on the player at once

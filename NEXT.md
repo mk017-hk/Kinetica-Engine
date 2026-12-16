@@ -13,15 +13,17 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
-### Hands and wrists handed to Codex (16 December 2026)
+### Hands and wrists • codex/hands • awaiting owner review
 
-The owner wants finger motion and realistic hand and wrist movement. GEM-X's
-own fingers barely move, so the brief adds forearm twist bones, anatomical
-wrist limits and real hand evidence from a permissively licensed hand model
-where the hands are visible. Codex takes it: read
-[CODEX_FINGERS.md](CODEX_FINGERS.md). Test clips are in the owner's private
-Drive folder "Kinetica hands (private)". No code has changed for it yet. C6
-(foot contact) still waits for the owner's go-ahead.
+Based on 3076071. See [CODEX_FINGERS.md](CODEX_FINGERS.md), README for
+replay commands and STATUS for results across five clips. The rig and
+preview use the native77 points already saved with the footage. No extra
+model or training. Preserve the 22-joint core and private media boundaries.
+
+The index rises but misses the lips. Investigate wrist placement relative
+to the face, occlusion and finger collisions before claiming contact.
+Check the increase in whole-mesh stretch in STATUS. Keep the old rig's
+byte comparison. Stop for review here. C6 remains on hold.
 
 ### C5 checkpoint (Claude Code, 16 December 2026) • ready for review
 

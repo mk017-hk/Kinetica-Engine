@@ -495,3 +495,86 @@ def check_transfer(rows):
                                                  "worst_frame": frame_ids[int(v.argmax())]}
                                    for (j, a), v in angles(spanning).items()}
     return report
+
+
+# ---------------------------------------------------------------------------
+# Checking whole-body constraints (C5).
+KINETICA_NAMES = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "Head",
+                  "LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand",
+                  "RightShoulder", "RightArm", "RightForeArm", "RightHand",
+                  "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase",
+                  "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase"]
+KINETICA_PARENTS = [-1, 0, 1, 2, 3, 4, 3, 6, 7, 8, 3, 10, 11, 12, 0, 14, 15, 16, 0, 18, 19, 20]
+C5_STOPS = ("converged", "iteration cap", "no step lowers the cost")
+C5_BONE_LIMIT_DEG = 30.0
+
+
+def check_c5(rows):
+    """Independent checks of a `--solve on` run (C5).
+
+    Rows are frames.jsonl rows (or the pitch rows) with rig "native_c5".
+    The solver may move the pose away from GEM-X's; what it may not do is
+    end worse than it started, break a hard limit, stretch a bone, or turn
+    a bone further than C5_BONE_LIMIT_DEG from GEM-X's. Its 3D targets are
+    rebuilt here from GEM-X's joints (scaled about the ground below the
+    hips, k = hips height / GEM-X hips height) and must match the logged
+    after-errors to 0.01 mm.
+    """
+    if not rows or any(r.get("rig") != "native_c5" or "c5" not in r or "native" not in r for r in rows):
+        raise ValueError("Every frame needs a native_c5 rig, its c5 record and native playback")
+    rig = np.asarray([r["rig_local_m"] for r in rows], dtype=np.float64)
+    key = "upright_m" if "upright_m" in rows[0]["native"] else "pitch_m"
+    src = np.asarray([r["native"][key] for r in rows], dtype=np.float64)
+    if rig.shape != (len(rows), 22, 3) or src.shape[1:] != (len(PUBLIC_PARENTS), 3):
+        raise ValueError("Unexpected rig or native shapes")
+    frame_ids = [r["frame"] for r in rows]
+    report = {"frames": len(rows)}
+    for i, r in enumerate(rows):
+        c = r["c5"]
+        if c["stop"] not in C5_STOPS:
+            raise ValueError(f"Unknown solver stop {c['stop']!r} at frame {frame_ids[i]}")
+        if not c["cost_after"]["total"] <= c["cost_before"]["total"] + 1e-12:
+            raise ValueError(f"The solver ended worse than it started at frame {frame_ids[i]}")
+        if any(e["hard"] for e in c["limits_after"]):
+            raise ValueError(f"A hard joint limit is broken after solving at frame {frame_ids[i]}")
+    # Bones keep their length: every link the same length on every frame.
+    lengths = np.stack([np.linalg.norm(rig[:, j] - rig[:, p], axis=-1)
+                        for j, p in enumerate(KINETICA_PARENTS) if p >= 0], axis=1)
+    drift = float(np.max(np.abs(lengths - lengths[0])))
+    if not drift <= 1e-6:
+        raise ValueError(f"A bone changes length by {drift * 1e6:.2f} micrometres")
+    report["link_length_drift_m"] = drift
+    # How far each bone turned from GEM-X's.
+    exact, _ = transfer_bones()
+    worst = (0.0, None, 0)
+    deviation = []
+    for joint, aim in exact:
+        a = rig[:, aim] - rig[:, joint]
+        b = src[:, KINETICA_SOMA[aim] + 1] - src[:, KINETICA_SOMA[joint] + 1]
+        d = np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=-1), np.sum(a * b, -1)))
+        deviation.append(d)
+        if d.max() > worst[0]:
+            worst = (float(d.max()), (joint, aim), int(d.argmax()))
+    if not worst[0] <= C5_BONE_LIMIT_DEG:
+        raise ValueError(f"Bone {worst[1]} is {worst[0]:.1f} degrees off GEM-X's at frame {frame_ids[worst[2]]}")
+    deviation = np.concatenate(deviation)
+    report["bone_deg_from_gemx"] = {"median": float(np.median(deviation)), "p95": float(np.percentile(deviation, 95)),
+                                    "max": worst[0], "worst_frame": frame_ids[worst[2]]}
+    # Rebuild the 3D targets and compare with the logged after-errors.
+    hips_src = src[:, 1]
+    shift = np.asarray([r["c5"]["pelvis_shift_m"] for r in rows], dtype=np.float64)
+    hips = rig[:, 0] - shift
+    k = hips[:, 2] / hips_src[:, 2]
+    worst_mm = 0.0
+    for j, name in enumerate(KINETICA_NAMES):
+        target = hips + k[:, None] * (src[:, KINETICA_SOMA[j] + 1] - hips_src)
+        error_cm = np.linalg.norm(rig[:, j] - target, axis=-1) * 100
+        for i, r in enumerate(rows):
+            logged = r["c5"]["target_cm_before_after"].get(name)
+            if logged is None:
+                raise ValueError(f"No target error logged for {name} at frame {frame_ids[i]}")
+            worst_mm = max(worst_mm, abs(logged[1] - error_cm[i]) * 10)
+    if not worst_mm <= 0.01:
+        raise ValueError(f"Logged target errors differ from the rebuilt targets by {worst_mm:.4f} mm")
+    report["target_rebuild_mm"] = worst_mm
+    return report

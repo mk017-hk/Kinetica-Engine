@@ -442,6 +442,64 @@ class CheckTransferTests(unittest.TestCase):
             native.check_transfer(rows)
 
 
+class CheckC5Tests(unittest.TestCase):
+    """Whole-body constraints (C5) checked from the logged rows alone."""
+
+    def rows(self):
+        rng = np.random.default_rng(9)
+        base = rng.normal(size=(78, 3))
+        base[1] = [0.0, 0.0, 0.9]                        # GEM-X hips 0.9 m up
+        out = []
+        for t in range(3):
+            src = base.copy()
+            src[:, :2] += 0.01 * t                       # the body slides; links keep their length
+            k = 1.1
+            hips = np.array([src[1, 0], src[1, 1], src[1, 2] * k])
+            rig = hips + k * (src[np.asarray(native.KINETICA_SOMA) + 1] - src[1])   # every target met
+            c5 = {"stop": "converged", "iterations": 3, "accepted": 3, "rejected": 0,
+                  "cost_before": {"total": 1e-3}, "cost_after": {"total": 1e-4},
+                  "limits_before": [], "limits_after": [], "pelvis_shift_m": [0.0, 0.0, 0.0],
+                  "target_cm_before_after": {n: [1.0, 0.0] for n in native.KINETICA_NAMES}}
+            out.append({"frame": 10 + t, "rig": "native_c5", "rig_local_m": rig.tolist(),
+                        "native": {"upright_m": src.tolist()}, "c5": c5})
+        return out
+
+    def test_accepts_a_consistent_run(self):
+        report = native.check_c5(self.rows())
+        self.assertLess(report["target_rebuild_mm"], 1e-9)
+        self.assertLess(report["bone_deg_from_gemx"]["max"], 1e-6)
+
+    def test_refuses_a_worse_end_or_a_broken_hard_limit(self):
+        rows = self.rows()
+        rows[1]["c5"]["cost_after"]["total"] = 2e-3
+        with self.assertRaisesRegex(ValueError, "worse"):
+            native.check_c5(rows)
+        rows = self.rows()
+        rows[2]["c5"]["limits_after"] = [{"joint": "LeftLeg", "what": "bend", "hard": True}]
+        with self.assertRaisesRegex(ValueError, "hard joint limit"):
+            native.check_c5(rows)
+
+    def test_refuses_a_stretched_bone_or_a_misreported_target(self):
+        rows = self.rows()
+        rows[1]["rig_local_m"][9][0] += 0.01             # LeftHand moves off its forearm's length
+        with self.assertRaisesRegex(ValueError, "changes length"):
+            native.check_c5(rows)
+        rows = self.rows()
+        rows[0]["c5"]["target_cm_before_after"]["RightFoot"] = [1.0, 0.5]
+        with self.assertRaisesRegex(ValueError, "rebuilt targets"):
+            native.check_c5(rows)
+
+    def test_refuses_a_bone_turned_far_from_gemx(self):
+        rows = self.rows()
+        for r in rows:                                   # fold each left hand back along its forearm
+            rig = np.asarray(r["rig_local_m"])
+            forearm = rig[9] - rig[8]
+            rig[9] = rig[8] - forearm                    # same length, opposite direction
+            r["rig_local_m"] = rig.tolist()
+        with self.assertRaisesRegex(ValueError, "degrees off GEM-X"):
+            native.check_c5(rows)
+
+
 class CheckPitchPlaybackTests(unittest.TestCase):
     """Native rotations on the pitch are rebuilt from the motion file and the motion record."""
 

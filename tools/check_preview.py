@@ -60,7 +60,7 @@ def check(directory, motion=None, require_native=False):
                 require(frame == previous["frame"] + 1, f"Frame gap at {frame}")
             pose = row.get("motion", row)
             if "rig_local_m" in pose or "rig" in pose:
-                require(pose["rig"] in ("c1", "c2", "native"), "Unknown rig mode")
+                require(pose["rig"] in ("c1", "c2", "native", "native_c5"), "Unknown rig mode")
                 rig_samples.append((pose["rig"], pose["rig_local_m"]))
             if body_only is None:
                 body_only = row.get("body_only", False)
@@ -123,7 +123,8 @@ def check(directory, motion=None, require_native=False):
                         if "native" in body:
                             pitch_rows.append({"frame": frame, "cut": row["cut"], "native": body["native"],
                                                "rig": body.get("rig"), "rig_local_m": body.get("rig_local_m"),
-                                               "rig_rotations_wxyz": body.get("rig_rotations_wxyz")})
+                                               "rig_rotations_wxyz": body.get("rig_rotations_wxyz"),
+                                               "c5": body.get("c5")})
                         joints = body["kinetica22_xyz_m"]
                         require(len(joints) == 22 and all(len(j) == 3 and all(
                             math.isfinite(v) for v in j) for j in joints),
@@ -198,6 +199,8 @@ def check(directory, motion=None, require_native=False):
                 counts["native_check"] = native.check_playback(document, body_rows)
                 if rig_samples and rig_samples[0][0] == "native":
                     counts["transfer_check"] = native.check_transfer(body_rows)
+                elif rig_samples and rig_samples[0][0] == "native_c5":
+                    counts["c5_check"] = native.check_c5(body_rows)
             except ValueError as error:
                 raise ValueError(f"Native playback: {error}") from error
         return dict(**counts, fps=fps, body_only=True)
@@ -207,7 +210,10 @@ def check(directory, motion=None, require_native=False):
         require(pitch_rows and len(pitch_rows) == placed, "Native playback is missing on placed frames")
         try:
             counts["native_check"] = native.check_pitch_playback(document, record, pitch_rows)
-            counts["transfer_check"] = native.check_transfer(pitch_rows)
+            if pitch_rows[0].get("rig") == "native_c5":
+                counts["c5_check"] = native.check_c5(pitch_rows)
+            else:
+                counts["transfer_check"] = native.check_transfer(pitch_rows)
         except ValueError as error:
             raise ValueError(f"Native playback: {error}") from error
         # The rig's rotations keep their sign within each unbroken run.

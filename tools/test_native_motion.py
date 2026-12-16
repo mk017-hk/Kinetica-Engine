@@ -178,3 +178,54 @@ class NativeDecoderTests(unittest.TestCase):
             native.native_local_rotations(np.zeros((1, 3)), np.zeros((1, 225)), self.orient)
         with self.assertRaisesRegex(ValueError, "Root included"):
             native.native_local_rotations(np.zeros((1, 3)), np.zeros((1, 228)), self.orient[1:])
+
+
+class CompareNativeTests(unittest.TestCase):
+    """The twist measure used to compare C2 with native rotations."""
+
+    def setUp(self):
+        import compare_native
+        self.c = compare_native
+
+    @staticmethod
+    def about(axis, degrees):
+        return native.rotation_matrices(np.asarray(axis, float) / np.linalg.norm(axis) * np.radians(degrees))
+
+    def test_pure_twist_is_measured_exactly(self):
+        bone = np.array([0.2, -1.0, 0.3])
+        frames = np.stack([self.about(bone, 12.0 * t) for t in range(20)])   # 0..228 degrees
+        directions = np.broadcast_to(bone, (20, 3))
+        np.testing.assert_allclose(self.c.twist_track(frames, directions), 12.0 * np.arange(20), atol=1e-9)
+
+    def test_swing_alone_is_not_twist(self):
+        frames, directions = [], []
+        for t in range(15):
+            r = self.about([1.0, 0.0, 0.0], 8.0 * t)        # tilt the bone, no turning about it
+            frames.append(r)
+            directions.append(r @ [0.0, 0.0, 1.0])
+        np.testing.assert_allclose(self.c.twist_track(np.array(frames), np.array(directions)), 0.0, atol=1e-9)
+
+    def test_twist_survives_a_swing(self):
+        frames, directions = [], []
+        for t in range(10):
+            swing = self.about([1.0, 0.0, 0.0], 6.0 * t)
+            frames.append(swing @ self.about([0.0, 0.0, 1.0], -5.0 * t))
+            directions.append(swing @ [0.0, 0.0, 1.0])
+        np.testing.assert_allclose(self.c.twist_track(np.array(frames), np.array(directions)),
+                                   -5.0 * np.arange(10), atol=1e-9)
+
+    def test_reversals_need_fast_turns_both_ways(self):
+        # +10, +10, -8, -8, +0.5 ... : one fast reversal at frame 2; the slow
+        # creep after frame 4 does not count.
+        track = np.array([0, 10, 20, 12, 4, 4.5, 5, 20])
+        self.assertEqual([int(i) for i in self.c.reversals(track)], [2])
+        self.assertEqual([int(i) for i in self.c.reversals(np.array([0, 10, 20, 12, 4, 12.0]))], [2, 4])
+        self.assertEqual(list(self.c.reversals(np.array([0, 1, 0, 1, 0.0]))), [])
+
+    def test_refuses_runs_without_both_rotations(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "frames.jsonl"
+            path.write_text(json.dumps({"frame": 1, "native": {}}) + "\n")
+            with self.assertRaisesRegex(ValueError, "--pose native and --player-model"):
+                self.c.load(path)

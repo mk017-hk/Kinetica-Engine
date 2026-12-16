@@ -693,3 +693,15 @@ pixels. `check_preview.py --native` then checks the run independently.
 The picture points are the keypoints GEM-X itself was fitted to, so
 picture errors are self-fit, not an independent accuracy measure.
 The default is `--pose positions`, the earlier behaviour.
+
+**Planted feet (C6).** Add `--plant on` (with `--solve on`) to keep a
+boot still while it is on the ground. Each foot is tracked as airborne,
+landing, stance, toe pivot or release from GEM-X's contact scores and the
+sole's height; a kick's swinging foot is never held. Every contact gets
+one anchor under the player's own boot (heel and toe), the whole body is
+shifted slightly so held boots stay on their anchors, and the whole-body
+solve holds them there. Pitch clips anchor on the grass; body-only clips
+keep each foot at the height it landed. Each frame logs a `c6` record and
+the player panel reads "Native + planted feet (C6)". `check_preview.py
+--native` checks that held boots stay within 2 cm of their anchors and
+slide at most 1 cm a frame. Results are in STATUS.md "C6".

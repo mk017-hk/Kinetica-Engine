@@ -18,7 +18,7 @@ first commit and evidence here when work begins.
 "Don't ask for permission anymore you have permission to do whatever you
 need to do wherever". Claude Code no longer stops for the owner's OK
 between stages; it reports evidence at each checkpoint and carries on.
-C6 starts now.
+C6 started and reached its checkpoint (below).
 
 ### Hands and wrists handed to Codex (16 December 2026)
 
@@ -27,8 +27,31 @@ own fingers barely move, so the brief adds forearm twist bones, anatomical
 wrist limits and real hand evidence from a permissively licensed hand model
 where the hands are visible. Codex takes it: read
 [CODEX_FINGERS.md](CODEX_FINGERS.md). Test clips are in the owner's private
-Drive folder "Kinetica hands (private)". No code has changed for it yet. C6
-(foot contact) still waits for the owner's go-ahead.
+Drive folder "Kinetica hands (private)". No code has changed for it yet.
+
+### C6 checkpoint (Claude Code, 16 December 2026) • ready for review
+
+```text
+Owner: "Start C6 while Codex does the hands" (no approval stops).
+Commits: 81edfbd states, anchors, centre of mass, boot markers + tests;
+9037860 sprint landings, per-axis planting, lifting toes let go;
+e4d8ff1 preview --plant on; 44d0f28 checker; af951e4 panel label.
+Files: motion/FootPlanting.h/.cpp, tests/test_foot_planting.cpp,
+skeleton/BodySolver (point targets), PlayerModel (bootMarkers),
+kinetica_preview.cpp, tools/rig/native.py (check_c6), check_preview.py,
+test_native_motion.py; README, STATUS.
+Commands:
+  kinetica_preview CLIP OUT --motion M --player-model assets/player_model/player_rigged.glb --pose native --solve on --plant on [--mesh-views on]
+  (No. 42: add --camera lines --workers 1)
+  python3 tools/check_preview.py OUT --motion M --native
+Results: STATUS.md "C6". Held boots slide 4-11 cm (median) -> 0.05-0.14 cm,
+worst 0.77 cm; No. 42's 15 stance steps 9.1/16.6 cm -> 0.1/0.3 cm; feet
+0.1-2 px further from the picture (self-fit); +7 % time; off unchanged.
+hm_tests 495 passed; Python 86 passed, 1 skipped (run from the repo root).
+Open: body-only heights still jump (about 2 cm vertical wobble on held
+points); contacts are GEM-X's own; centre of mass logged only.
+Next: C7 (smoothing and a floor estimate for body-only clips).
+```
 
 ### C5 checkpoint (Claude Code, 16 December 2026) • ready for review
 

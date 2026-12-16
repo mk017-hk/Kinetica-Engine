@@ -2,6 +2,81 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## C6 • Planted feet (`--plant on`)
+
+Each boot now knows when it is on the ground and stays there
+(`kinetica/src/motion/FootPlanting.cpp`). Per foot, GEM-X's ankle and
+toe contact scores and the sole's height drive five states: airborne,
+landing, stance, toe pivot (heel up, toe down) and release. Hysteresis
+(on at 0.6, off below 0.35) stops flicker, a sole more than 10 cm up is
+never forced down, and a foot swinging at 10 m/s or more (a kick) is
+let go at once. A landing is held fully from its first frame, since a
+sprint's contact lasts only 3-4 frames at 25 fps; lift-off fades over 2
+frames, and a lifting toe is let go as soon as it is more than 3 cm from
+where it was planted. For each shot (never across cuts or gaps), a
+least-squares solve places one anchor per contact (heel and toe points
+under the player's own boots, read from the mesh) and a small per-frame
+shift of the whole body that keeps fully held points on their anchors,
+smooths the hips' sideways path while no foot is down, and leaves the
+up-and-down path alone (a run bounces). The C5 solver then holds each
+planted heel or toe point on its anchor. Pitch clips put anchors on the
+grass; body-only clips, whose floor is only estimated, keep the height
+each foot landed at, judge each foot against the lower sole of the
+frame, and let the steps build the path the body travels. Opt-in; with
+it off, every logged value matches C5 (one new cost entry, `contact`,
+reads 0).
+
+Measured on five clips, `--solve on` vs `--solve on --plant on`, on the
+same frames. "Slide" is how far a held sole point moves sideways between
+two frames, before planting (GEM-X's boot) and after:
+
+| Clip | Frames | Held point-frames | Slide before, median / worst cm | After | Off anchor, worst cm |
+|---|---|---|---|---|---|
+| AFC-MF-03 (body-only, sprint) | 97 | 36 | 10.9 / 19.4 | 0.14 / 0.77 | 1.25 |
+| No. 42 (pitch) | 57 placed | 29 | 9.5 / 29.4 | 0.11 / 0.41 | 0.79 |
+| Own kick (body-only) | 37 | 35 | 3.7 / 13.0 | 0.07 / 0.32 | 0.71 |
+| Own walk-back (body-only) | 86 | 63 | 3.9 / 12.0 | 0.05 / 0.26 | 0.60 |
+| Arsenal training (body-only) | 114 | 78 | 5.7 / 15.9 | 0.07 / 0.35 | 0.74 |
+
+No. 42's 15 stance steps (two adjacent placed frames with the same ankle
+or toe contact score at least 0.5): slide 9.1 cm median, 16.6 cm worst
+→ 0.1 cm, 0.3 cm. On the other clips a few such pairs still move (up to
+26 cm on AFC-MF-03): there GEM-X reports contact while that sole is
+still 19-35 cm above the other foot, so C6 leaves it free until it lands.
+
+What it costs. Feet against the picture's keypoints (self-fit, as C5),
+median (95th percentile) px, C5 → C6: AFC-MF-03 6.8 (15.9) → 7.3 (18.3);
+No. 42 1.4 (3.1) → 1.5 (3.6); kick 9.8 (44) → 11.8 (44); walk 2.8 (19.7)
+→ 3.0 (29.6); training 8.6 (28.6) → 9.2 (30.9). Whole body: unchanged
+within 0.6 px median. Bones stay within 20 degrees of GEM-X's (median
+1.0-2.3). The body shift is large on pitch clips (No. 42: 21 cm median,
+70 cm worst) because it also cancels the camera fit's known ±0.5 m
+jumps of the hips while no foot is down; on body-only clips it is the
+path the steps imply (it starts at zero, since those clips have none).
+Time: AFC-MF-03 22 → 24 s, No. 42 75 → 81 s.
+
+Logged but not acted on: the centre of mass (de Leva 1996 segment
+fractions) and its distance outside the planted sole points. It is
+outside on every frame with a foot down, 18-24 cm median, which is what
+walking and running look like (a foot lands ahead of the body); a kick's
+support foot is up to 53 cm to the side. Treat it as information only.
+
+Each frame logs a `c6` record (states, weights, reasons, anchors, soles
+before and after, body shift, centre of mass). `check_preview.py
+--native` checks it independently: a fully held point within 2 cm of its
+anchor and sliding at most 1 cm a frame, every held point naming its
+anchor, no airborne foot held. Tests: 17 C++ (`test_foot_planting.cpp`:
+hysteresis and fades, high soles, toe pivot, kicks, cuts, sprint steps,
+a synthetic walk whose noisy root is corrected towards the truth,
+free-height anchors, bounce kept, lifting toe let go, straight paths
+untouched, bad input; centre of mass), 1 BodySolver (planted heel held),
+1 player model (boot sole markers on the real GLB), 4 Python.
+
+Open: GEM-X's body-only heights jump (a sole 35 cm up one frame and on
+the ground the next on AFC-MF-03), so held points can move up and down
+by about 2 cm; heights proper need a floor estimate (C7/C8). Contacts
+come only from GEM-X; nothing independent checks them yet.
+
 ## C5 • Whole-body constraints (`--solve on`)
 
 A solver now adjusts the whole native pose on the player at once
@@ -203,7 +278,7 @@ On AFC-MF-03 frames 2073-2169 (`--pose native --player-model`):
 - Runtime on 4 CPU cores: native playback with the player 4.7 s for 97
   frames, peak 210 MB (C2 4.9 s, 210 MB); with `--mesh-views on` 13.7 s,
   224 MB. Tests: 460 C++ passed; 63 Python passed.
-- **Not yet.** Foot contact and weight transfer (C6); smoothing (C7).
+- **Not yet.** Weight transfer acted on (C6 logs the centre of mass only); smoothing (C7).
   Native is still GEM-X's estimate, not ground truth. (Calibrated pitch
   playback and dual-quaternion skinning have been added since; see above.)
 

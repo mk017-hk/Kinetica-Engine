@@ -155,5 +155,41 @@ class StraightSpine(unittest.TestCase):
             self.assertLess(np.linalg.norm(off - (off @ axis) * axis), 1e-9, name)
 
 
+class FittedKit(unittest.TestCase):
+    def test_profile_rebuild_and_layer_isolation(self):
+        import hashlib
+        import numpy as np
+
+        path = Path(__file__).resolve().parents[1] / "assets/player_model/player.glb"
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), rig.KIT_SOURCE_SHA256)
+        parts = rig.read_parts(rig.Glb(path))
+        joints = rig.place_joints(np.concatenate([p.positions for p in parts]))
+        skin = rig.fit_kit(parts, joints)
+        for part, (indices, weights) in zip(parts, skin):
+            self.assertTrue(np.isfinite(weights).all())
+            self.assertTrue((weights >= 0).all())
+            np.testing.assert_allclose(weights.sum(axis=1), 1., atol=1e-6)
+            x, y, _ = part.positions.T
+            if part.name == "Legs":
+                self.assertLess(y.max(), .72)
+            if part.name == "Shirt":
+                chest = (np.abs(x) < .04) & (y > 1.22)
+                self.assertTrue(chest.any())
+                allowed = [rig.JOINTS.index(b) for b in ("Hips", "Spine2")]
+                self.assertTrue(np.isin(indices[chest][weights[chest] > 0], allowed).all())
+            if part.name == "Shorts":
+                for sign, name in [(1, "LeftUpLeg"), (-1, "RightUpLeg")]:
+                    hem = (x * sign > .06) & (y < .69)
+                    self.assertTrue(hem.any())
+                    self.assertTrue((indices[hem, 0] == rig.JOINTS.index(name)).all())
+                for bone in np.unique(indices[weights > 0]):
+                    self.assertIn(rig.JOINTS[bone], ("LeftUpLeg", "RightUpLeg", "Hips"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rebuilt = Path(tmp) / "rebuilt.glb"
+            rig.write_rigged(rig.Glb(path), parts, joints, skin, rebuilt, path.stem, fitted=True)
+            self.assertEqual(rebuilt.read_bytes(), path.with_name("player_rigged.glb").read_bytes())
+
+
 if __name__ == "__main__":
     unittest.main()

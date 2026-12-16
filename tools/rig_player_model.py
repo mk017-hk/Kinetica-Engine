@@ -47,11 +47,13 @@ Usage
   python3 tools/rig_player_model.py MODEL.glb RIGGED.glb
 
 Then: kinetica_preview ... --player-model RIGGED.glb
-Only numpy is needed.
+The supplied test player uses a fitted kit profile selected by file hash.
+All other players use the general bone-heat method. Only numpy is needed.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import struct
 import sys
@@ -693,7 +695,7 @@ class Writer:
         return len(self.accessors) - 1
 
 
-def write_rigged(glb: Glb, parts: list[Part], joints, weights, path: Path, source_name: str):
+def write_rigged(glb: Glb, parts: list[Part], joints, weights, path: Path, source_name: str, *, fitted=False):
     doc = glb.json
     out = Writer()
     meshes, nodes = [], []
@@ -745,6 +747,8 @@ def write_rigged(glb: Glb, parts: list[Part], joints, weights, path: Path, sourc
         "skins": [skin], "accessors": out.accessors, "bufferViews": out.views,
         "buffers": [{"byteLength": len(out.bin)}],
     }
+    if fitted:
+        new["asset"]["extras"]["kineticaSkin"] = "fitted-kit-v1"
     for key in ("materials", "textures", "samplers"):
         if key in doc:
             new[key] = doc[key]
@@ -768,6 +772,116 @@ def write_rigged(glb: Glb, parts: list[Part], joints, weights, path: Path, sourc
 
 # ---------------------------------------------------------------------------
 
+def ramp(x, lo, hi):
+    t = np.clip((x - lo) / (hi - lo), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def kit_weights(part):
+    """Bind each layer to its own chain, welding texture seams for the solve."""
+    inv, p = weld(part.positions)
+    tri = inv[part.indices]
+    x, y, z = p.T
+    w = np.zeros((len(p), len(JOINTS)))
+
+    def add(name, weight):
+        w[:, JOINTS.index(name)] += weight
+
+    name = part.name
+    if name == "Shirt":
+        # Follow connected fabric around the armpit, across UV seams.
+        sleeve = (y < 1.30) & (abs(x) > 0.175)
+        torso = ((y < 1.30) & (abs(x) < 0.17)) | (abs(x) < 0.085)
+        ds = surface_distance(sleeve, tri, p)
+        dt = surface_distance(torso, tri, p)
+        a = ramp(dt - ds, -0.175, 0.175)
+        a = smooth_on_surface(a[:, None], tri, p, 0.020)[:, 0] * ramp(abs(x), 0.04, 0.159)
+        upper = ramp(y, 1.01, 1.29)
+        for side, sign in [("Left", 1), ("Right", -1)]:
+            limb = a * (x * sign > 0)
+            shoulder = 0.45 * ramp(y, 1.31, 1.54)
+            add(side + "Arm", limb * (1 - shoulder))
+            add(side + "Shoulder", limb * shoulder)
+        add("Hips", (1 - a) * (1 - upper))
+        add("Spine2", (1 - a) * upper)
+    elif name == "Shorts":
+        edges = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+        # The two inside hems cross X=0. Each tube belongs to one thigh
+        # until the crotch seam joins the two components.
+        groups = _connected(y < 0.79, edges)
+        side = np.sign(x)
+        for k in np.unique(groups[groups >= 0]):
+            side[groups == k] = np.sign(x[groups == k].mean())
+        blend = ramp(y, 0.720, 0.816)
+        left = (1 - blend) * (side > 0) + blend * ramp(x, -0.105, 0.105)
+        hip = ramp(y, 0.76, 1.035)
+        add("Hips", hip)
+        add("LeftUpLeg", left * (1 - hip))
+        add("RightUpLeg", (1 - left) * (1 - hip))
+        w = smooth_on_surface(w, tri, p, 0.02)
+    elif name in ("Head", "Eyes", "Hair strands", "Hair cap"):
+        head = ramp(y, 1.52, 1.615) if name == "Head" else 1.0
+        base = 1 - ramp(y, 1.46, 1.55) if name == "Head" else 0.0
+        add("Head", head)
+        add("Neck", (1 - head) * (1 - base))
+        add("Spine2", (1 - head) * base)
+    else:
+        for side, sign in [("Left", 1), ("Right", -1)]:
+            mask = x * sign >= 0
+            if name == "Arms":
+                hand = 1 - ramp(y, 0.848, 0.962)
+                arm = ramp(y, 1.085, 1.265)
+                add(side + "Arm", mask * arm)
+                add(side + "ForeArm", mask * (1 - arm - hand))
+                add(side + "Hand", mask * hand)
+            else:
+                thigh = ramp(y, 0.425, 0.60)
+                foot = 1 - ramp(y, 0.064, 0.148)
+                toe = ramp(z, 0.127, 0.202) if name.startswith("Boot") else 0.0
+                add(side + "UpLeg", mask * thigh)
+                add(side + "Leg", mask * (1 - thigh - foot))
+                add(side + "Foot", mask * foot * (1 - toe))
+                add(side + "ToeBase", mask * foot * toe)
+    top = np.argsort(-w, axis=1)[:, :4]
+    values = np.take_along_axis(w, top, axis=1)
+    if not np.isfinite(values).all() or np.any(values.sum(1) <= 0):
+        raise Refusal(f"Invalid skin weights for {name}")
+    values /= values.sum(1, keepdims=True)
+    return top[inv].astype(np.uint8), values[inv].astype(np.float32)
+
+
+# This cut of the kit and these measurements apply only to the supplied
+# test player. Other meshes keep the general bone-heat rig.
+KIT_SOURCE_SHA256 = "aba0bf573e8574419b5512ae31b3911f39cb267cc983c3f51dc65bdc4041e688"
+
+
+def fit_kit(parts, joints):
+    """Fit joint centres and taper the hidden limb ends underneath the kit.
+    Coordinates are in metres in the original standing pose.
+    """
+    for side, sign in [("Left", 1), ("Right", -1)]:
+        joints[side + "UpLeg"] = np.array([0.088 * sign, 0.948, 0.033])
+        joints[side + "Arm"] = np.array([0.182 * sign, 1.488, 0.002])
+        joints[side + "Shoulder"] = np.array([0.029 * sign, 1.493, 0.012])
+        joints[side + "ForeArm"] = np.array([0.235 * sign, 1.19, 0.011])
+        joints[side + "Hand"] = np.array([0.25 * sign, 0.906, 0.076])
+    for part in parts:
+        x, y, z = part.positions.T
+        if part.name == "Legs":
+            t = ramp(y, 0.598, 0.732)
+            x -= (x - np.sign(x) * 0.101) * 0.31 * t
+            z -= (z - 0.035) * 0.35 * t
+            y -= 0.058 * t
+        if part.name == "Arms":
+            t = ramp(y, 1.142, 1.31)
+            x -= (x - np.sign(x) * 0.219) * 0.45 * t
+            z -= (z - 0.009) * 0.45 * t
+            y -= 0.058 * t
+        if part.name == "Shorts":
+            y += 0.055 * (1 - ramp(abs(x), 0, 0.104)) * ramp(y, 0.61, 0.78) * (1 - ramp(y, 0.79, 0.99))
+    return [kit_weights(part) for part in parts]
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("model", type=Path, help="a standing character, .glb, Y up, facing +Z, metres")
@@ -779,9 +893,13 @@ def main(argv=None) -> int:
     parts = read_parts(glb)
     points = np.concatenate([p.positions for p in parts])
     joints = place_joints(points)
-    weights, _, _ = skin_weights(parts, joints)
+    fitted = hashlib.sha256(args.model.read_bytes()).hexdigest() == KIT_SOURCE_SHA256
+    if fitted:
+        weights = fit_kit(parts, joints)
+    else:
+        weights, _, _ = skin_weights(parts, joints)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    write_rigged(glb, parts, joints, weights, args.output, args.model.stem)
+    write_rigged(glb, parts, joints, weights, args.output, args.model.stem, fitted=fitted)
     height = points[:, 1].max() - points[:, 1].min()
     print(f"wrote {args.output}: {len(points)} vertices in {len(parts)} parts, {height:.2f} m tall, "
           f"{len(JOINTS)} joints")

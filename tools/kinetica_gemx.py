@@ -61,6 +61,7 @@ SCHEMA = "kinetica.body_motion/1"
 CONTACT_NAMES = ["left_ankle", "left_foot", "right_ankle", "right_foot", "left_wrist", "right_wrist"]
 # Joints whose height above the sole matters when a foot is planted.
 FOOT_JOINTS = ["LeftFoot", "LeftToeBase", "LeftToeEnd", "RightFoot", "RightToeBase", "RightToeEnd"]
+PLANTED = 0.5   # a contact counts as planted at this probability (as BodyMotionLifter)
 
 
 class Refusal(RuntimeError):
@@ -573,19 +574,49 @@ def assumed_camera(count, width, height, focal=None):
             np.zeros((count, 3)), [False] * count)
 
 
-def upright_joints(joints_cam, world, names, above_sole, return_transforms=False):
+def floor_heights(lowest, planted_soles):
+    """The floor under each frame, from the soles GEM-X says are planted.
+
+    `lowest` is each frame's lowest sole height; `planted_soles` each frame's
+    planted sole heights (possibly empty). A planted sole is on the floor, so
+    a frame with one takes the lowest of them as its floor. Frames between
+    take their floor by straight-line interpolation from the nearest planted
+    frames either side (held before the first and after the last), so a jump
+    keeps its height, but never above the frame's lowest sole: no foot goes
+    through the grass. With no planted frame at all the clip shares one
+    floor, the 10th percentile of the lowest sole. Returns (floor per frame,
+    how many frames had a planted foot)."""
+    lowest = np.asarray(lowest, dtype=float)
+    known = np.array([len(p) > 0 for p in planted_soles])
+    if not known.any():
+        return np.full(len(lowest), float(np.percentile(lowest, 10))), 0
+    at = np.flatnonzero(known)
+    value = np.array([min(planted_soles[t]) for t in at])
+    return np.minimum(np.interp(np.arange(len(lowest)), at, value), lowest), int(known.sum())
+
+
+def upright_joints(joints_cam, world, names, above_sole, return_transforms=False, planted=None, report=None):
     """Align to estimated gravity. Floor spread is P90 minus P10 of the lowest sole.
 
     With return_transforms, also return each frame's levelling rotation and
     offset: upright = rotation @ camera + offset (rows of rotation are the
-    upright x, y, z axes in camera coordinates)."""
+    upright x, y, z axes in camera coordinates).
+
+    `planted` maps foot joint names to per-frame booleans (GEM-X's contacts).
+    With it, each frame's floor comes from its planted soles (floor_heights):
+    on an uncalibrated shot GEM-X's distance error turns into height error,
+    so one floor for the whole clip leaves planted feet floating or sunk.
+    A `report` dict receives how the floor was set."""
     if (joints_cam.shape != world.shape or joints_cam.shape[1:] != (len(names), 3)
             or not np.isfinite(world).all() or not np.isfinite(joints_cam).all()):
         raise Refusal("Invalid body-only geometry")
     index = {n: i for i, n in enumerate(names)}
     out = np.zeros_like(joints_cam)
     rotations = np.zeros((len(joints_cam), 3, 3))
-    lowest = []
+    lowest, planted_soles = [], []
+    if planted is not None:
+        if not planted or any(n not in FOOT_JOINTS or len(on) != len(joints_cam) for n, on in planted.items()):
+            raise Refusal("Planted feet must be foot joints with one flag per frame")
     for t in range(len(joints_cam)):
         # The rotation taking this frame's camera-space body onto the world body.
         a = joints_cam[t] - joints_cam[t].mean(0)
@@ -606,15 +637,26 @@ def upright_joints(joints_cam, world, names, above_sole, return_transforms=False
         out[t] = joints_cam[t] @ frame.T
         soles = [out[t, index[n], 2] - above_sole[n] for n in FOOT_JOINTS]
         lowest.append(min(soles))
+        if planted is not None:
+            planted_soles.append([out[t, index[n], 2] - above_sole[n] for n, on in planted.items() if on[t]])
     lowest = np.array(lowest)
-    floor = float(np.percentile(lowest, 10))
-    out[..., 2] -= floor
+    spread = float(np.percentile(lowest, 90) - np.percentile(lowest, 10)) * 100.0
+    if planted is None:
+        floor, from_contact = np.full(len(out), float(np.percentile(lowest, 10))), 0
+    else:
+        floor, from_contact = floor_heights(lowest, planted_soles)
+    if report is not None:
+        heights = [min(p) for p in planted_soles if p] if planted is not None else []
+        report.update(floor="planted feet, interpolated between" if from_contact else "lowest sole, one for the clip",
+                      floor_frames_from_contact=from_contact,
+                      planted_sole_spread_cm=float(np.percentile(heights, 90) - np.percentile(heights, 10)) * 100.0
+                      if heights else None)
+    out[..., 2] -= floor[:, None]
     hips = out[:, index["Hips"], :2].copy()
     out[..., :2] -= hips[:, None, :]
-    spread = float(np.percentile(lowest, 90) - floor) * 100.0
     if not return_transforms:
         return out, spread
-    offsets = np.concatenate([-hips, np.full((len(out), 1), -floor)], axis=1)
+    offsets = np.concatenate([-hips, -floor[:, None]], axis=1)
     return out, spread, rotations, offsets
 
 
@@ -723,8 +765,11 @@ def main(argv=None) -> int:
 
     if args.body_only:
         world = body_geometry({"pred_soma_params_incam": result["pred_soma_params_global"]}, soma, device)[0]
+        planted = {n: contacts[:, contact_joints.index(n)] >= PLANTED for n in contact_joints if n in FOOT_JOINTS}
+        floor_report = {}
         upright, spread, level, level_offset = upright_joints(joints, world, names, above_sole,
-                                                              return_transforms=True)
+                                                              return_transforms=True, planted=planted,
+                                                              report=floor_report)
 
     # How well GEM-X's 3D joints land on its own 2D observations.
     projected = joints[..., :2] / joints[..., 2:3] * K[:, None, [0, 1], [0, 1]] + K[:, None, [0, 1], [2, 2]]
@@ -821,6 +866,7 @@ def main(argv=None) -> int:
                                                           "offset_m": level_offset[i].tolist()})
     if args.body_only:
         out["diagnostics"]["floor_disagreement_cm"] = spread
+        out["diagnostics"].update(floor_report)
     native.validate_layout(out)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(out, allow_nan=False), encoding="utf-8")

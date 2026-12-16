@@ -206,6 +206,40 @@ class BodyOnlyTest(unittest.TestCase):
             self.assertAlmostEqual(np.linalg.det(rotation[t]), 1.0)
             np.testing.assert_allclose(camera[t] @ rotation[t].T + offset[t], result[t], atol=1e-12)
 
+    def test_planted_feet_set_each_frames_floor(self):
+        # Three frames: the model puts the body 0.3 m too high on the middle
+        # one, where the left foot is planted; nothing is planted on the last.
+        names = ["Hips"] + gx.FOOT_JOINTS
+        sole = dict.fromkeys(gx.FOOT_JOINTS, .05)
+        stand = np.array([[0, 1, 0]] + [[x, .05, z] for x in [-.1, .1] for z in [0, .1, .2]])
+        world = np.stack([stand, stand + [0, .3, 0], stand + [0, .5, 0]])
+        camera = world @ turn_about_z(25) + [0, 0, 10]
+        planted = {n: np.array([True, n.startswith("Left"), False]) for n in ("LeftFoot", "LeftToeBase", "RightFoot")}
+        report = {}
+        result, spread, rotation, offset = gx.upright_joints(camera, world, names, sole, return_transforms=True,
+                                                             planted=planted, report=report)
+        lowest = result[:, 1:, 2].min(axis=1) - .05
+        np.testing.assert_allclose(lowest[:2], 0, atol=1e-9)       # planted soles on the floor
+        self.assertAlmostEqual(lowest[2], .2)                       # unplanted: last floor held, still 0.2 m up
+        self.assertAlmostEqual(spread, 40)                          # the model's own disagreement, unchanged
+        self.assertEqual(report["floor_frames_from_contact"], 2)
+        self.assertAlmostEqual(report["planted_sole_spread_cm"], 24)   # P90 - P10 of 0 and 0.3 m
+        for t in range(3):
+            np.testing.assert_allclose(camera[t] @ rotation[t].T + offset[t], result[t], atol=1e-12)
+        with self.assertRaises(gx.Refusal):
+            gx.upright_joints(camera, world, names, sole, planted={"Hips": np.ones(3, bool)})
+
+    def test_floor_between_planted_frames_is_interpolated(self):
+        floor, known = gx.floor_heights([.5, .5, .5, .5, .5], [[.1], [], [], [.4], []])
+        np.testing.assert_allclose(floor, [.1, .2, .3, .4, .4])
+        self.assertEqual(known, 2)
+        # A sole lower than the interpolated floor lowers it: nothing sinks.
+        floor, _ = gx.floor_heights([.5, .15, .5, .5, .5], [[.1], [], [], [.4], []])
+        np.testing.assert_allclose(floor, [.1, .15, .3, .4, .4])
+        floor, known = gx.floor_heights([.3, .1, .2, .4, .5], [[], [], [], [], []])
+        np.testing.assert_allclose(floor, np.percentile([.3, .1, .2, .4, .5], 10))
+        self.assertEqual(known, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

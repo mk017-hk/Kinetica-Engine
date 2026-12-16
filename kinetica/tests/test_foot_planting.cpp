@@ -36,9 +36,11 @@ Frames leftOnly(const std::vector<FootObservation>& left) {
 
 TEST(FootContact, HysteresisFadesInAndOutWithoutFlicker) {
     // 0.5 and 0.4 would not start a contact but do not end one either.
+    ContactSettings cs;
+    cs.fadeInFrames = 2;
     const auto phases = trackFootContact(leftOnly({down(0, 0), down(.7, .7), down(.5, .5), down(.4, .4), down(.5, .5),
                                                    down(.3, .3), down(0, 0), down(0, 0)}),
-                                         {});
+                                         {}, cs);
     const auto& l = [&](std::size_t t) { return phases[t][0]; };
     EXPECT_EQ(l(0).state, FootState::Airborne);
     EXPECT_EQ(l(1).state, FootState::Landing);
@@ -92,8 +94,18 @@ TEST(FootContact, ACutStartsEveryFootAfresh) {
                                          {false, false, false, true, false, false});
     EXPECT_EQ(phases[2][0].state, FootState::Stance);
     EXPECT_EQ(phases[3][0].state, FootState::Landing);
-    EXPECT_NEAR(phases[3][0].toeWeight, 1.0 / 3, 1e-12);
+    EXPECT_DOUBLE_EQ(phases[3][0].toeWeight, 1.0);
     EXPECT_EQ(phases[3][0].why.substr(0, 4), "down");
+}
+
+TEST(FootContact, ASprintStepIsHeldFromTheFrameItLands) {
+    // A sprint's contact lasts three frames at 25 fps: all three are held fully.
+    const auto phases =
+        trackFootContact(leftOnly({down(0, 0), down(.8, .9), down(.7, .9), down(.6, .8), down(0, .1), down(0, 0)}), {});
+    EXPECT_EQ(phases[1][0].state, FootState::Landing);
+    for (std::size_t t = 1; t <= 3; ++t) EXPECT_DOUBLE_EQ(phases[t][0].toeWeight, 1.0);
+    EXPECT_DOUBLE_EQ(phases[1][0].heelWeight, 1.0);
+    EXPECT_EQ(phases[4][0].state, FootState::Release);
 }
 
 TEST(FootContact, RefusesBadInput) {
@@ -199,13 +211,17 @@ TEST(FootPlanting, PlantedFeetStopSlidingWhileTheBodyKeepsItsAverageCourse) {
     }
     EXPECT_LT(mean, 0.06);
     EXPECT_LT(errAfter, errBefore);
-    // Every anchor lies on the floor, and every held frame points at one.
+    // Every anchor lies on the floor; every held point points at one; a fully
+    // held point is never let go, and a fading one at most keeps its weight.
     for (const auto& a : plan.anchors) EXPECT_DOUBLE_EQ(a.at.z(), 0.0);
     for (std::size_t t = 0; t < phases.size(); ++t)
-        for (int foot = 0; foot < 2; ++foot) {
-            EXPECT_EQ(phases[t][static_cast<std::size_t>(foot)].heelWeight > 0, plan.anchorOf[t][static_cast<std::size_t>(foot)][0] >= 0);
-            EXPECT_EQ(phases[t][static_cast<std::size_t>(foot)].toeWeight > 0, plan.anchorOf[t][static_cast<std::size_t>(foot)][1] >= 0);
-        }
+        for (std::size_t foot = 0; foot < 2; ++foot)
+            for (std::size_t k = 0; k < 2; ++k) {
+                const double phase = k == 0 ? phases[t][foot].heelWeight : phases[t][foot].toeWeight;
+                const double held = plan.weight[t][foot][k];
+                EXPECT_EQ(held > 0, plan.anchorOf[t][foot][k] >= 0);
+                EXPECT_TRUE(held == phase || (phase < 1 && held == 0));
+            }
 }
 
 TEST(FootPlanting, NoContactAndAStraightPathChangeNothing) {
@@ -292,4 +308,57 @@ TEST(CentreOfMass, DistanceOutsideTheSupport) {
     EXPECT_NEAR(*outsideSupport({0.5, 2, 0}, {{0, 0, 0}, {1, 0, 0}}), std::hypot(0.0, 2.0), 1e-12);
     EXPECT_NEAR(*outsideSupport({3, 4, 0}, {{0, 0, 0}}), 5.0, 1e-12);
     EXPECT_FALSE(outsideSupport({0, 0, 0}, {}).has_value());
+}
+
+TEST(FootPlanting, WithoutAFloorAnchorsKeepTheHeightTheyLandAt) {
+    // Body-only clips: the floor is only an estimate, so a foot held 30 cm
+    // "up" stays there and the body is not pulled down to reach a floor.
+    const auto f = leftOnly(std::vector<FootObservation>(8, down(.9, .9, 0.0)));
+    auto lifted = f;
+    for (auto& o : lifted) {
+        o[0].heel.z() += 0.3;
+        o[0].toe.z() += 0.3;
+        o[0].floor = 0.3;
+    }
+    const std::vector<Vector3d> roots(8, Vector3d(0, 0, 0.9));
+    const auto phases = trackFootContact(lifted, {});
+    PlantSettings s;
+    s.anchorToFloor = false;
+    const auto plan = planFootAnchors(roots, lifted, phases, {}, s);
+    for (const auto& o : plan.offset) EXPECT_LT(o.norm(), 1e-6);
+    for (const auto& a : plan.anchors) EXPECT_NEAR(a.at.z(), 0.3, 1e-6);
+}
+
+TEST(FootPlanting, TheHipsMayBounceWhileNoFootIsDown) {
+    // A run's flight phase: the hips rise and fall. Only the horizontal path
+    // is smoothed through flight, so the bounce is kept.
+    Frames f(9, {air(), air()});
+    std::vector<Vector3d> roots;
+    for (int t = 0; t < 9; ++t) roots.emplace_back(0.2 * t, 0, 0.9 + 0.05 * std::sin(M_PI * t / 8.0));
+    const auto plan = planFootAnchors(roots, f, trackFootContact(f, {}), {});
+    for (const auto& o : plan.offset) EXPECT_LT(std::abs(o.z()), 1e-9);
+}
+
+TEST(FootPlanting, ALiftingToeThatHasMovedAwayIsLetGo) {
+    // Contact ends at frame 4; the toe is still low but has already swung
+    // 8 cm forward, so its release hold is dropped instead of pulling it back.
+    // (A toe still within reach is eased out: see the walk test.)
+    std::vector<FootObservation> left(4, down(.9, .9));
+    left.push_back(down(0, 0));
+    left.back().toe.x() += 0.08;
+    left.back().heel.x() += 0.08;
+    left.push_back(down(0, 0));
+    left.back().toe.x() += 0.01;
+    left.back().heel.x() += 0.01;
+    const auto f = leftOnly(left);
+    const std::vector<Vector3d> roots(f.size(), Vector3d(0, 0, 0.9));
+    const auto phases = trackFootContact(f, {});
+    ASSERT_EQ(phases[4][0].state, FootState::Release);
+    ASSERT_EQ(phases[5][0].state, FootState::Release);
+    const auto plan = planFootAnchors(roots, f, phases, {});
+    EXPECT_EQ(plan.anchorOf[4][0][1], -1);
+    EXPECT_DOUBLE_EQ(plan.weight[4][0][1], 0.0);
+    EXPECT_EQ(plan.anchorOf[5][0][1], -1);   // back within reach, but once let go it stays free
+    EXPECT_DOUBLE_EQ(plan.weight[5][0][1], 0.0);
+    EXPECT_DOUBLE_EQ(plan.weight[2][0][0], 1.0);
 }

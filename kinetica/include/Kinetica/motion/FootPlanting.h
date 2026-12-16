@@ -52,7 +52,9 @@ struct ContactSettings {
     double maxHeight = 0.10;      ///< metres: no contact starts, and no lift-off toe is held, with the sole higher
     double releaseHeight = 0.15;  ///< metres: contact ends when the sole rises past this
     double unlockSpeed = 10.0;    ///< m/s relative to the pelvis: a swing, not a plant
-    int fadeFrames = 2;           ///< frames to fade a plant in (landing) and out (release)
+    int fadeInFrames = 0;         ///< frames to fade a plant in; a boot stops when it lands, and a
+                                  ///< sprint's contact lasts only 3-4 frames at 25 fps
+    int fadeFrames = 2;           ///< frames to fade a plant out (release)
 };
 
 /// What one foot does in one frame and how firmly each point is held (0-1).
@@ -70,10 +72,20 @@ std::vector<std::array<FootPhase, 2>> trackFootContact(const std::vector<std::ar
                                                        const ContactSettings& settings = {});
 
 struct PlantSettings {
-    double prior = 0.02;   ///< pull of the offset towards zero
-    double flight = 1.0;   ///< smoothness of the hips path while no foot is down
-    double accel = 0.002;  ///< smoothness of the offset itself (only enough to settle transitions)
-    double fading = 0.01;  ///< weight of a point fading in or out, relative to a held one
+    double prior = 0.02;          ///< pull of the horizontal offset towards zero
+    double verticalPrior = 0.02;  ///< pull of the vertical offset towards zero
+    double flight = 1.0;          ///< smoothness of the hips' horizontal path while no foot is down
+    double accel = 0.002;         ///< smoothness of the horizontal offset (only enough to settle transitions)
+    double verticalAccel = 0.2;   ///< smoothness of the vertical offset, so height changes ease in and out
+    double fading = 0.01;         ///< weight of a point fading in or out, relative to a held one
+    /// A point fading in or out is let go once the moved body leaves it
+    /// further than this from its anchor: pulling a lifting toe back would
+    /// only twist the foot.
+    double fadeReach = 0.03;
+    /// true: planted points sit on the floor (a calibrated pitch). false:
+    /// each anchor keeps the height it landed at (body-only clips, whose
+    /// floor is only an estimate).
+    bool anchorToFloor = true;
 };
 
 /// One planted point over one contact.
@@ -89,12 +101,18 @@ struct FootPlan {
     std::vector<Anchor> anchors;
     /// Per frame and foot: index into anchors for the heel and toe points, or -1.
     std::vector<std::array<std::array<int, 2>, 2>> anchorOf;
+    /// Per frame and foot: how strongly to hold the heel and toe points, the
+    /// phases' weights less any fading point beyond fadeReach (then 0, with
+    /// anchorOf -1).
+    std::vector<std::array<std::array<double, 2>, 2>> weight;
 };
 
 /// Only fully held points (weight 1) move the body; fading points mostly just
 /// place their anchor. roots[t]: where the hips are before planting; frames and phases as from
-/// trackFootContact, with the markers placed from those roots. Anchors sit on
-/// the floor (z = floor); x and y are free.
+/// trackFootContact, with the markers placed from those roots. With
+/// anchorToFloor the anchors sit on the floor (z = floor); otherwise their
+/// height is free like x and y. The hips' vertical path is never smoothed
+/// through flight: a run bounces.
 FootPlan planFootAnchors(const std::vector<Eigen::Vector3d>& roots,
                          const std::vector<std::array<FootObservation, 2>>& frames,
                          const std::vector<std::array<FootPhase, 2>>& phases, const std::vector<bool>& breaks,

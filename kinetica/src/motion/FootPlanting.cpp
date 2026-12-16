@@ -43,10 +43,10 @@ std::vector<std::array<FootPhase, 2>> trackFootContact(const std::vector<std::ar
                                                        const std::vector<bool>& breaks, const ContactSettings& s) {
     if (!breaks.empty() && breaks.size() != frames.size())
         throw std::invalid_argument("Foot contact: one break flag per frame is needed");
-    if (!(s.offProb <= s.onProb) || !(s.maxHeight <= s.releaseHeight) || s.fadeFrames < 0 || !(s.unlockSpeed > 0))
+    if (!(s.offProb <= s.onProb) || !(s.maxHeight <= s.releaseHeight) || s.fadeFrames < 0 || s.fadeInFrames < 0 || !(s.unlockSpeed > 0))
         throw std::invalid_argument("Foot contact: inconsistent settings");
     std::vector<std::array<FootPhase, 2>> out(frames.size());
-    const double fade = s.fadeFrames + 1.0;
+    const double fade = s.fadeFrames + 1.0, fadeIn = s.fadeInFrames + 1.0;
     for (int f = 0; f < 2; ++f) {
         bool in = false;
         int held = 0, releaseLeft = 0;
@@ -83,9 +83,12 @@ std::vector<std::array<FootPhase, 2>> trackFootContact(const std::vector<std::ar
                 phase.why = format("lifting: sole %.3f m up", height);
             }
             if (in) {
-                const double blend = held < s.fadeFrames ? (held + 1) / fade : 1.0;
+                const double blend = held < s.fadeInFrames ? (held + 1) / fadeIn : 1.0;
                 const bool heelDown = o.heelProb >= s.heelProb && heelHeight <= s.maxHeight;
-                phase.state = held < s.fadeFrames ? FootState::Landing : heelDown ? FootState::Stance : FootState::ToePivot;
+                // The first frame down (and any fade-in) is the landing.
+                phase.state = held < std::max(1, s.fadeInFrames) ? FootState::Landing
+                              : heelDown                           ? FootState::Stance
+                                                                   : FootState::ToePivot;
                 phase.toeWeight = blend;
                 phase.heelWeight = heelDown ? blend : 0.0;
                 ++held;
@@ -137,7 +140,8 @@ FootPlan planFootAnchors(const std::vector<Eigen::Vector3d>& roots,
     const std::size_t n = roots.size();
     if (frames.size() != n || phases.size() != n || (!breaks.empty() && breaks.size() != n))
         throw std::invalid_argument("Foot planting: roots, observations, phases and breaks must match");
-    if (!(s.prior > 0) || s.flight < 0 || s.accel < 0 || !(s.fading > 0 && s.fading <= 1)) throw std::invalid_argument("Foot planting: inconsistent settings");
+    if (!(s.prior > 0) || !(s.verticalPrior > 0) || s.flight < 0 || s.accel < 0 || s.verticalAccel < 0 ||
+        !(s.fading > 0 && s.fading <= 1) || !(s.fadeReach > 0)) throw std::invalid_argument("Foot planting: inconsistent settings");
     for (std::size_t t = 0; t < n; ++t) {
         if (!roots[t].allFinite()) throw std::invalid_argument("Foot planting: non-finite root");
         for (const auto& o : frames[t])
@@ -184,9 +188,11 @@ FootPlan planFootAnchors(const std::vector<Eigen::Vector3d>& roots,
             return std::clamp(1.0 - held, 0.0, 1.0);
         };
         for (int axis = 0; axis < 3; ++axis) {
-            // x and y: offsets and free anchors; z: offsets only, anchors on the floor.
-            const bool horizontal = axis < 2;
-            LeastSquares ls(frameCount + (horizontal ? anchorCount : 0));
+            // Offsets per frame, plus one free anchor per held point unless
+            // the anchors sit on the floor (height, calibrated pitch).
+            const bool vertical = axis == 2;
+            const bool freeAnchors = !vertical || !s.anchorToFloor;
+            LeastSquares ls(frameCount + (freeAnchors ? anchorCount : 0));
             for (std::size_t t = begin; t < end; ++t)
                 for (int foot = 0; foot < 2; ++foot)
                     for (const bool heel : {true, false}) {
@@ -197,30 +203,49 @@ FootPlan planFootAnchors(const std::vector<Eigen::Vector3d>& roots,
                         if (held <= 0) continue;
                         const double w = held >= 1 ? 1.0 : s.fading * held;
                         const double m = marker(t, foot, heel)[axis];
-                        if (horizontal) {
+                        if (freeAnchors) {
                             const int a = plan.anchorOf[t][static_cast<std::size_t>(foot)][heel ? 0 : 1];
                             ls.row({{o(t), 1.0}, {frameCount + (a - static_cast<Eigen::Index>(firstAnchor)), -1.0}}, -m, w);
                         } else {
                             ls.row({{o(t), 1.0}}, frames[t][static_cast<std::size_t>(foot)].floor - m, w);
                         }
                     }
-            for (std::size_t t = begin; t < end; ++t) ls.row({{o(t), 1.0}}, 0.0, s.prior);
+            for (std::size_t t = begin; t < end; ++t) ls.row({{o(t), 1.0}}, 0.0, vertical ? s.verticalPrior : s.prior);
             for (std::size_t t = begin + 1; t + 1 < end; ++t) {
                 const std::vector<std::pair<Eigen::Index, double>> second{{o(t - 1), 1.0}, {o(t), -2.0}, {o(t + 1), 1.0}};
-                const double raw = roots[t - 1][axis] - 2 * roots[t][axis] + roots[t + 1][axis];
-                ls.row(second, -raw, s.flight * free(t));
-                ls.row(second, 0.0, s.accel);
+                if (!vertical) {
+                    const double raw = roots[t - 1][axis] - 2 * roots[t][axis] + roots[t + 1][axis];
+                    ls.row(second, -raw, s.flight * free(t));
+                }
+                ls.row(second, 0.0, vertical ? s.verticalAccel : s.accel);
             }
             const Eigen::VectorXd x = ls.solve();
             for (std::size_t t = begin; t < end; ++t) plan.offset[t][axis] = x[o(t)];
             for (Eigen::Index k = 0; k < anchorCount; ++k) {
                 auto& a = plan.anchors[firstAnchor + static_cast<std::size_t>(k)];
-                if (horizontal) a.at[axis] = x[frameCount + k];
-                else a.at[axis] = frames[static_cast<std::size_t>(a.first)][static_cast<std::size_t>(a.foot)].floor;
+                a.at[axis] = freeAnchors ? x[frameCount + k]
+                                         : frames[static_cast<std::size_t>(a.first)][static_cast<std::size_t>(a.foot)].floor;
             }
         }
         begin = end;
     }
+    plan.weight.assign(n, {{{0, 0}, {0, 0}}});
+    std::vector<bool> letGo(plan.anchors.size(), false);   // once let go, a fading point stays free
+    for (std::size_t t = 0; t < n; ++t)
+        for (int foot = 0; foot < 2; ++foot)
+            for (int k = 0; k < 2; ++k) {
+                int& a = plan.anchorOf[t][static_cast<std::size_t>(foot)][static_cast<std::size_t>(k)];
+                if (a < 0) continue;
+                const double w = weight(t, foot, k == 0);
+                const Eigen::Vector3d moved = marker(t, foot, k == 0) + plan.offset[t];
+                const auto i = static_cast<std::size_t>(a);
+                if (w < 1 && (letGo[i] || (moved - plan.anchors[i].at).norm() > s.fadeReach)) {
+                    letGo[i] = true;
+                    a = -1;
+                    continue;
+                }
+                plan.weight[t][static_cast<std::size_t>(foot)][static_cast<std::size_t>(k)] = w;
+            }
     return plan;
 }
 

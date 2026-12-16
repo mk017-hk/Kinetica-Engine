@@ -117,7 +117,7 @@ BodySolver::BodySolver(RigProfile rig, std::vector<JointLimit> limits, SolverSet
         if (!(settings_.stiffness[j] > 0) || settings_.targetWeight[j] < 0 || settings_.imageWeight[j] < 0)
             throw std::invalid_argument("Body solver: stiffness must be positive and weights non-negative");
     if (!(settings_.maxIterations > 0) || !(settings_.maxTurnStep > 0) || !(settings_.maxPelvisStep > 0) ||
-        !(settings_.robustScale > 0))
+        !(settings_.robustScale > 0) || !(settings_.contactWeight >= 0))
         throw std::invalid_argument("Body solver: iterations and step limits must be positive");
     bone_.assign(n, Eigen::Vector3d::Zero());
     for (std::size_t j = 0; j < n; ++j)
@@ -208,6 +208,12 @@ BodySolver::Evaluation BodySolver::evaluate(const SolveInput& in, const Eigen::V
             for (int a = 0; a < 2; ++a) add(k * d[a], e.terms.image);
         }
     }
+    for (const auto& pt : in.points) {
+        const auto j = static_cast<std::size_t>(pt.joint);
+        const Eigen::Vector3d p = pos[j] + world[j] * (pt.rest - rig_.restPositions[j]);
+        const Eigen::Vector3d d = settings_.contactWeight * pt.weight * (p - pt.target);
+        for (int a = 0; a < 3; ++a) add(d[a], e.terms.contact);
+    }
     for (std::size_t j = 0; j < n; ++j)
         for (int a = 0; a < 3; ++a)
             add(settings_.stiffness[j] * x[3 + 3 * static_cast<Eigen::Index>(j) + a], e.terms.deviation);
@@ -275,6 +281,10 @@ SolveResult BodySolver::solve(const SolveInput& in) const {
     if (in.camera && (!(in.camera->focal > 0) || !in.camera->linear.allFinite() || !in.camera->offset.allFinite() ||
                       !(in.camera->scale > 0)))
         throw std::invalid_argument("Body solver: unusable camera");
+    for (const auto& pt : in.points)
+        if (pt.joint < 0 || static_cast<std::size_t>(pt.joint) >= n || !pt.rest.allFinite() || !pt.target.allFinite() ||
+            !(pt.weight >= 0 && pt.weight <= 1))
+            throw std::invalid_argument("Body solver: unusable point target");
     if (in.previousTurns && in.previousTurns->size() != n)
         throw std::invalid_argument("Body solver: previous corrections need one entry per joint");
 

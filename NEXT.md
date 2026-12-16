@@ -13,6 +13,13 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### Owner decision on approvals (16 December 2026)
+
+"Don't ask for permission anymore you have permission to do whatever you
+need to do wherever". Claude Code no longer stops for the owner's OK
+between stages; it reports evidence at each checkpoint and carries on.
+C6 starts now.
+
 ### Hands and wrists handed to Codex (16 December 2026)
 
 The owner wants finger motion and realistic hand and wrist movement. GEM-X's

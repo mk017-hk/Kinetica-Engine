@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <tuple>
+
 #include <filesystem>
 #include <fstream>
 
@@ -562,4 +564,25 @@ TEST(PlayerModelSkinning, FittedPlayerUsesItsOwnSkinSolver) {
     ASSERT_TRUE(pose.beforeFit.has_value());
     EXPECT_LT(pose.stretch[1], .001);
     EXPECT_NEAR(pose.edgeRatio[1], 1., .005);
+}
+
+TEST(PlayerModelBoots, SoleMarkersSitUnderEachBootFromHeelToToe) {
+    const auto path = std::filesystem::path("assets/player_model/player_rigged.glb");
+    ASSERT_TRUE(std::filesystem::exists(path));
+    const preview::PlayerModel player(path.string());
+    const auto boots = player.bootMarkers();
+    const auto& j = player.restJoints();
+    // Model axes: y up, facing +z, left on +x.
+    for (const auto& [boot, foot, toe, side] :
+         {std::tuple{boots.left, 16, 17, 1.0}, std::tuple{boots.right, 20, 21, -1.0}}) {
+        EXPECT_LT(boot.heel[2], j[foot][2]);        // heel behind the ankle
+        EXPECT_GT(boot.toe[2], j[toe][2]);          // toe in front of the ball
+        EXPECT_GT(boot.toe[2] - boot.heel[2], .2);  // a boot is about 25-30 cm long
+        EXPECT_LT(boot.toe[2] - boot.heel[2], .36);
+        EXPECT_NEAR(boot.heel[1], boot.toe[1], .006);   // both on the sole (the body leans a little from y)
+        EXPECT_LT(boot.heel[1], j[foot][1] - .04);
+        EXPECT_GT(side * boot.heel[0], 0.0);
+        EXPECT_GT(side * boot.toe[0], 0.0);
+    }
+    EXPECT_THROW(preview::PlayerModel(tinyCharacter()).bootMarkers(), std::runtime_error);   // one tiny triangle per foot
 }

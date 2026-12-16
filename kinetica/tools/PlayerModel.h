@@ -89,6 +89,17 @@ struct PosedModel {
     Skinning skinning = Skinning::Linear;              ///< how the skin followed the joints
 };
 
+/// Two points on the sole of each boot, at rest in the model's own axes: the
+/// back of the heel (it follows the Foot joint) and the front of the toe (it
+/// follows the ToeBase joint), both at the height of the sole. Used to plant
+/// the boots (C6).
+struct BootMarkers {
+    struct Boot {
+        cv::Vec3d heel, toe;
+    };
+    Boot left, right;
+};
+
 /// A textured character with Kinetica's 22-joint skeleton, read from a .glb
 /// that tools/rig_player_model.py wrote (or any glTF 2.0 binary whose skin
 /// names its joints with Kinetica's joint names), drawn in the body panel in
@@ -117,6 +128,11 @@ public:
     /// moved across with hm::skeleton::RotationTransfer (C4).
     PosedModel poseRotations(const std::array<cv::Matx33d, hm::JOINT_COUNT>& rotations, const cv::Vec3d& hips,
                              const std::array<bool, hm::JOINT_COUNT>& shown) const;
+
+    /// The soles of the boots, from the skin weighted to each foot and toe:
+    /// the lowest of that skin, then its rearmost and frontmost parts.
+    /// Throws std::runtime_error when a boot has no skin of its own.
+    BootMarkers bootMarkers() const;
 
     /// The rest skeleton as a RigProfile, in the model's own axes, with the
     /// end points (head top, hand and toe ends) as the bones' aims.

@@ -83,6 +83,15 @@ struct SolverCamera {
     double scale = 1.0;
 };
 
+/// A point fixed to one bone (given at rest, in the rig's axes) and where it
+/// must go, with a weight from 0 to 1.
+struct PointTarget {
+    int joint = -1;
+    Eigen::Vector3d rest = Eigen::Vector3d::Zero();
+    Eigen::Vector3d target = Eigen::Vector3d::Zero();
+    double weight = 1;
+};
+
 /// A 2D point seen in the picture for one joint, with the detector's score.
 struct Observation {
     Eigen::Vector2d pixel = Eigen::Vector2d::Zero();
@@ -106,6 +115,7 @@ struct SolverSettings {
     int maxIterations = 30;
     double maxTurnStep = 0.15;            ///< rad per joint per step
     double maxPelvisStep = 0.03;          ///< m per step
+    double contactWeight = 3.0;           ///< planted boot points (C6), times each point's own weight
 };
 
 /// Kinetica's defaults for a rig with Kinetica's joint names: targets and
@@ -124,6 +134,9 @@ struct SolveInput {
     std::vector<std::optional<Eigen::Vector3d>> targets;       ///< per joint, or empty
     std::optional<SolverCamera> camera;
     std::vector<std::optional<Observation>> observations;      ///< per joint, or empty
+    /// Points fixed to a bone that must stay put, such as a planted heel
+    /// (C6). Not robust: they are trusted, unlike the targets.
+    std::vector<PointTarget> points;
     /// The previous frame's corrections, for continuity. Leave empty at a
     /// cut or after a gap.
     std::optional<std::vector<Eigen::Vector3d>> previousTurns;
@@ -132,8 +145,8 @@ struct SolveInput {
 
 /// The cost of each term (sum of squared residuals, metres^2).
 struct SolverTerms {
-    double targets = 0, image = 0, deviation = 0, pelvis = 0, limits = 0, temporal = 0;
-    double total() const { return targets + image + deviation + pelvis + limits + temporal; }
+    double targets = 0, image = 0, deviation = 0, pelvis = 0, limits = 0, temporal = 0, contact = 0;
+    double total() const { return targets + image + deviation + pelvis + limits + temporal + contact; }
 };
 
 /// A limit a pose goes past.

@@ -337,3 +337,38 @@ TEST(BodySolver, RefusesInputThatDoesNotFitTheRig) {
     limits.pop_back();
     EXPECT_THROW(BodySolver(rig, limits, {}), std::invalid_argument);
 }
+
+TEST(BodySolver, PlantedHeelPointIsHeldWhereItLanded) {
+    // C6: the heel (a point under the ankle, fixed to the foot bone) must stay
+    // 4 cm back from where the pose puts it, while the hips and the other leg
+    // keep their targets. The leg bends and the heel goes there.
+    const auto rig = kineticaRig();
+    const auto s = solver(rig);
+    auto in = restInput(rig);
+    bend(rig, in.world, "LeftLeg", 20);
+    in.targets = targetsAt(s, in);
+    const int foot = rig.index("LeftFoot");
+    const Vector3d heelRest = rig.restPositions[static_cast<std::size_t>(foot)] + Vector3d(0, -0.07, -0.03);
+    const auto start = s.positions(in.world, in.root);
+    const Vector3d heelStart = start[static_cast<std::size_t>(foot)] +
+                               in.world[static_cast<std::size_t>(foot)] * (heelRest - rig.restPositions[static_cast<std::size_t>(foot)]);
+    const Vector3d goal = heelStart + Vector3d(0, 0, -0.04);
+    in.points.push_back({foot, heelRest, goal, 1.0});
+    // The foot's own targets yield to the plant.
+    in.targets[static_cast<std::size_t>(foot)].reset();
+    in.targets[static_cast<std::size_t>(rig.index("LeftToeBase"))].reset();
+    const auto r = s.solve(in);
+    const Vector3d heel = r.positions[static_cast<std::size_t>(foot)] +
+                          r.world[static_cast<std::size_t>(foot)] * (heelRest - rig.restPositions[static_cast<std::size_t>(foot)]);
+    EXPECT_LT((heel - goal).norm(), 0.006);
+    EXPECT_GT(r.before.contact, 100 * r.after.contact);
+    EXPECT_LT((r.positions[static_cast<std::size_t>(rig.index("RightFoot"))] - start[static_cast<std::size_t>(rig.index("RightFoot"))]).norm(), 0.01);
+    EXPECT_LE(r.after.total(), r.before.total());
+
+    auto bad = in;
+    bad.points[0].weight = 1.5;
+    EXPECT_THROW(s.solve(bad), std::invalid_argument);
+    bad.points[0].weight = 1.0;
+    bad.points[0].joint = 99;
+    EXPECT_THROW(s.solve(bad), std::invalid_argument);
+}

@@ -311,6 +311,7 @@ set(HM_ANALYSIS_SOURCES
 
 set(HM_MOTION_SOURCES
     src/motion/FootContactDetector.cpp
+    src/motion/FootPlanting.cpp
     src/motion/TrajectoryExtractor.cpp
     src/motion/CanonicalMotionBuilder.cpp
 )
@@ -523,6 +524,7 @@ if(HM_BUILD_TESTS)
     tests/test_native_pose.cpp
     tests/test_rig_profile.cpp
     tests/test_body_solver.cpp
+    tests/test_foot_planting.cpp
         tests/test_player_model.cpp
         tools/PlayerModel.cpp
     )

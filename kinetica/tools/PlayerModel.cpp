@@ -909,6 +909,42 @@ PosedModel PlayerModel::poseRotations(const std::array<cv::Matx33d, hm::JOINT_CO
     return skin(pose, shown);
 }
 
+BootMarkers PlayerModel::bootMarkers() const {
+    const Impl& m = *impl_;
+    const auto frame = rigProfile().bodyFrame();   // forward, left, up as columns
+    const V forward(frame(0, 0), frame(1, 0), frame(2, 0)), up(frame(0, 2), frame(1, 2), frame(2, 2));
+    const auto boot = [&](int foot, int toe, const char* side) {
+        // Skin that mostly follows this foot or its toe.
+        std::vector<V> skin;
+        for (std::size_t v = 0; v < m.rest.size(); ++v) {
+            double share = 0;
+            for (int k = 0; k < 4; ++k) {
+                const int j = m.joints[v][static_cast<std::size_t>(k)];
+                if (j == foot || j == toe) share += m.weights[v][k];
+            }
+            if (share >= 0.5) skin.emplace_back(m.rest[v][0], m.rest[v][1], m.rest[v][2]);
+        }
+        if (skin.size() < 8) throw std::runtime_error(std::string("The ") + side + " boot has no skin of its own to plant");
+        double low = std::numeric_limits<double>::infinity();
+        for (const auto& p : skin) low = std::min(low, p.dot(up));
+        std::vector<V> sole;
+        for (const auto& p : skin)
+            if (p.dot(up) <= low + 0.015) sole.push_back(p);
+        double back = std::numeric_limits<double>::infinity(), front = -back;
+        for (const auto& p : sole) back = std::min(back, p.dot(forward)), front = std::max(front, p.dot(forward));
+        const auto mean = [&](bool rear) {
+            V sum(0, 0, 0);
+            int count = 0;
+            for (const auto& p : sole)
+                if (rear ? p.dot(forward) <= back + 0.01 : p.dot(forward) >= front - 0.01) sum += p, ++count;
+            sum *= 1.0 / count;
+            return V(sum + (low - sum.dot(up)) * up);   // on the sole
+        };
+        return BootMarkers::Boot{mean(true), mean(false)};
+    };
+    return {boot(LFoot, LToe, "left"), boot(RFoot, RToe, "right")};
+}
+
 hm::skeleton::RigProfile PlayerModel::rigProfile() const {
     const RestRig& rig = impl_->rig;
     hm::skeleton::RigProfile r;

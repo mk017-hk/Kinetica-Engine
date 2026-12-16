@@ -531,7 +531,7 @@ def check_c6(rows):
     consecutive frames where it is held to the same anchor. Any point with weight above 0 must
     name its anchor. Returns slip before and after on those held pairs.
     """
-    if not rows or any(r.get("rig") != "native_c6" or "c6" not in r for r in rows):
+    if not rows or any(r.get("rig") not in ("native_c6", "native_c7") or "c6" not in r for r in rows):
         raise ValueError("Every frame needs a native_c6 rig and its c6 record")
     report = {"frames": len(rows), "held_point_frames": 0}
     worst_anchor = 0.0
@@ -581,6 +581,46 @@ def check_c6(rows):
     return report
 
 
+C7_TURN_LIMIT_DEG = 30.0   # smoothing turns no bone further than this on any frame
+C7_MOVE_LIMIT_M = 0.10     # nor moves the hips, or the foot lock any joint, further than this
+
+
+def _jerk_mm(rows):
+    p = np.asarray([r["rig_local_m"] for r in rows], dtype=np.float64)
+    return 1000 * np.linalg.norm(np.diff(p, 3, axis=0), axis=-1)
+
+
+def check_c7(rows):
+    """Independent checks of a `--smooth on` run (C7), on top of check_c5 and check_c6.
+
+    Every frame logs how far smoothing turned the most-changed bone, moved
+    the hips, and how far the foot lock then moved any joint to put held
+    boots back. Each must be finite and within its limit; the frames must
+    be consecutive (one shot). Reports the jerk of the final joints
+    (third difference, mm per frame^3) for comparison with an unsmoothed run.
+    """
+    if not rows or any(r.get("rig") != "native_c7" or "c7" not in r for r in rows):
+        raise ValueError("Every frame needs a native_c7 rig and its c7 record")
+    worst = {"largest_turn_deg": 0.0, "hips_move_m": 0.0, "foot_lock_move_m": 0.0}
+    for i, r in enumerate(rows):
+        c = r["c7"]
+        if i and r["frame"] != rows[i - 1]["frame"] + 1:
+            raise ValueError(f"Smoothed frames are not consecutive at frame {r['frame']}")
+        for key in worst:
+            v = c[key]
+            if not np.isfinite(v) or v < 0:
+                raise ValueError(f"Bad {key} at frame {r['frame']}")
+            worst[key] = max(worst[key], float(v))
+    if not worst["largest_turn_deg"] <= C7_TURN_LIMIT_DEG:
+        raise ValueError(f"Smoothing turned a bone {worst['largest_turn_deg']:.1f} degrees")
+    for key in ("hips_move_m", "foot_lock_move_m"):
+        if not worst[key] <= C7_MOVE_LIMIT_M:
+            raise ValueError(f"{key} reaches {worst[key] * 100:.1f} cm")
+    jerk = _jerk_mm(rows)
+    return {"frames": len(rows), **{f"{k}_max": v for k, v in worst.items()},
+            "jerk_mm_per_frame3": {"median": float(np.median(jerk)), "p95": float(np.percentile(jerk, 95))}}
+
+
 def check_c5(rows):
     """Independent checks of a `--solve on` run (C5).
 
@@ -592,8 +632,10 @@ def check_c5(rows):
     hips, k = hips height / GEM-X hips height) and must match the logged
     after-errors to 0.01 mm.
     """
-    if not rows or any(r.get("rig") not in ("native_c5", "native_c6") or "c5" not in r or "native" not in r for r in rows):
+    if not rows or any(r.get("rig") not in ("native_c5", "native_c6", "native_c7") or "c5" not in r or "native" not in r
+                       for r in rows):
         raise ValueError("Every frame needs a native_c5 rig, its c5 record and native playback")
+    smoothed = rows[0]["rig"] == "native_c7"
     rig = np.asarray([r["rig_local_m"] for r in rows], dtype=np.float64)
     key = "upright_m" if "upright_m" in rows[0]["native"] else "pitch_m"
     src = np.asarray([r["native"][key] for r in rows], dtype=np.float64)
@@ -632,6 +674,10 @@ def check_c5(rows):
     deviation = np.concatenate(deviation)
     report["bone_deg_from_gemx"] = {"median": float(np.median(deviation)), "p95": float(np.percentile(deviation, 95)),
                                     "max": worst[0], "worst_frame": frame_ids[worst[2]]}
+    if smoothed:
+        # C7 smooths after the solve, so the c5 record describes the pose
+        # before smoothing; the exact target rebuild does not apply.
+        return report
     # Rebuild the 3D targets and compare with the logged after-errors.
     hips_src = src[:, 1]
     shift = np.asarray([r["c5"]["pelvis_shift_m"] for r in rows], dtype=np.float64)

@@ -60,7 +60,7 @@ def check(directory, motion=None, require_native=False):
                 require(frame == previous["frame"] + 1, f"Frame gap at {frame}")
             pose = row.get("motion", row)
             if "rig_local_m" in pose or "rig" in pose:
-                require(pose["rig"] in ("c1", "c2", "native", "native_c5", "native_c6"), "Unknown rig mode")
+                require(pose["rig"] in ("c1", "c2", "native", "native_c5", "native_c6", "native_c7"), "Unknown rig mode")
                 rig_samples.append((pose["rig"], pose["rig_local_m"]))
             if body_only is None:
                 body_only = row.get("body_only", False)
@@ -200,10 +200,12 @@ def check(directory, motion=None, require_native=False):
                 counts["native_check"] = native.check_playback(document, body_rows)
                 if rig_samples and rig_samples[0][0] == "native":
                     counts["transfer_check"] = native.check_transfer(body_rows)
-                elif rig_samples and rig_samples[0][0] in ("native_c5", "native_c6"):
+                elif rig_samples and rig_samples[0][0] in ("native_c5", "native_c6", "native_c7"):
                     counts["c5_check"] = native.check_c5(body_rows)
-                    if rig_samples[0][0] == "native_c6":
+                    if rig_samples[0][0] in ("native_c6", "native_c7") and all("c6" in r for r in body_rows):
                         counts["c6_check"] = native.check_c6(body_rows)
+                    if rig_samples[0][0] == "native_c7":
+                        counts["c7_check"] = native.check_c7(body_rows)
             except ValueError as error:
                 raise ValueError(f"Native playback: {error}") from error
         return dict(**counts, fps=fps, body_only=True)

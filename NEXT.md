@@ -20,6 +20,33 @@ need to do wherever". Claude Code no longer stops for the owner's OK
 between stages; it reports evidence at each checkpoint and carries on.
 C6 started and reached its checkpoint (below).
 
+### Owner direction: Kinetica is the animation (16 December 2026)
+
+"we're here at kinetica to get rid of the need for motion capture and make
+hyper realistic animations out of nothing that can be used for games". The
+ball and cones (`--ball`) are scene dressing for the Unreal side; they stay
+optional and get no more time here. Order agreed: C7 smoothing, then a game
+export of the finished animation (glTF on the player skeleton, root motion),
+then measuring against licensed motion capture (ask before any dataset).
+
+### C7 checkpoint (Claude Code, 16 December 2026) • ready for review
+
+```
+Commits: f73dfbc smoother module + 9 tests; then preview --smooth on with
+foot lock, check_c7, docs (this commit).
+Files: signal/MotionSmoother.h/.cpp, tests/test_motion_smoother.cpp,
+kinetica_preview.cpp (pre-pass, smoothing, foot lock, c7 record),
+tools/rig/native.py (check_c7), check_preview.py, test_native_motion.py.
+Command:
+  kinetica_preview CLIP OUT --motion M --player-model assets/player_model/player_rigged.glb --pose native --solve on --plant on --smooth on [--mesh-views on]
+  python tools/check_preview.py OUT --motion M --native
+Results: STATUS.md "C7". Joint jerk median down 1.5-2.6x on 5 clips; held
+boots 0.00-0.01 cm median slip, worst 0.85 cm; kick boot keeps 95-98 % of
+its speed at the same frame; fast 25 fps sprint keeps 83 %.
+Open: body-only only; fingers not smoothed; cutoff fixed at 6 Hz.
+Next: game export (glTF animation with root motion on the player skeleton).
+```
+
 ### Hands and wrists handed to Codex (16 December 2026)
 
 The owner wants finger motion and realistic hand and wrist movement. GEM-X's

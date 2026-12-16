@@ -562,6 +562,47 @@ class CheckC6Tests(unittest.TestCase):
         self.assertLess(native.check_c5(rows)["target_rebuild_mm"], 1e-9)
 
 
+class CheckC7Tests(unittest.TestCase):
+    """Smoothing records: present on every frame, finite, within limits, consecutive."""
+
+    @staticmethod
+    def rows(n=8):
+        out = []
+        for i in range(n):
+            joints = [[0.01 * j, 0.0, 0.02 * j + 0.001 * i * i] for j in range(22)]
+            out.append({"frame": 100 + i, "rig": "native_c7", "rig_local_m": joints,
+                        "c7": {"largest_turn_deg": 2.0, "hips_move_m": 0.01, "foot_lock_move_m": 0.005, "cutoff_hz": 6.0}})
+        return out
+
+    def test_accepts_a_smoothed_run_and_reports_its_jerk(self):
+        report = native.check_c7(self.rows())
+        self.assertEqual(report["frames"], 8)
+        self.assertAlmostEqual(report["largest_turn_deg_max"], 2.0)
+        self.assertAlmostEqual(report["jerk_mm_per_frame3"]["median"], 0.0, places=6)   # a parabola has no jerk
+
+    def test_refuses_missing_records_gaps_and_large_changes(self):
+        rows = self.rows()
+        del rows[3]["c7"]
+        with self.assertRaises(ValueError):
+            native.check_c7(rows)
+        rows = self.rows()
+        rows[4]["frame"] += 1
+        with self.assertRaises(ValueError):
+            native.check_c7(rows)
+        rows = self.rows()
+        rows[2]["c7"]["largest_turn_deg"] = native.C7_TURN_LIMIT_DEG + 1
+        with self.assertRaises(ValueError):
+            native.check_c7(rows)
+        rows = self.rows()
+        rows[5]["c7"]["foot_lock_move_m"] = float("nan")
+        with self.assertRaises(ValueError):
+            native.check_c7(rows)
+        rows = self.rows()
+        rows[1]["c7"]["hips_move_m"] = 0.2
+        with self.assertRaises(ValueError):
+            native.check_c7(rows)
+
+
 class CheckPitchPlaybackTests(unittest.TestCase):
     """Native rotations on the pitch are rebuilt from the motion file and the motion record."""
 

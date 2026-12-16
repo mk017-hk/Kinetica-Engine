@@ -2,6 +2,49 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## C7 • Smoothing (`--smooth on`)
+
+The finished animation used to shake more than GEM-X's own output: the
+per-frame body solve and foot planting add a little frame-to-frame noise
+(hips jerk about 2x GEM-X's, feet and hands 20-40 % more). C7 removes it.
+
+How: `hm::signal::smoothRotations` / `smoothPositions`
+(`kinetica/src/signal/MotionSmoother.cpp`). Each bone's world rotation and
+the hips' path are fitted over the shot by balancing closeness to each
+frame against changes in speed (angular or linear acceleration, from
+rotation logs and real timestamps). Shake above 6 Hz is removed. A frame
+far from the curve counts for much less (glitches); accelerations that
+survive a first plain pass are real bursts and are penalised only in
+proportion (kicks keep their speed). Long gaps and cuts split the track.
+Afterwards a foot-lock pass (the C5 solver with only the C6 anchors, no
+picture points, the smoothed pose as the pose to keep, the pelvis held
+firmly, corrections eased in and out) puts planted boots back.
+
+Five body-only clips, `--solve on --plant on` vs the same plus `--smooth on`:
+
+| Clip | Joint jerk mm/frame³, median | p95 | Bone jerk °/frame³, median | Held slip after, median / worst | Fastest foot kept |
+|------|---------------------------:|----:|------------------------:|-----------------------------:|------------------:|
+| AFC 03 (25 fps sprint) | 142 → 93 | 362 → 274 | 6.9 → 4.8 | 0.01 / 0.85 cm | 83 %, same frame |
+| Own kick | 41 → 16 | 281 → 212 | 5.1 → 2.0 | 0.01 / 0.19 cm | 96-98 %, same frame |
+| Own walk | 60 → 31 | 322 → 158 | 4.0 → 1.9 | 0.00 / 0.27 cm | - |
+| Own training run | 77 → 46 | 329 → 219 | 5.2 → 3.3 | 0.01 / 0.25 cm | 99 %, same frame |
+| Coach, side | 56 → 23 | 205 → 103 | 4.5 → 2.2 | 0.00 / 0.27 cm | - |
+
+- Shake drops 1.5-2.6x (median) on every clip; the kick in the own kick
+  clip keeps 95-98 % of its boot speed and peaks on the same frame.
+- The fast broadcast sprint loses most (16-17 % of its fastest foot
+  speed): at 25 fps a sprint stride is close to the 6 Hz cutoff.
+- Largest change smoothing makes to any bone: 14-22°, on fast limbs; the
+  foot lock moves any joint at most 7.3 cm. Both are logged per frame.
+- `check_preview.py --native` passes on all five, including the C6 held
+  boot checks on the smoothed result.
+- Tests: 9 in `test_motion_smoother.cpp` (shake, constant spin untouched,
+  kick peak and timing, glitch, cuts and gaps, frame rates and uneven
+  timing, unobserved frames, positions, bad input) and `CheckC7Tests`.
+- Limits: body-only clips only (pitch clips refuse `--smooth on`); hands
+  and fingers follow the smoothed arms but are not smoothed themselves;
+  first and last frames have less to go on.
+
 ## Ball and cones • body-only clips (`--ball`)
 
 `tools/kinetica_ball.py` finds the ball (YOLOX-s, COCO "sports ball",

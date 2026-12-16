@@ -731,6 +731,20 @@ the player panel reads "Native + planted feet (C6)". `check_preview.py
 --native` checks that held boots stay within 2 cm of their anchors and
 slide at most 1 cm a frame. Results are in STATUS.md "C6".
 
+**Smoothing (C7).** Add `--smooth on` (with `--solve on`, best with
+`--plant on`) to take the frame-to-frame shake out of the finished
+animation. Every frame is solved first; then each bone's rotation and the
+hips' path are smoothed over the whole shot
+(`kinetica/src/signal/MotionSmoother.cpp`): shake faster than 6 Hz goes,
+one-frame glitches are pulled back, and fast real movement such as a kick
+keeps nearly all its speed at the same frame. Real timestamps are used,
+and nothing is smoothed across a cut or a long gap. Smoothing on its own
+nudges planted boots off their anchors, so a final foot-lock pass puts
+them back, moving the legs as little as possible and trusting only the
+anchors. Each frame logs a `c7` record; `check_preview.py --native`
+checks it, and the planted-feet checks run on the smoothed result. Body-only
+clips only for now. Results are in STATUS.md "C7".
+
 **Ball and cones (body-only clips).** `tools/kinetica_ball.py` finds the
 player's ball with the YOLOX-s detector ("sports ball") and white training
 cones by shape and colour, and places both in 3D next to the GEM-X body:

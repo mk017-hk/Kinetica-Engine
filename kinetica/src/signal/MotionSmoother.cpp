@@ -110,7 +110,7 @@ void solveSegment(const std::vector<double>& times, const std::vector<typename S
     // cannot pass as a burst); only then is it decided, once, which
     // accelerations are real bursts (a kick keeps its acceleration through
     // all this, a glitch has gone), and the last rounds protect those.
-    constexpr int settle = 3;
+    constexpr int settle = 1;
     std::vector<double> burstWeight(n > 2 ? n - 2 : 0, 1.0);
     for (int round = 0; round <= settle + s.iterations; ++round) {
         const bool plain = round == 0;

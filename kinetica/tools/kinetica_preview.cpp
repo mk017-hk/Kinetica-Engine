@@ -1,6 +1,7 @@
 // A measurement preview only. Identities are local to a continuous solve.
 #include "PreviewRenderer.h"
 #include "HandFit.h"
+#include "Kinetica/signal/MotionSmoother.h"
 #include "Kinetica/pitch/BodyMotion.h"
 #include "Kinetica/pitch/BodyMotionLifter.h"
 #include "Kinetica/pose/PlayerDetector.h"
@@ -43,6 +44,7 @@ struct Args {
     bool handImage = true;
     bool solve = false;        ///< --solve on: whole-body constraints on the native pose (C5)
     bool plant = false;        ///< --plant on: hold planted boots where they land (C6)
+    bool smooth = false;       ///< --smooth on: take the shake out of the finished motion (C7)
 };
 
 Args parse(int argc, char** argv) {
@@ -86,6 +88,8 @@ Args parse(int argc, char** argv) {
             args.solve = value == "on";
         else if (flag == "--plant" && (value == "on" || value == "off"))
             args.plant = value == "on";
+        else if (flag == "--smooth" && (value == "on" || value == "off"))
+            args.smooth = value == "on";
         else {
             size_t n;
             int number = std::stoi(value, &n);
@@ -109,6 +113,8 @@ Args parse(int argc, char** argv) {
         throw std::invalid_argument("--solve on works on native rotations on the player: add --pose native and --player-model");
     if (args.plant && !args.solve)
         throw std::invalid_argument("--plant on holds the boots through the whole-body solve: add --solve on");
+    if (args.smooth && !args.solve)
+        throw std::invalid_argument("--smooth on smooths the whole-body solve: add --solve on");
     if (!args.ball.empty() && (args.motion.empty() || args.playerModel.empty() || !args.nativePose))
         throw std::invalid_argument("--ball places the ball beside the player model: add --motion, --pose native and --player-model");
     return args;
@@ -1018,6 +1024,108 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         }
         finishPlanting(*plant);
     }
+    // C7: solve every frame first, then smooth each bone's turn and the
+    // hips' path over the whole shot, then draw. The planted-feet record is
+    // rebuilt from the smoothed pose, so contact is checked after filtering.
+    std::vector<BodySolve> solvedFrames;
+    std::vector<json> fitRecords;
+    std::vector<std::array<double, 3>> smoothChange;   // per frame: largest bone turn (deg), hips move (m), foot-lock move (m)
+    if (args.smooth) {
+        std::vector<double> times;
+        for (std::size_t t = 0; t < motion.frames.size(); ++t) {
+            const auto& source = motion.frames[t];
+            std::vector<Eigen::Matrix3d> world(native->uprightRotation[t].begin(), native->uprightRotation[t].end());
+            const auto g = transfer->transfer(world);
+            const auto& hips = native->upright[t][1];
+            Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
+            if (plant) root += plant->plan.offset[t];
+            solvedFrames.push_back(solveBody(*fit, source.frame, g, root, native->camera[t], native->levelling[t].transpose(),
+                                             transfer->heightRatio(), source,
+                                             plant ? plantTargets(*plant, t, Eigen::Vector3d::Zero())
+                                                   : std::vector<hm::skeleton::PointTarget>{}));
+            fitRecords.push_back(bodyFitRecord(*fit, solvedFrames.back()));
+            times.push_back(source.ptsMs ? *source.ptsMs / 1000.0 : source.frame / fps);
+        }
+        const std::size_t bones = solvedFrames.front().result.world.size();
+        hm::signal::MotionSmoothing settings;
+        std::vector<double> turned(solvedFrames.size(), 0.0);
+        double worstTurn = 0;
+        for (std::size_t j = 0; j < bones; ++j) {
+            std::vector<Eigen::Quaterniond> track;
+            for (const auto& f : solvedFrames) {
+                if (f.result.world.size() != bones) throw std::runtime_error("C7: the solved body changed size");
+                track.emplace_back(f.result.world[j]);
+            }
+            const auto smooth = hm::signal::smoothRotations(times, track, settings);
+            for (std::size_t t = 0; t < smooth.size(); ++t) {
+                const double deg = track[t].angularDistance(smooth[t]) * 180 / CV_PI;
+                turned[t] = std::max(turned[t], deg);
+                worstTurn = std::max(worstTurn, deg);
+                solvedFrames[t].result.world[j] = smooth[t].toRotationMatrix();
+            }
+        }
+        std::vector<Eigen::Vector3d> path;
+        for (const auto& f : solvedFrames) path.push_back(f.result.root);
+        const auto smoothPath = hm::signal::smoothPositions(times, path, settings);
+        double worstMove = 0;
+        for (std::size_t t = 0; t < solvedFrames.size(); ++t) {
+            auto& r = solvedFrames[t].result;
+            const double moved = (smoothPath[t] - r.root).norm();
+            worstMove = std::max(worstMove, moved);
+            r.root = smoothPath[t];
+            r.positions = fit->solver.positions(r.world, r.root);
+            smoothChange.push_back({turned[t], moved, 0.0});
+        }
+        std::cout << "Smoothing (C7) on: " << bones << " bones and the hips over " << times.size()
+                  << " frames; largest change " << worstTurn << " deg, hips " << worstMove * 100 << " cm\n";
+        // Foot lock: smoothing nudges planted boots off their anchors (small
+        // turns add up down the leg). Put them back with the same solver,
+        // trusting only the anchors: no picture points or GEM-X targets, the
+        // smoothed pose as the pose to stay near, the pelvis held firmly so
+        // the legs bend instead, and each frame's correction kept close to
+        // the last so it eases in and out with the contact.
+        if (plant) {
+            auto settings = hm::skeleton::defaultSettings(fit->solver.rig());
+            std::fill(settings.targetWeight.begin(), settings.targetWeight.end(), 0.0);
+            std::fill(settings.imageWeight.begin(), settings.imageWeight.end(), 0.0);
+            settings.pelvisWeight = 20.0;
+            settings.temporalWeight = 1.0;
+            settings.temporalPelvisWeight = 20.0;
+            settings.contactWeight = 10.0;
+            const hm::skeleton::BodySolver lock(fit->solver.rig(), hm::skeleton::defaultLimits(fit->solver.rig()), settings);
+            std::optional<hm::skeleton::SolveResult> last;
+            double worstLock = 0;
+            for (std::size_t t = 0; t < solvedFrames.size(); ++t) {
+                auto& r = solvedFrames[t].result;
+                hm::skeleton::SolveInput in;
+                in.world.assign(r.world.begin(), r.world.begin() + JOINT_COUNT);
+                in.root = r.root;
+                in.targets.resize(JOINT_COUNT);
+                in.observations.resize(JOINT_COUNT);
+                in.points = plantTargets(*plant, t, Eigen::Vector3d::Zero());
+                if (in.points.empty() && !last) continue;   // nothing held and nothing to ease out of
+                if (last) {
+                    in.previousTurns = last->turns;
+                    in.previousPelvisShift = last->pelvisShift;
+                }
+                auto locked = lock.solve(in);
+                double moved = 0;
+                for (std::size_t j = 0; j < r.positions.size(); ++j)
+                    moved = std::max(moved, (locked.positions[j] - r.positions[j]).norm());
+                worstLock = std::max(worstLock, moved);
+                smoothChange[t][2] = moved;
+                for (std::size_t j = 0; j < static_cast<std::size_t>(JOINT_COUNT); ++j) r.world[j] = locked.world[j];
+                r.root = locked.root;
+                r.positions = locked.positions;
+                // Once the boots are free and the correction has faded, stop.
+                const bool faded = std::all_of(locked.turns.begin(), locked.turns.end(),
+                                               [](const Eigen::Vector3d& d) { return d.norm() < 1e-4; });
+                if (in.points.empty() && faded) last.reset();
+                else last = std::move(locked);
+            }
+            std::cout << "Foot lock after smoothing: largest joint move " << worstLock * 100 << " cm\n";
+        }
+    }
     std::optional<BallTrack> ball;
     double viewScale = 0;   // mesh views: zoomed out to keep the ball and cones in frame
     if (!args.ball.empty()) {
@@ -1091,7 +1199,10 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                     {"box_px", box(source.box)}, {"joints_body_m", joints}};
         if (native) {
             h.nativePose = true;
-            h.rigLabel = plant ? "Native + planted feet (C6)" : fit ? "Native + whole body (C5)" : "";
+            h.rigLabel = args.smooth ? (plant ? "Native + planted feet + smoothed (C7)" : "Native + whole body + smoothed (C7)")
+                         : plant     ? "Native + planted feet (C6)"
+                         : fit       ? "Native + whole body (C5)"
+                                     : "";
             for (const auto& [joint, column] : native->marks) {
                 const auto& p = native->upright[t][static_cast<std::size_t>(joint)];
                 const Eigen::Vector3d e = p + 0.09 * native->uprightRotation[t][static_cast<std::size_t>(joint)].col(column);
@@ -1123,15 +1234,20 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
             if (plant) root += plant->plan.offset[t];
             if (fit) {
-                const auto solved = solveBody(*fit, index, g, root, native->camera[t], native->levelling[t].transpose(),
-                                              transfer->heightRatio(), source,
-                                              plant ? plantTargets(*plant, t, Eigen::Vector3d::Zero())
-                                                    : std::vector<hm::skeleton::PointTarget>{});
+                const auto solved = args.smooth ? solvedFrames[t]
+                                                : solveBody(*fit, index, g, root, native->camera[t],
+                                                            native->levelling[t].transpose(), transfer->heightRatio(), source,
+                                                            plant ? plantTargets(*plant, t, Eigen::Vector3d::Zero())
+                                                                  : std::vector<hm::skeleton::PointTarget>{});
                 const auto& r = solved.result;
                 h.posed = poseNative(*model, *transfer, g, r.world, r.root, source, *solved.input.camera, hands,
                                      args.handImage, record, h);
-                record["c5"] = bodyFitRecord(*fit, solved);
+                record["c5"] = args.smooth ? fitRecords[t] : bodyFitRecord(*fit, solved);
                 if (plant) record["c6"] = plantRecord(*plant, t, fit->solver.rig(), r, Eigen::Vector3d::Zero());
+                if (args.smooth)
+                    record["c7"] = {{"largest_turn_deg", smoothChange[t][0]}, {"hips_move_m", smoothChange[t][1]},
+                                    {"foot_lock_move_m", smoothChange[t][2]},
+                                    {"cutoff_hz", hm::signal::MotionSmoothing{}.cutoffHz}};
             } else {
                 h.posed = poseNative(*model, *transfer, g, g, root, source,
                                      handCamera(native->levelling[t].transpose(), transfer->heightRatio(),
@@ -1197,7 +1313,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                                                     : "Ball: not seen near the player on this frame (not drawn)";
                 if (state == "seen" && bf.value("method", "") == "size") h.ballStatus = "Ball: seen (YOLOX), off the ground";
             }
-            logPosed(h, plant ? "native_c6" : fit ? "native_c5" : "native", record, index, rigSigns);
+            logPosed(h, args.smooth ? "native_c7" : plant ? "native_c6" : fit ? "native_c5" : "native", record, index, rigSigns);
         } else if (model) {
             posePlayer(h, *model, record, index, rigSigns);
         }
@@ -1206,6 +1322,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         if (views.isOpened())
             views.write(meshViews(*model, *h.posed, index,
                                   !h.handStatus.empty() ? h.handStatus
+                                  : args.smooth         ? "Native + smoothed (C7)"
                                   : plant               ? "Native + planted feet (C6)"
                                   : fit                 ? "Native + whole body (C5)"
                                   : transfer            ? "Native rotations (C4)"
@@ -1383,6 +1500,8 @@ int run(const Args& args) {
         auto source = loadBodyMotion(args.motion, &why, &sourceFile);
         if (!source) throw std::runtime_error(why);
         if (source->bodyOnly) return runBodyOnly(args, *source, sourceFile, playerModel.get());
+        if (args.smooth)
+            throw std::runtime_error("--smooth on works on body-only clips so far; pitch (calibrated) clips are not smoothed yet");
         motion = placeMotion(std::move(*source), std::move(sourceFile));
         if (args.nativePose) {
             if (!playerModel)

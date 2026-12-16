@@ -296,6 +296,7 @@ set(HM_EXPORT_SOURCES
     src/export/BVHExporter.cpp
     src/export/JSONExporter.cpp
     src/export/AnimClipUtils.cpp
+    src/export/GltfAnimation.cpp
 )
 
 set(HM_TRACKING_SOURCES
@@ -528,6 +529,7 @@ if(HM_BUILD_TESTS)
     tests/test_foot_planting.cpp
     tests/test_hands.cpp
     tests/test_motion_smoother.cpp
+    tests/test_gltf_animation.cpp
         tests/test_player_model.cpp
         tools/PlayerModel.cpp
     )

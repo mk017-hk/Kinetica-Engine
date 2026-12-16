@@ -54,6 +54,20 @@ VIDEO` runs every stage in one window and saves a checked game file.
 Next for it: an installer per platform (bundle GEM-X's Python or move GEM-X
 to ONNX), and a Mac / Windows run by the owner.
 
+### Mac installation pack checkpoint (Claude Code, 16 December 2026)
+
+```
+Owner: "Give me an installaton pack for my Mac" (Mac mini 2018, Intel
+i7-8700B, macOS 15.7.9). No Mac reachable from the build machine.
+Files: installers/mac/{install.command, uninstall.command, READ ME FIRST.txt,
+environment.yml, requirements.txt, kinetica-icon.png}; app: macOS file
+chooser, FFmpeg for video input; OnnxInference.cpp and kinetica_gemx.py:
+CPU instead of CoreML on Intel Macs.
+Results: STATUS "Mac installation pack". Mac package versions run the
+whole pipeline on Linux; installer ran end to end with macOS commands faked.
+Open: first real run on the Mac (owner); Windows installer.
+```
+
 ### Kinetica editor checkpoint (Claude Code, 16 December 2026)
 
 ```

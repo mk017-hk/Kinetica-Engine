@@ -64,9 +64,10 @@ with skeleton, and selects joints. The result reader has 5 unit tests
 Earlier the app was an OpenCV window; the first real run with it took
 open 5 s, people 34 s, GEM-X (PyTorch) 465 s, animation 36 s, check 2 s.
 
-Found on the way: OpenCV 4.6 turns phone video with a −90° rotation tag
-upside down when it rotates it itself. The app reads the tag and turns
-frames itself. (`kinetica_preview` and the GEM-X stage given such a file
+Found on the way: OpenCV turns phone video with a −90° rotation tag
+upside down when it rotates it itself, and reports the tag with opposite
+signs in different versions. The app reads the tag from the file and turns
+frames itself (see "Mac installation pack"). (`kinetica_preview` and the GEM-X stage given such a file
 directly would still see it upside down; the app always hands them its
 own upright copy.)
 
@@ -74,6 +75,60 @@ Not yet: an installer (the app needs Kinetica's build, the YOLOX model and
 GEM-X's Python environment); the editor has only run on Linux (virtual
 screen), not yet on a Mac or Windows; GEM-X is the
 slow part (no GPU here; see "Faster GEM-X" above for `--fast`).
+
+## Mac installation pack (`installers/mac`)
+
+One installer for an Intel Mac (the owner's Mac mini 2018, macOS 15),
+documented in README "Install on a Mac". Not yet run on a Mac: no Mac is
+reachable from the build machine. What was checked instead:
+
+- **The Mac's packages resolve.** The conda-forge environment solves for
+  Intel macOS 15.7 (PyTorch 2.10 MKL, OpenCV 4.12 headless, LGPL FFmpeg,
+  clang 21; 560 MB). Every pip package has an Intel Mac build for Python
+  3.12. The newest such versions are older than the ones used here:
+  onnxruntime 1.23.2 (was 1.32), warp-lang 1.9.1 (was 1.20).
+- **Those exact versions run the whole pipeline** (on Linux): exit code 0,
+  game file check OK, 6 min 33 s for the shot clip.
+  - Default 32-bit GEM-X on onnxruntime 1.23.2 against PyTorch: 3D
+    joints 0.1 mm median, 6.6 mm worst.
+  - Everything except onnxruntime matches the newer set to 0.03 mm.
+- **8-bit (Fast GEM-X) rounds differently by onnxruntime version.**
+  1.23.2 against 1.32 on the same 8-bit files: 3D joints 5 mm median,
+  13 cm worst. Each is about equally far from PyTorch (upright joints
+  7-8 mm median, 30-37 cm worst, in the mid-air frames). The 8-bit files
+  that 1.23.2 makes are byte-identical to those made here.
+- **The code compiles with clang and libc++**, the Mac's compiler and
+  standard library. Only the file chooser is Mac-only; it was compiled
+  separately.
+- **The installer itself ran from start to finish on Linux**, with
+  macOS's own commands faked:
+  - clone or update from GitHub, Miniforge environment, pip packages;
+  - build with conda's compiler, models, Kinetica.app (launcher, icon,
+    Info.plist), final check;
+  - then a full clip through the installed app's launcher: exit code 0,
+    game file check OK, all 128 frames followed, 6 min 49 s.
+  - It caught three faults, all fixed:
+    - The C++ tools need ONNX Runtime; it is now conda-forge
+      onnxruntime-cpp.
+    - A stray ONNX Runtime in /usr/local got into the build; /usr/local
+      and Homebrew are now ignored.
+    - Newer OpenCV (4.12 on the Mac, 4.13 here) turned phone video
+      upside down. OpenCV reports the rotation tag with opposite signs in
+      different versions (4.6: 270°, 4.13: 90° for the same clip), so the
+      app now reads the turn from the MP4/MOV file itself. Checked on
+      test videos tagged 0, 90, 180 and 270° with both OpenCV versions:
+      every one matches FFmpeg's upright picture.
+  - Not exercised here: Apple's Command Line Tools, the macOS SDK, Cocoa
+    windows, the CoreML skip, the file chooser and Gatekeeper.
+
+Code changes for the Mac:
+- File > Open uses macOS's own chooser.
+- The video is opened through FFmpeg, because Apple's AVFoundation would
+  not report a phone's rotation tag.
+- On Intel Macs, ONNX Runtime uses the CPU instead of CoreML in both C++
+  and Python (`KINETICA_ORT_COREML=1` overrides).
+- Not measured: speed on the Mac's i7-8700B, and 8-bit accuracy on a CPU
+  without VNNI (the Mac's 8-bit instructions differ from this machine's).
 
 ## Grounding (`--ground on`) and a foot-lock fix • own shot clip
 

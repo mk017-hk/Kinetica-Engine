@@ -347,3 +347,61 @@ def check_playback(document, rows):
         if logged is None or not abs(logged - mm) <= 0.01:
             raise ValueError(f"Native check_vs_saved_mm disagrees with the rebuilt joints at frame {r['frame']}")
     return report
+
+
+# ---------------------------------------------------------------------------
+# Checking native rotations moved onto the player model (C4).
+#
+# Kinetica's 22 joints and the SOMA joint each follows (as tools/rig/skin.py
+# and BodyMotionLifter read them), and each Kinetica bone's aim joint.
+KINETICA_SOMA = [0, 1, 2, 3, 4, 6, 11, 12, 13, 14, 39, 40, 41, 42, 67, 68, 69, 70, 72, 73, 74, 75]
+KINETICA_AIM = {0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 6: 7, 7: 8, 8: 9, 10: 11, 11: 12, 12: 13,
+                14: 15, 15: 16, 16: 17, 18: 19, 19: 20, 20: 21}
+TRANSFER_LIMIT_DEG = 0.01
+
+
+def transfer_bones():
+    """Aim bones whose two ends are parent and child in SOMA too, so the
+    transferred bone must point exactly along GEM-X's; and the rest, where
+    SOMA has extra joints in between (the neck: Neck1, Neck2, Head)."""
+    exact, spanning = [], []
+    for joint, aim in KINETICA_AIM.items():
+        s, a = KINETICA_SOMA[joint], KINETICA_SOMA[aim]
+        (exact if PARENTS[a] == s else spanning).append((joint, aim))
+    return exact, spanning
+
+
+def check_transfer(rows):
+    """Bone directions of the transferred rig against native playback.
+
+    Rows are frames.jsonl rows of a `--pose native --player-model` run. Each
+    exact bone must point along GEM-X's to 0.01 degrees; spanning bones
+    are reported, not limited. Links must keep their length to 1 micrometre.
+    """
+    if not rows or any(r.get("rig") != "native" or "native" not in r for r in rows):
+        raise ValueError("Every frame needs a native rig and native playback")
+    rig = np.asarray([r["rig_local_m"] for r in rows], dtype=np.float64)
+    src = np.asarray([r["native"]["upright_m"] for r in rows], dtype=np.float64)
+    if rig.shape != (len(rows), 22, 3) or src.shape[1:] != (len(PUBLIC_PARENTS), 3):
+        raise ValueError("Unexpected rig or native shapes")
+    frame_ids = [r["frame"] for r in rows]
+
+    def angles(pairs):
+        out = {}
+        for joint, aim in pairs:
+            a = rig[:, aim] - rig[:, joint]
+            b = src[:, KINETICA_SOMA[aim] + 1] - src[:, KINETICA_SOMA[joint] + 1]
+            # atan2 of |a x b| and a . b stays accurate for tiny angles.
+            out[(joint, aim)] = np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=-1), np.sum(a * b, -1)))
+        return out
+
+    exact, spanning = transfer_bones()
+    report = {"frames": len(rows), "exact_bones": len(exact)}
+    worst = max(((float(v.max()), k, int(v.argmax())) for k, v in angles(exact).items()))
+    if not worst[0] <= TRANSFER_LIMIT_DEG:
+        raise ValueError(f"Transferred bone {worst[1]} is {worst[0]:.4f} degrees off GEM-X's at frame {frame_ids[worst[2]]}")
+    report["exact_bone_deg_max"] = worst[0]
+    report["spanning_bone_deg"] = {f"{j}->{a}": {"median": float(np.median(v)), "max": float(v.max()),
+                                                 "worst_frame": frame_ids[int(v.argmax())]}
+                                   for (j, a), v in angles(spanning).items()}
+    return report

@@ -407,3 +407,36 @@ class DistanceRuleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.worst_joint_mm(np.zeros((2, 3)), np.zeros((3, 3)))
         self.assertEqual(native.worst_joint_mm([[0, 0, np.nan]], [[0, 0, 0]]), np.inf)
+
+
+class CheckTransferTests(unittest.TestCase):
+    """Transferred bones must point along GEM-X's (C4)."""
+
+    def rows(self):
+        rng = np.random.default_rng(5)
+        out = []
+        for t in range(4):
+            src = rng.normal(size=(78, 3))
+            rig = 1.1 * src[np.asarray(native.KINETICA_SOMA) + 1] + [0.3, 0.0, 0.1]   # other size, same directions
+            out.append({"frame": 50 + t, "rig": "native", "rig_local_m": rig.tolist(),
+                        "native": {"upright_m": src.tolist()}})
+        return out
+
+    def test_bone_lists(self):
+        exact, spanning = native.transfer_bones()
+        self.assertEqual(len(exact), 16)
+        self.assertEqual(spanning, [(4, 5)])   # Neck -> Head spans SOMA's Neck2
+
+    def test_accepts_matching_directions_and_refuses_a_bent_bone(self):
+        rows = self.rows()
+        report = native.check_transfer(rows)
+        self.assertLess(report["exact_bone_deg_max"], 1e-9)
+        rows[2]["rig_local_m"][8][0] += 0.05          # LeftForeArm moves: two bones bend
+        with self.assertRaisesRegex(ValueError, "frame 52"):
+            native.check_transfer(rows)
+
+    def test_needs_native_rig_rows(self):
+        rows = self.rows()
+        rows[1]["rig"] = "c2"
+        with self.assertRaisesRegex(ValueError, "native rig"):
+            native.check_transfer(rows)

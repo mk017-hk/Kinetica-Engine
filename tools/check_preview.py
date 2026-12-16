@@ -58,7 +58,7 @@ def check(directory, motion=None, require_native=False):
                 require(frame == previous["frame"] + 1, f"Frame gap at {frame}")
             pose = row.get("motion", row)
             if "rig_local_m" in pose or "rig" in pose:
-                require(pose["rig"] in ("c1", "c2"), "Unknown rig mode")
+                require(pose["rig"] in ("c1", "c2", "native"), "Unknown rig mode")
                 rig_samples.append((pose["rig"], pose["rig_local_m"]))
             if body_only is None:
                 body_only = row.get("body_only", False)
@@ -190,6 +190,8 @@ def check(directory, motion=None, require_native=False):
             require(document is not None, "Checking native playback needs --motion")
             try:
                 counts["native_check"] = native.check_playback(document, body_rows)
+                if rig_samples and rig_samples[0][0] == "native":
+                    counts["transfer_check"] = native.check_transfer(body_rows)
             except ValueError as error:
                 raise ValueError(f"Native playback: {error}") from error
         return dict(**counts, fps=fps, body_only=True)

@@ -1,8 +1,11 @@
 """Compare C2's estimated bone twist with GEM-X's native rotations (C3).
 
 Reads the frames.jsonl of one `kinetica_preview --pose native --player-model`
-run, which logs both the native rotations (`native`) and the C2 rig's bone
-rotations (`rig_rotations_wxyz`, `rig_local_m`) for the same frames:
+run, which logs both the native rotations (`native`) and the player rig's
+bone rotations (`rig_rotations_wxyz`, `rig_local_m`) for the same frames.
+Since C4 that rig is the native transfer ("native"), so the table checks
+that twist survived the transfer; rows from older runs say "c2". The keys
+still say c2 for compatibility; "rig" in the report names the source:
 
     python3 tools/compare_native.py OUT/frames.jsonl report.json
 
@@ -168,7 +171,10 @@ def compare(rows):
         if joint == "Neck":
             bones[name]["note"] = "neck twist about the neck link, not head roll"
         worst_frames[name] = bones[name]["c2_minus_native_twist_deg"]["worst_frame"]
-    return {"frames": [int(ids[0]), int(ids[-1])], "count": len(ids), "bones": bones,
+    rigs = {r.get("rig", "c2") for r in rows}
+    if len(rigs) != 1:
+        raise ValueError("Every frame must come from the same rig")
+    return {"rig": rigs.pop(), "frames": [int(ids[0]), int(ids[-1])], "count": len(ids), "bones": bones,
             "native_check_vs_saved_mm_max": float(max(r["native"]["check_vs_saved_mm"] for r in rows)),
             "worst_twist_difference_frames": worst_frames}
 
@@ -182,7 +188,9 @@ def main(argv=None):
         raise ValueError(f"{args.output} exists; choose a new file")
     report = compare(load(args.frames_jsonl))
     args.output.write_text(json.dumps(report, indent=1), encoding="utf-8")
-    print(f"{'bone':28s} {'twist range nat/C2':>20s} {'C2-native med/p95/max (worst)':>36s} {'jump p95 nat/C2':>17s}")
+    rig = report["rig"]
+    print(f"rig compared with native rotations: {rig}")
+    print(f"{'bone':28s} {'twist range nat/rig':>20s} {'rig-native med/p95/max (worst)':>36s} {'jump p95 nat/rig':>17s}")
     for name, b in report["bones"].items():
         d = b["c2_minus_native_twist_deg"]
         print(f"{name:28s} {b['native_twist_range_deg']:9.1f}/{b['c2_twist_range_deg']:<9.1f} "

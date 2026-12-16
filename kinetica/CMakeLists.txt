@@ -256,6 +256,7 @@ set(HM_SKELETON_SOURCES
     src/skeleton/RotationSolver.cpp
     src/skeleton/SkeletonRetargeter.cpp
     src/skeleton/NativePose.cpp
+    src/skeleton/RigProfile.cpp
 )
 
 set(HM_SIGNAL_SOURCES
@@ -519,6 +520,7 @@ if(HM_BUILD_TESTS)
     tests/test_ground_lifter.cpp
     tests/test_body_motion.cpp
     tests/test_native_pose.cpp
+    tests/test_rig_profile.cpp
         tests/test_player_model.cpp
         tools/PlayerModel.cpp
     )

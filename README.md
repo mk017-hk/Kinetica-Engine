@@ -664,8 +664,14 @@ are scaled to its leg length. Add `--mesh-views on` to also write
 `mesh_views.mp4`, the posed character from four sides. The character's
 skin follows its joints by dual-quaternion skinning, which keeps hips,
 shoulders and elbows from pinching; `--skinning linear` restores the
-earlier linear blend. Each frame logs `rig_stretch`, `rig_thickness` and
-`rig_skinning`. Run
+earlier linear blend. The [fitted test player](assets/player_model/README.md)
+also uses the Kinetica surface solver in dual-quaternion mode. The rig tool
+selects its measurements only for the exact supplied source GLB. Other assets
+retain the general rig. Each frame logs `rig_stretch`, `rig_thickness` and
+`rig_skinning`. Compare `rig_stretch_before_fit` (where present) with
+`rig_stretch` for absolute fractional changes in edge length. Use
+`rig_edge_ratio.min` and `rig_edge_ratio.max` for the actual shortest and
+longest relative lengths. Run
 `check_preview.py --native` afterwards: it also checks that the player's
 bones point along GEM-X's.
 `check_preview.py --native` rebuilds the playback from the motion file

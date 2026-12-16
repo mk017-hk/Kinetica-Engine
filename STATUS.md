@@ -2,6 +2,35 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## Fitted kit review • e9effbc and 8b15e00
+
+The original 22-joint hierarchy, face, textures and source file are preserved.
+The rebuilt model has new bind centres, a raised inseam, tapered limb ends
+and weights based on garment connectivity. For this GLB the C++ preview
+integrates rotated rest edges with soft anchors to dual-quaternion positions.
+A position-based pass limits strain and resists pinching around bones.
+Measurements use those actual output vertices. The older display-only
+relaxation is disabled for this path.
+
+| Motion | Previous P95 | Rebuilt before solve | Final P95 | Peak length ratio before → final | Thickness P5 before → final |
+|---|---:|---:|---:|---:|---:|
+| Arsenal, 97 frames | 9.02% | 14.15% | 4.50% | 3.70 → 1.27 | 0.776 → 0.866 |
+| No. 42, 57 placed frames of 107 | 7.34% | 12.08% | 4.05% | 2.23 → 1.19 | 0.797 → 0.886 |
+
+P95 and P5 are medians of frame statistics. The two before/after columns
+compare the previous rig with the fitted rig including the solver. The
+uncorrected rebuild has higher strain and should only be used with the
+solver. Largest per-frame P95 was 6.03% and 4.75% respectively. Minimum
+edge ratios of 0.522 and 0.735 show some local compression remains. No
+triangle had an edge elongated over 30% after solving in either sample.
+The earlier table below reported absolute fractional changes as length
+multiples. The corrected length ratios above supersede those values.
+
+The original thigh breakthrough was absent in the four-angle checks at
+2124 and 91523. This is a test of two known motions, with no collision-free
+guarantee. The player is licensed only for testing. No Unreal runtime or
+commercial character was produced.
+
 ## After C4 • Fixes to the limits C4 listed
 
 The owner asked for the known limits from C4 to be fixed. Status of each:

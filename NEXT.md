@@ -13,6 +13,33 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### Fitted kit checkpoint • Codex • awaiting owner review
+
+Owner asked to remake the player to address deformation. Branch
+`codex/mesh-stretch`, from the independent review of Claude's 48d8061.
+Model e9effbc, skinning 8b15e00. Read the fitted kit section of STATUS.md.
+The two changes belong together. The model alone has worse raw strain.
+
+Rebuilt the test GLB with tools/rig_player_model.py. Ran hm_tests from
+the repository root (463 passed and two model checks skipped, both passed
+on rerun with the registered local files). Python ran 78 tests across
+test_fast_preview, test_joint_gaps, test_kinetica_gemx, test_native_motion
+and test_rig_player_model with KINETICA_PLAYER_GLB pointing at player.glb.
+The skipped PyTorch test passed in the GEM-X environment.
+
+Private mesh replay used the two supplied native JSONs through nativePlayback
+or placeMotion and pitchNative, transfer, poseRotations and meshViews.
+The final build reproduced all 154 rendered frame measurements. Compared
+the prior rig with the rebuild on four views and checked the worst frames.
+No clips, motion or weights added to Git. No fresh inference, full match
+video alignment or end-to-end check_preview run. The 57 placed poses
+for No. 42 are concatenated with gaps omitted. Prior and updated rig use
+the same frames. No. 42 identifies the motion, the test kit is still 16.
+
+Next action is owner visual review. If continuing, assess compression
+at 2136, elbow shape, garment intersections and runtime on unseen motion.
+Stay in Milestone 4.
+
 ### Independent mesh review of 48d8061
 
 Partial improvement. Keep the mesh task open. The updated rig visibly exposes the thighs through the shorts at AFC-MF-03 frame 2124 and No. 42 frame 91523. Compare both rigs from the front and side. Test clothing penetration separately from edge change and check the skin and garment weights around the same thigh before further smoothing.

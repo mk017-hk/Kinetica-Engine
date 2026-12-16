@@ -40,6 +40,7 @@ struct MotionHero {
     /// Native playback (--pose native): short marks across chosen bones, in
     /// the same axes as `body`, that turn with the bone's measured twist.
     std::vector<std::pair<hm::Vec3, hm::Vec3>> twistMarks;
+    std::string handStatus;
     bool nativePose = false;
 };
 

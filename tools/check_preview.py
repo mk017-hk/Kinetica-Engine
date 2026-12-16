@@ -66,9 +66,16 @@ def check(directory, motion=None):
                         f"Body-only frame has pitch data at {frame}")
                 joints = np.asarray(row["joints_body_m"])
                 require(joints.shape == (22, 3) and np.isfinite(joints).all(), f"Bad joints at {frame}")
+                # Native playback rebuilds the joints from GEM-X's rotations,
+                # so they agree with the saved ones to its 1 mm gate, not bit for bit.
+                native_row = row.get("native")
+                if native_row is not None:
+                    require(0 <= native_row["check_vs_saved_mm"] <= 1.0, f"Native joints off by more than 1 mm at {frame}")
+                    counts["native"] = counts.get("native", 0) + 1
                 if motion is not None:
                     require(expected.pop(frame, None) is False and
-                            np.allclose(joints, upright[frame], atol=1e-6, rtol=0), f"Body mismatch at {frame}")
+                            np.allclose(joints, upright[frame], atol=1e-3 if native_row else 1e-6, rtol=0),
+                            f"Body mismatch at {frame}")
                 counts["frames"] += 1
                 counts["populated"] += 1
                 previous = row

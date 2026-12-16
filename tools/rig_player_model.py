@@ -715,19 +715,20 @@ def write_rigged(glb: Glb, parts: list[Part], joints, weights, path: Path, sourc
 
     # The skeleton: rest pose, no rotations, each joint relative to its parent.
     first_joint = len(nodes)
-    for k, name in enumerate(JOINTS):
-        parent = joints[JOINTS[PARENT[k]]] if PARENT[k] >= 0 else np.zeros(3)
+    names, parents, ends = hand_layout() if fitted else (JOINTS, PARENT, ENDS)
+    for k, name in enumerate(names):
+        parent = joints[names[parents[k]]] if parents[k] >= 0 else np.zeros(3)
         nodes.append({"name": name, "translation": (joints[name] - parent).tolist()})
-    for k in range(len(JOINTS)):
-        children = [first_joint + c for c in range(len(JOINTS)) if PARENT[c] == k]
-        children += [len(nodes) + i for i, (e, owner) in enumerate(ENDS.items()) if owner == JOINTS[k]]
+    for k in range(len(names)):
+        children = [first_joint + c for c in range(len(names)) if parents[c] == k]
+        children += [len(nodes) + i for i, (e, owner) in enumerate(ends.items()) if owner == names[k]]
         if children:
             nodes[first_joint + k]["children"] = children
-    for end, owner in ENDS.items():
+    for end, owner in ends.items():
         nodes.append({"name": end, "translation": (joints[end] - joints[owner]).tolist()})
     inverse_bind = np.stack([np.linalg.inv(np.block([[np.eye(3), joints[n][:, None]], [np.zeros((1, 3)), 1]])).T
-                             for n in JOINTS]).astype(np.float32).reshape(len(JOINTS), 16)
-    skin = {"name": "Kinetica", "joints": list(range(first_joint, first_joint + len(JOINTS))),
+                             for n in names]).astype(np.float32).reshape(len(names), 16)
+    skin = {"name": "Kinetica", "joints": list(range(first_joint, first_joint + len(names))),
             "skeleton": first_joint, "inverseBindMatrices": out.accessor(inverse_bind, "MAT4")}
     root = {"name": source_name, "children": list(range(len(parts))) + [first_joint]}
     nodes.append(root)
@@ -855,6 +856,94 @@ def kit_weights(part):
 KIT_SOURCE_SHA256 = "aba0bf573e8574419b5512ae31b3911f39cb267cc983c3f51dc65bdc4041e688"
 
 
+DIGITS = ("Thumb", "Index", "Middle", "Ring", "Pinky")
+
+
+def digit_groups(points, edges, sign, wrist):
+    """Separate finger tubes at the webbing. The thumb separates above the knuckles."""
+    def groups(depth):
+        ids = _connected((sign * points[:, 0] > 0) & (points[:, 1] < wrist[1] - depth), edges)
+        return [np.flatnonzero(ids == i) for i in np.unique(ids[ids >= 0]) if (ids == i).sum() >= 6]
+
+    upper = groups(.051)
+    if len(upper) != 2:
+        raise Refusal("Cannot separate thumb from palm")
+    thumb = max(upper, key=lambda i: points[i, 2].mean())
+    for depth in np.arange(.082, .119, .002):
+        tips = groups(depth)
+        if len(tips) == 4:
+            return [thumb] + sorted(tips, key=lambda i: -points[i, 2].mean())
+    raise Refusal("Cannot separate four fingers at their webbing")
+
+
+def hand_layout():
+    names, parents, ends = list(JOINTS), list(PARENT), dict(ENDS)
+    for side in ("Left", "Right"):
+        names.append(side + "ForeArmTwist")
+        parents.append(names.index(side + "ForeArm"))
+        for digit in DIGITS:
+            prefix = side + "Hand" + digit
+            for i in range(1, 4):
+                parents.append(names.index(side + "Hand") if i == 1 else len(names) - 1)
+                names.append(prefix + str(i))
+            ends[prefix + "End"] = names[-1]
+    return names, parents, ends
+
+
+def fit_fingers(part, joints):
+    """Local cuts and distances are in metres for the fingerprinted kit only."""
+    names, _, _ = hand_layout()
+    inv, p = weld(part.positions)
+    tri = inv[part.indices]
+    edges = np.vstack([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    original, values = kit_weights(part)
+    out = np.zeros((len(p), len(names)))
+    out[inv[:, None], original] = values
+    for sign, side in [(1, "Left"), (-1, "Right")]:
+        hand = side + "Hand"
+        fore = side + "ForeArm"
+        twist = fore + "Twist"
+        wrist = joints[hand]
+        joints[twist] = .45 * joints[fore] + .55 * wrist
+        share = 1 - ramp(p[:, 1], wrist[1], joints[fore][1])
+        out[:, names.index(twist)] = out[:, names.index(fore)] * share
+        out[:, names.index(fore)] *= 1 - share
+        for digit, group in zip(DIGITS, digit_groups(p, edges, sign, wrist)):
+            cloud = p[group]
+            y = cloud[:, 1]
+            end = cloud[y < y.min() + .004].mean(0)
+            base = cloud[y > y.max() - .008].mean(0)
+            if digit == "Thumb":
+                base = wrist + .48 * (base - wrist)
+            else:
+                base += .009 * (base - end) / np.linalg.norm(base - end)
+            axis = end - base
+            length = np.linalg.norm(axis)
+            if not .025 < length < .13:
+                raise Refusal("Unexpected finger length")
+            prefix = hand + digit
+            positions = (.0, .45, .74)
+            for i, t in enumerate(positions):
+                joints[prefix + str(i + 1)] = base + t * axis
+            joints[prefix + "End"] = end
+            # Carry the proximal blend a short way into the palm, without
+            # leaking into adjacent fingers across the air gap.
+            seeds = np.zeros(len(p), bool)
+            seeds[group] = True
+            reach = surface_distance(seeds, tri, p)
+            t = (p - base) @ axis / length**2
+            blend = (1 - ramp(reach, 0, .031)) * ramp(t, -.12, .24)
+            middle = ramp(t, .29, .59)
+            distal = ramp(t, .61, .87)
+            out *= (1 - blend[:, None])
+            k = names.index(prefix + "1")
+            out[:, k:k+3] = blend[:, None] * np.column_stack((1-middle, middle-distal, distal))
+    top = np.argsort(-out, axis=1)[:, :4]
+    weights = np.take_along_axis(out, top, axis=1)
+    weights /= weights.sum(1, keepdims=True)
+    return top[inv].astype(np.uint8), weights[inv].astype(np.float32)
+
+
 def fit_kit(parts, joints):
     """Fit joint centres and taper the hidden limb ends underneath the kit.
     Coordinates are in metres in the original standing pose.
@@ -879,7 +968,7 @@ def fit_kit(parts, joints):
             y -= 0.058 * t
         if part.name == "Shorts":
             y += 0.055 * (1 - ramp(abs(x), 0, 0.104)) * ramp(y, 0.61, 0.78) * (1 - ramp(y, 0.79, 0.99))
-    return [kit_weights(part) for part in parts]
+    return [fit_fingers(part, joints) if part.name == "Arms" else kit_weights(part) for part in parts]
 
 
 def main(argv=None) -> int:
@@ -902,7 +991,7 @@ def main(argv=None) -> int:
     write_rigged(glb, parts, joints, weights, args.output, args.model.stem, fitted=fitted)
     height = points[:, 1].max() - points[:, 1].min()
     print(f"wrote {args.output}: {len(points)} vertices in {len(parts)} parts, {height:.2f} m tall, "
-          f"{len(JOINTS)} joints")
+          f"{len(hand_layout()[0]) if fitted else len(JOINTS)} joints")
     for name in JOINTS + list(ENDS):
         print(f"  {name:14s} {np.round(joints[name], 3).tolist()}")
     return 0

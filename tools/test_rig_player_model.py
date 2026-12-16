@@ -191,5 +191,40 @@ class FittedKit(unittest.TestCase):
             self.assertEqual(rebuilt.read_bytes(), path.with_name("player_rigged.glb").read_bytes())
 
 
+class FingerRig(unittest.TestCase):
+    def test_split_synthetic_hand_both_sides(self):
+        import numpy as np
+        for sign in [1,-1]:
+            points, edges = [], []
+            for k in range(5):
+                start=len(points)
+                points.extend([[sign*.25, (.83 if k==0 else .74)+i*.003,.14-k*.025] for i in range(7)])
+                edges.extend([[start+i,start+i+1] for i in range(6)])
+                if k>1:
+                    points.append([sign*.25,.84,.1])
+                    edges.extend([[start,len(points)-1],[7,len(points)-1]])
+            groups=rig.digit_groups(np.array(points),np.array(edges),sign,np.array([0,.906,0]))
+            self.assertEqual([int(g.min()) for g in groups],[0,7,14,22,30])
+
+    def test_only_distal_arms_change_and_all_digits_have_weight(self):
+        import numpy as np
+        path=Path(__file__).resolve().parents[1]/"assets/player_model/player.glb"
+        parts=rig.read_parts(rig.Glb(path))
+        joints=rig.place_joints(np.concatenate([p.positions for p in parts]))
+        weights=rig.fit_kit(parts,joints)
+        names, parents, ends=rig.hand_layout()
+        self.assertEqual(len(names),54)
+        for part,(indices,w) in zip(parts,weights):
+            before,bw=rig.kit_weights(part)
+            keep=part.positions[:,1]>1.19 if part.name=="Arms" else np.ones(len(indices),bool)
+            for i in range(len(rig.JOINTS)):
+                np.testing.assert_allclose(((indices==i)*w).sum(1)[keep],((before==i)*bw).sum(1)[keep],atol=1e-6)
+            if part.name=="Arms":
+                for i in range(22,54):
+                    self.assertGreater(w[indices==i].sum(),0)
+                    self.assertLess(parents[i],i)
+                    self.assertGreater(joints[names[i]][0]*(1 if names[i].startswith("Left") else -1),0)
+
+
 if __name__ == "__main__":
     unittest.main()

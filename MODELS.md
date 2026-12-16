@@ -80,6 +80,11 @@ Apache-2.0 licence and applicable notices with any redistribution of the weights
 
 ### 3D body — NVIDIA GEM-X Body Motion (one licence question open)
 
+Hand replay reuses the saved native77 ViTPose picture points and SOMA
+rotations listed here. The fitting code is a CPU optimiser. It runs no
+additional network and downloads no weights. The licence and training-data
+caveats below still apply.
+
 Turns a followed player's video into a 3D body (77 joints, with foot
 contacts) in the camera's coordinates. `tools/kinetica_gemx.py` runs it with
 Kinetica's own boxes, calibrated camera and 25 fps timing; `BodyMotionLifter`

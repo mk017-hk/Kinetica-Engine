@@ -386,7 +386,13 @@ struct Triangle {
 };
 
 /// Everything read from the file.
+struct DetailBone {
+    std::string name, aimName;
+    int parent, owner;
+    V rest, aim;
+};
 struct ModelData {
+    std::vector<DetailBone> detail;
     std::vector<cv::Vec3f> rest, restNormals;
     std::vector<cv::Vec2f> uv;
     std::vector<std::array<std::uint8_t, 4>> joints;   ///< Kinetica joint of each influence
@@ -470,6 +476,42 @@ void load(ModelData& m, const std::string& path) {
             if (nodes[i].value("name", std::string()) == kEndNames[e]) {
                 m.rig.ends[static_cast<std::size_t>(e)] = V(world[i](0, 3), world[i](1, 3), world[i](2, 3));
             }
+
+    // The player extension has a fixed semantic order independent of glTF skin slots.
+    auto findNode = [&](const std::string& name) {
+        for (std::size_t i=0;i<nodes.size();++i)
+            if (nodes[i].value("name", "") == name) return static_cast<int>(i);
+        return -1;
+    };
+    if (findNode("LeftForeArmTwist") >= 0 || findNode("RightForeArmTwist") >= 0) {
+        auto position = [&](int i) {
+            const auto& w = world.at(i);
+            return V(w(0,3), w(1,3), w(2,3));
+        };
+        auto add = [&](const std::string& name, const std::string& aim, int up, int owner, bool helper) {
+            const int node = findNode(name), end = findNode(aim);
+            const int parentNode = up < hm::JOINT_COUNT ? skinJoints[slotOf[up]] :
+                findNode(m.detail.at(up-hm::JOINT_COUNT).name);
+            auto slot = std::find(skinJoints.begin(),skinJoints.end(),node);
+            if (node<0 || end<0 || slot==skinJoints.end() || parent[node]!=parentNode ||
+                (!helper && parent[end]!=node) || cv::norm(position(node)-position(end))<1e-5)
+                refuse(path,"bad hand chain at "+name);
+            const auto k = slot-skinJoints.begin();
+            if (cv::norm(world[node]*inverseBind[k]-bind)>1e-3) refuse(path,"bad bind for "+name);
+            toKinetica[k] = static_cast<int>(hm::JOINT_COUNT + m.detail.size());
+            m.detail.push_back({name,aim,up,owner,position(node),position(end)});
+        };
+        for (int hand : {LHand,RHand}) {
+            const std::string side = hand==LHand ? "Left" : "Right";
+            add(side+"ForeArmTwist",side+"Hand",hand-1,hand-1,true);
+            for (const char* digit : {"Thumb","Index","Middle","Ring","Pinky"}) {
+                const auto prefix = side+"Hand"+digit;
+                for (int k=1;k<=3;++k)
+                    add(prefix+std::to_string(k),prefix+(k==3?"End":std::to_string(k+1)),
+                        k==1 ? hand : static_cast<int>(hm::JOINT_COUNT + m.detail.size()-1),hand,false);
+            }
+        }
+    }
 
     // Materials and their textures.
     if (doc.contains("textures"))
@@ -884,7 +926,7 @@ PosedModel PlayerModel::pose(const PoseTargets& targets) const {
 }
 
 PosedModel PlayerModel::poseRotations(const std::array<cv::Matx33d, hm::JOINT_COUNT>& rotations, const cv::Vec3d& hips,
-                                      const std::array<bool, hm::JOINT_COUNT>& shown) const {
+                                      const std::array<bool, hm::JOINT_COUNT>& shown, const std::vector<M3>& detail) const {
     const RestRig& rig = impl_->rig;
     RigPose pose;
     pose.rotations = rotations;
@@ -906,7 +948,7 @@ PosedModel PlayerModel::poseRotations(const std::array<cv::Matx33d, hm::JOINT_CO
             pose.ends[e] = rig.ends[e] ? pose.joints[js] + rotations[js] * (*rig.ends[e] - rig.joints[js]) : pose.joints[js];
         }
     }
-    return skin(pose, shown);
+    return skin(pose, shown, detail);
 }
 
 BootMarkers PlayerModel::bootMarkers() const {
@@ -945,7 +987,7 @@ BootMarkers PlayerModel::bootMarkers() const {
     return {boot(LFoot, LToe, "left"), boot(RFoot, RToe, "right")};
 }
 
-hm::skeleton::RigProfile PlayerModel::rigProfile() const {
+hm::skeleton::RigProfile PlayerModel::rigProfile(bool includeHands) const {
     const RestRig& rig = impl_->rig;
     hm::skeleton::RigProfile r;
     const auto eig = [](const V& v) { return Eigen::Vector3d(v[0], v[1], v[2]); };
@@ -967,24 +1009,45 @@ hm::skeleton::RigProfile PlayerModel::rigProfile() const {
             r.aimNames.emplace_back();
         }
     }
+    if (includeHands) for (const auto& b : impl_->detail) {
+        r.names.push_back(b.name);
+        r.parents.push_back(b.parent);
+        r.restPositions.push_back(eig(b.rest));
+        r.restOrientations.push_back(Eigen::Matrix3d::Identity());
+        r.restAim.emplace_back(eig(b.aim));
+        r.aimNames.push_back(b.aimName);
+    }
     r.landmarks = {Hips, Head, LUpLeg, RUpLeg, LFoot, RFoot, LToe, RToe};
     return r;
 }
 
-PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOINT_COUNT>& shown) const {
+PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOINT_COUNT>& shown, const std::vector<M3>& detail) const {
     const Impl& m = *impl_;
-    const auto& G = pose.rotations;
+    if (!detail.empty() && detail.size()!=m.detail.size())
+        throw std::invalid_argument("Incomplete player hand rotations");
+    std::vector<M3> G(pose.rotations.begin(),pose.rotations.end());
+    std::vector<V> rest(m.rig.joints.begin(),m.rig.joints.end()), posedAt(pose.joints.begin(),pose.joints.end());
+    for (std::size_t k=0;k<m.detail.size();++k) {
+        const auto& b=m.detail[k];
+        const auto up=b.parent;
+        if (!detail.empty() && !isRotation(detail[k])) throw std::invalid_argument("Invalid hand rotation");
+        G.push_back(detail.empty()?G[up]:detail[k]);
+        rest.push_back(b.rest);
+        posedAt.push_back(posedAt[up]+G[up]*(b.rest-rest[up]));
+    }
+    const auto core = [&](int j) {return j<hm::JOINT_COUNT ? j : m.detail.at(j-hm::JOINT_COUNT).owner;};
     PosedModel out;
     out.joints = pose.joints;
     out.ends = pose.ends;
     out.rotations = pose.rotations;
     out.shown = shown;
 
-    std::array<cv::Matx34d, hm::JOINT_COUNT> skinning;
-    std::array<DualQuaternion, hm::JOINT_COUNT> dual{};
-    std::array<bool, hm::JOINT_COUNT> rigid{};
-    for (std::size_t j = 0; j < static_cast<std::size_t>(hm::JOINT_COUNT); ++j) {
-        const V t = pose.joints[j] - G[j] * m.rig.joints[j];
+    out.detailJoints.assign(posedAt.begin()+hm::JOINT_COUNT,posedAt.end());
+    std::vector<cv::Matx34d> skinning(G.size());
+    std::vector<DualQuaternion> dual(G.size());
+    std::vector<char> rigid(G.size());
+    for (std::size_t j=0;j<G.size();++j) {
+        const V t = posedAt[j] - G[j] * rest[j];
         skinning[j] = cv::Matx34d(G[j](0, 0), G[j](0, 1), G[j](0, 2), t[0], G[j](1, 0), G[j](1, 1), G[j](1, 2), t[1],
                                   G[j](2, 0), G[j](2, 1), G[j](2, 2), t[2]);
         rigid[j] = isRotation(G[j]);
@@ -1035,7 +1098,12 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
         out.normals[v] = cv::Vec3f(static_cast<float>(nu[0]), static_cast<float>(nu[1]), static_cast<float>(nu[2]));
     }
     // How far shared skin stays from its main bone (pinching shows as < 1).
+    const auto& bindAt = rest;
     const auto boneEnd = [&](std::size_t j, bool posed) -> std::optional<V> {
+        if (j>=hm::JOINT_COUNT) {
+            const auto& b=m.detail[j-hm::JOINT_COUNT];
+            return posed ? posedAt[j]+G[j]*(b.aim-b.rest) : b.aim;
+        }
         const int aim = kAim[j];
         if (aim < hm::JOINT_COUNT) return posed ? pose.joints[static_cast<std::size_t>(aim)] : m.rig.joints[static_cast<std::size_t>(aim)];
         const auto e = static_cast<std::size_t>(aim - hm::JOINT_COUNT);
@@ -1052,11 +1120,11 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
             const auto j = m.dominant[v];
             const auto restEnd = boneEnd(j, false), posedEnd = boneEnd(j, true);
             if (!restEnd || !posedEnd) continue;
-            const double radius = fromSegment(m.rest[v], m.rig.joints[j], *restEnd);
-            const V axis = *posedEnd - pose.joints[j];
+            const double radius = fromSegment(m.rest[v], bindAt[j], *restEnd);
+            const V axis = *posedEnd - posedAt[j];
             if (axis.dot(axis) < 1e-10) continue;
-            const V offset = V(out.positions[v]) - pose.joints[j];
-            const V centre = pose.joints[j] + axis * std::clamp(offset.dot(axis) / axis.dot(axis), 0., 1.);
+            const V offset = V(out.positions[v]) - posedAt[j];
+            const V centre = posedAt[j] + axis * std::clamp(offset.dot(axis) / axis.dot(axis), 0., 1.);
             supports.push_back({v, cv::Vec3f(centre), static_cast<float>(.968 * radius)});
         }
         m.surface.constrain(out.positions, supports);
@@ -1069,10 +1137,10 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
         const std::size_t j = m.dominant[v];
         const auto restEnd = boneEnd(j, false), posedEnd = boneEnd(j, true);
         if (!restEnd || !posedEnd) continue;
-        const double rest = fromSegment(V(m.rest[v][0], m.rest[v][1], m.rest[v][2]), m.rig.joints[j], *restEnd);
+        const double rest = fromSegment(V(m.rest[v][0], m.rest[v][1], m.rest[v][2]), bindAt[j], *restEnd);
         if (rest < 0.01) continue;
         const V p(out.positions[v][0], out.positions[v][1], out.positions[v][2]);
-        ratios.push_back(static_cast<float>(fromSegment(p, pose.joints[j], *posedEnd) / rest));
+        ratios.push_back(static_cast<float>(fromSegment(p, posedAt[j], *posedEnd) / rest));
     }
     if (!ratios.empty()) {
         const auto at = [&](double q) {
@@ -1084,12 +1152,12 @@ PosedModel PlayerModel::skin(const RigPose& pose, const std::array<bool, hm::JOI
     }
     std::size_t worst = 0;
     out.stretch = m.surface.stretch(out.positions, &worst, &out.edgeRatio);
-    if (worst < m.dominant.size()) out.stretchJoint = m.dominant[worst];
+    if (worst < m.dominant.size()) out.stretchJoint = core(m.dominant[worst]);
     if (!fitted) m.surface.relax(out.positions);
     out.drawn.resize(m.triangles.size());
     for (std::size_t t = 0; t < m.triangles.size(); ++t) {
         const auto& tri = m.triangles[t].v;
-        out.drawn[t] = shown[m.dominant[tri[0]]] && shown[m.dominant[tri[1]]] && shown[m.dominant[tri[2]]];
+        out.drawn[t] = shown[core(m.dominant[tri[0]])] && shown[core(m.dominant[tri[1]])] && shown[core(m.dominant[tri[2]])];
     }
     return out;
 }

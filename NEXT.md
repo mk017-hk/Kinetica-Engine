@@ -29,6 +29,20 @@ where the hands are visible. Codex takes it: read
 [CODEX_FINGERS.md](CODEX_FINGERS.md). Test clips are in the owner's private
 Drive folder "Kinetica hands (private)". No code has changed for it yet.
 
+### Hands merged with C6 (Claude Code, 16 December 2026)
+
+codex/hands (fbb9abf, branched before C6) is merged into
+claude/m4-native-motion. Hands and planted feet run together:
+`--solve on --plant on` (hands are on by default; `--hand-image off` for
+the bounded native pose alone). On all five clips check_preview.py
+--native and check_hands.py pass, and C6's held-boot slide is unchanged
+(e.g. No. 42 0.11 cm median, walk-back 0.05 cm). The player panel shows
+the hand status above the rig label. hm_tests 499 passed from the repo
+root (497 + 2 model-dependent skips from build/); boot-marker tests now
+find the GLB from the source tree like the hand tests. Seen on the
+walk-back close-up (frame 275): the left index point matches the video;
+the right hand's pointing index is missed (fingers half open).
+
 ### C6 checkpoint (Claude Code, 16 December 2026) • ready for review
 
 ```text
@@ -52,6 +66,17 @@ Open: body-only heights still jump (about 2 cm vertical wobble on held
 points); contacts are GEM-X's own; centre of mass logged only.
 Next: C7 (smoothing and a floor estimate for body-only clips).
 ```
+### Hands and wrists • codex/hands • awaiting owner review
+
+Based on 3076071. See [CODEX_FINGERS.md](CODEX_FINGERS.md), README for
+replay commands and STATUS for results across five clips. The rig and
+preview use the native77 points already saved with the footage. No extra
+model or training. Preserve the 22-joint core and private media boundaries.
+
+The index rises but misses the lips. Investigate wrist placement relative
+to the face, occlusion and finger collisions before claiming contact.
+Check the increase in whole-mesh stretch in STATUS. Keep the old rig's
+byte comparison. Stop for review here. C6 remains on hold.
 
 ### C5 checkpoint (Claude Code, 16 December 2026) • ready for review
 

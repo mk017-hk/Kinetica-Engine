@@ -263,6 +263,7 @@ cv::Mat render(const cv::Mat& video, int frame, double fps, const pitch::CameraF
                        : model->mode() == RigMode::Fixed          ? std::string("C1 fixed bones")
                                                                   : std::string("C2 joint limits"),
                  {14, 448}, .48, muted);
+            if (!motion->handStatus.empty()) text(body, motion->handStatus, {14, 426}, .48, muted);
         } else {
             const Kit kit = sampleKit(video, cocoPixels(*motion, video));
             renderBody(body, motion->body, kit, bodyView);

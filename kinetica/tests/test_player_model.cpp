@@ -553,7 +553,7 @@ TEST(PlayerModelSkinning, FittedKitPreservesRigidMotionAndLimitsSeamStrain) {
 }
 
 TEST(PlayerModelSkinning, FittedPlayerUsesItsOwnSkinSolver) {
-    const auto path = std::filesystem::path("assets/player_model/player_rigged.glb");
+    const auto path = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/player_model/player_rigged.glb";
     ASSERT_TRUE(std::filesystem::exists(path));
     preview::PlayerModel player(path.string(), preview::RigMode::Constrained, preview::Skinning::DualQuaternion);
     std::array<cv::Matx33d, hm::JOINT_COUNT> rotations;
@@ -567,7 +567,7 @@ TEST(PlayerModelSkinning, FittedPlayerUsesItsOwnSkinSolver) {
 }
 
 TEST(PlayerModelBoots, SoleMarkersSitUnderEachBootFromHeelToToe) {
-    const auto path = std::filesystem::path("assets/player_model/player_rigged.glb");
+    const auto path = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/player_model/player_rigged.glb";
     ASSERT_TRUE(std::filesystem::exists(path));
     const preview::PlayerModel player(path.string());
     const auto boots = player.bootMarkers();

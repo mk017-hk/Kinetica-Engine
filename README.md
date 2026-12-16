@@ -287,6 +287,31 @@ and the 22 placed joints. See `out/run1/result/preview.mp4` and
   original measurement and the video file hash. See [STATUS.md](STATUS.md)
   for the CPU results and the limits of this test.
 
+## Hands and wrists in native replay
+
+Use an existing native77 recording with its original video and saved image points.
+Keep inputs and outputs outside the checkout.
+
+```bash
+./build/bin/kinetica_preview "$VIDEO" "$OUT" --motion "$MOTION" \
+  --player-model assets/player_model/player_rigged.glb --pose native \
+  --solve on --mesh-views on
+python3 tools/check_preview.py "$OUT" --motion "$MOTION" --native
+python3 tools/check_hands.py "$OUT" --motion "$MOTION"
+```
+
+For pitch recordings also supply the model directory and original camera settings.
+Body-only replay writes `hand_views.mp4` with independently centred video,
+3D and wrist views. Use the logged projections for pixel comparisons.
+Pitch mesh views contain placed frames only.
+
+Each hand reads **tracked** when the saved picture points support a fit and
+**estimated** otherwise. Corrections fade across consecutive frames. A tracked
+hand can still have hidden or misplaced fingers. Use `--hand-image off` for the
+bounded native pose alone. In `frames.jsonl`, inspect `hands` (under `motion`
+on the pitch) for confidence counts, angles, blend, timing and projections.
+The finger rig is confined to preview. The 22-joint core and exports are unchanged.
+
 ## Preserve and inspect the 77-joint motion
 
 With `--motion`, the preview also writes `motion_record.json`. To produce that

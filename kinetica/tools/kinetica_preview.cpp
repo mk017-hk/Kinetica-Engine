@@ -1,5 +1,6 @@
 // A measurement preview only. Identities are local to a continuous solve.
 #include "PreviewRenderer.h"
+#include "HandFit.h"
 #include "Kinetica/pitch/BodyMotion.h"
 #include "Kinetica/pitch/BodyMotionLifter.h"
 #include "Kinetica/pose/PlayerDetector.h"
@@ -38,6 +39,7 @@ struct Args {
     bool render = true, requireCuda = false, useGrass = true, bodyInput = false;
     bool nativePose = false;   ///< --pose native: play GEM-X's own rotations
     bool meshViews = false;    ///< --mesh-views on: the posed character from four sides
+    bool handImage = true;
     bool solve = false;        ///< --solve on: whole-body constraints on the native pose (C5)
     bool plant = false;        ///< --plant on: hold planted boots where they land (C6)
 };
@@ -73,6 +75,8 @@ Args parse(int argc, char** argv) {
             args.nativePose = value == "native";
         else if (flag == "--player-model")
             args.playerModel = value;
+        else if (flag == "--hand-image" && (value=="on" || value=="off"))
+            args.handImage=value=="on";
         else if (flag == "--mesh-views" && (value == "on" || value == "off"))
             args.meshViews = value == "on";
         else if (flag == "--solve" && (value == "on" || value == "off"))
@@ -369,6 +373,16 @@ hm::skeleton::RotationTransfer nativeTransfer(const NativePlayback& n, const pre
     };
     std::vector<hm::skeleton::JointLink> links(target.names.size());
     for (std::size_t j = 0; j < target.names.size(); ++j) {
+        if (j >= JOINT_COUNT) {
+            const auto& name = target.names[j];
+            if (name.ends_with("Twist")) continue; // assigned after the wrist limit
+            auto sourceName = name;
+            if (name.find("Thumb") == std::string::npos) ++sourceName.back();
+            links[j].source = source.index(sourceName);
+            if (links[j].source < 0) throw std::runtime_error("Missing SOMA finger " + sourceName);
+            links[j].sourceAimJoint = links[j].source + 1;
+            continue;
+        }
         links[j].source = sourceIndex(target.names[j]);
         // Aim each bone at the SOMA joint its own aim follows, so a bone that
         // spans SOMA's extra joints (one neck for SOMA's two) still points there.
@@ -452,7 +466,7 @@ struct BodyFit {
 };
 
 BodyFit bodyFit(const BodyMotion& motion, const preview::PlayerModel& model) {
-    auto rig = model.rigProfile();
+    auto rig = model.rigProfile(false);
     auto limits = hm::skeleton::defaultLimits(rig);
     BodyFit fit{hm::skeleton::BodySolver(rig, std::move(limits), hm::skeleton::defaultSettings(rig)), {}, {}, {}, {}};
     for (int j = 0; j < JOINT_COUNT; ++j) {
@@ -477,7 +491,7 @@ BodySolve solveBody(BodyFit& fit, int frame, const std::vector<Eigen::Matrix3d>&
                                     const Eigen::Matrix3d& toCamera, double ratio, const BodyMotionFrame& f,
                                     const std::vector<hm::skeleton::PointTarget>& points = {}) {
     hm::skeleton::SolveInput in;
-    in.world = world;
+    in.world.assign(world.begin(),world.begin()+JOINT_COUNT);
     in.root = hips;
     in.targets.resize(JOINT_COUNT);
     in.observations.resize(JOINT_COUNT);
@@ -746,6 +760,80 @@ std::array<cv::Matx33d, JOINT_COUNT> toCv(const std::vector<Eigen::Matrix3d>& g)
     return out;
 }
 
+using HandStates = std::array<preview::hands::State, 2>;
+preview::PosedModel poseNative(const preview::PlayerModel& model, const hm::skeleton::RotationTransfer& transfer,
+                               const std::vector<Eigen::Matrix3d>& native, const std::vector<Eigen::Matrix3d>& body,
+                               const Eigen::Vector3d& root, const BodyMotionFrame& frame,
+                               const hm::skeleton::SolverCamera& cam, HandStates& states, bool useImage, json& record,
+                               preview::MotionHero& hero) {
+    auto rotations = toCv(body);
+    std::array<bool, JOINT_COUNT> shown;
+    shown.fill(true);
+    std::vector<cv::Matx33d> detail;
+    if (native.size() > JOINT_COUNT) {
+        const auto& rig = transfer.target();
+        std::vector<Eigen::Vector3d> at{root};
+        for (int i = 1; i < JOINT_COUNT; ++i) {
+            const int p = rig.parents[i];
+            at.push_back(at[p] + body[p] * (rig.restPositions[i] - rig.restPositions[p]));
+        }
+        auto mat = [](const Eigen::Matrix3d& v) {
+            cv::Matx33d out;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    out(i, j) = v(i, j);
+            return out;
+        };
+        for (int side : {0, 1}) {
+            const int j = side ? 13 : 9;
+            const auto started = std::chrono::steady_clock::now();
+            auto result = preview::hands::fit(side, transfer, native, body, at[j], frame, cam, states[side], useImage);
+            rotations[j] = mat(result.pose.wrist);
+            detail.push_back(mat(result.pose.twist));
+            for (const auto& r : result.pose.bones)
+                detail.push_back(mat(r));
+            auto& h = record["hands"][side ? "right" : "left"];
+            h["fit_ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+            h["mode"] = result.tracked ? "tracked" : "estimated";
+            hero.handStatus += std::string(side ? " R " : "L ") + (result.tracked ? "tracked" : "estimated");
+            h["blend"] = result.blend;
+            h["span_px"] = result.span;
+            h["valid"] = result.count;
+            h["angle_deg"] = json::array();
+            for (double angle : result.angles)
+                h["angle_deg"].push_back(angle / preview::hands::rad);
+            if (result.count) {
+                h["before_px"] = result.before / result.count;
+                h["after_px"] = result.after / result.count;
+            }
+            for (int k = 0; k < 3; ++k) {
+                h["native_deg"].push_back(result.native[k] / preview::hands::rad);
+                h["wrist_deg"].push_back(result.angles[k] / preview::hands::rad);
+            }
+            for (int i = 0; i < 20; ++i) {
+                const auto& p = result.pose.points[i];
+                const auto& a = result.baseline[i];
+                const auto& b = result.projected[i];
+                h["joints_m"].push_back({p.x(), p.y(), p.z()});
+                h["before_xy"].push_back({a.x(), a.y()});
+                h["after_xy"].push_back({b.x(), b.y()});
+            }
+        }
+    }
+    return model.poseRotations(rotations, {root.x(), root.y(), root.z()}, shown, detail);
+}
+
+hm::skeleton::SolverCamera handCamera(const Eigen::Matrix3d& toCamera, double scale, const Eigen::Vector3d& cameraHips,
+                                      const Eigen::Vector3d& root, const MotionCamera& camera) {
+    hm::skeleton::SolverCamera c;
+    c.linear = toCamera / scale;
+    c.offset = cameraHips - c.linear * root;
+    c.focal = camera.focalPx;
+    c.principal = {camera.principalX, camera.principalY};
+    c.scale = scale;
+    return c;
+}
+
 /// The posed character turned about the vertical in quarter turns, 2 x 2.
 cv::Mat meshViews(const preview::PlayerModel& model, const preview::PosedModel& posed, int frame, const std::string& rig) {
     cv::Mat grid(2 * 460, 2 * 312, CV_8UC3, cv::Scalar(36, 28, 22));
@@ -766,6 +854,54 @@ cv::Mat meshViews(const preview::PlayerModel& model, const preview::PosedModel& 
     }
     cv::putText(grid, rig + "   frame " + std::to_string(frame), {12, 2 * 460 - 14}, cv::FONT_HERSHEY_SIMPLEX, .6,
                 cv::Scalar(120, 220, 255), 1, cv::LINE_AA);
+    return grid;
+}
+
+// Diagnostic close-ups. Both model panels use the actual posed mesh.
+cv::Mat handViews(const preview::PlayerModel& model, const preview::PosedModel& pose, const cv::Mat& image,
+                  const BodyMotionFrame& src, const json& record, const Eigen::Matrix3d& a) {
+    cv::Mat grid(660, 960, CV_8UC3, cv::Scalar(29, 25, 20));
+    const auto& camera = src.camera;
+    const auto& obs = src.native->observationsPx;
+
+    for (int side : {0, 1}) {
+        int hand = side ? 13 : 9, source = side ? 42 : 14;
+        const auto& data = record.at("hands").at(side ? "right" : "left");
+        const auto& xy = obs[source];
+        const auto& pixel = data.at("after_xy").at(8);
+        const double z = src.jointsCamera[source][2];
+        const double width = std::max(32., camera.focalPx * .40 / z);
+        const cv::Point2f centre(float(.5 * (xy[0] + pixel[0].get<double>())),
+                                 float(.35 * xy[1] + .65 * pixel[1].get<double>()));
+        const double s = 320. / width;
+        const cv::Matx23d crop(s, 0, 160 - s * centre.x, 0, s, 140 - s * centre.y);
+        cv::Mat part = grid(cv::Rect(0, side * 330 + 40, 320, 288));
+        cv::warpAffine(image, part, crop, part.size());
+        const cv::Vec3d wrist = pose.joints[hand];
+        const auto target = .5 * (wrist + pose.detailJoints[side * 16 + 7]);
+        for (int k = 0; k < 2; ++k) {
+            preview::BodyView v;
+            v.drawGround = false;
+            v.pixelsPerMetre = 860;
+            if (k == 0) {
+                v.right = {a(0, 0), a(1, 0), a(2, 0)};
+                v.up = {-a(0, 1), -a(1, 1), -a(2, 1)};
+            } else {
+                v.right = pose.rotations[hand] * cv::Vec3d(0, 0, side ? -1 : 1);
+                v.up = pose.rotations[hand] * cv::Vec3d(0, -1, 0);
+            }
+            v.origin = {160 - v.pixelsPerMetre * target.dot(v.right), 144 + v.pixelsPerMetre * target.dot(v.up)};
+            cv::Mat cell = grid(cv::Rect(320 * (k + 1), side * 330 + 40, 320, 288));
+            model.draw(cell, pose, v);
+        }
+        const auto label = [&](int x, const std::string& name) {
+            cv::putText(grid, name, {x + 10, side * 330 + 26}, cv::FONT_HERSHEY_SIMPLEX, .53, {196, 231, 223}, 1,
+                        cv::LINE_AA);
+        };
+        label(0, std::string(side ? "RIGHT" : "LEFT") + "   /   video   " + std::to_string(src.frame));
+        label(320, "3D   /   " + data.at("mode").get<std::string>());
+        label(640, "3D   /   wrist view");
+    }
     return grid;
 }
 
@@ -820,6 +956,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         std::cout << "Native rotations drive the player model (C4): pelvis height ratio "
                   << transfer->heightRatio() << "\n";
     }
+    HandStates hands;
     std::optional<BodyFit> fit;
     if (args.solve) {
         if (!transfer) throw std::runtime_error("--solve on needs --pose native and --player-model");
@@ -838,9 +975,12 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
         }
         finishPlanting(*plant);
     }
-    cv::VideoWriter views;
+    cv::VideoWriter views, handVideo;
     if (args.meshViews) {
         if (!model) throw std::runtime_error("--mesh-views needs --player-model");
+        if (transfer && transfer->target().names.size()>JOINT_COUNT &&
+            !handVideo.open((args.output / "hand_views.mp4").string(), cv::VideoWriter::fourcc('m','p','4','v'), fps,{960,660}))
+            throw std::runtime_error("Cannot open hand views");
         if (!views.open((args.output / "mesh_views.mp4").string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
                         {2 * 312, 2 * 460}))
             throw std::runtime_error("No MP4 video writer available for mesh_views.mp4");
@@ -926,13 +1066,7 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
             // hips rise or drop with the character's own leg length.
             std::vector<Eigen::Matrix3d> world(native->uprightRotation[t].begin(), native->uprightRotation[t].end());
             const auto g = transfer->transfer(world);
-            std::array<cv::Matx33d, JOINT_COUNT> rotations;
-            for (int j = 0; j < JOINT_COUNT; ++j)
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b) rotations[static_cast<std::size_t>(j)](a, b) = g[static_cast<std::size_t>(j)](a, b);
             const auto& hips = native->upright[t][1];
-            std::array<bool, JOINT_COUNT> shown;
-            shown.fill(true);
             Eigen::Vector3d root(hips.x(), hips.y(), hips.z() * transfer->heightRatio());
             if (plant) root += plant->plan.offset[t];
             if (fit) {
@@ -941,20 +1075,29 @@ int runBodyOnly(const Args& args, const BodyMotion& motion, const json& sourceFi
                                               plant ? plantTargets(*plant, t, Eigen::Vector3d::Zero())
                                                     : std::vector<hm::skeleton::PointTarget>{});
                 const auto& r = solved.result;
-                h.posed = model->poseRotations(toCv(r.world), {r.root.x(), r.root.y(), r.root.z()}, shown);
+                h.posed = poseNative(*model, *transfer, g, r.world, r.root, source, *solved.input.camera, hands,
+                                     args.handImage, record, h);
                 record["c5"] = bodyFitRecord(*fit, solved);
                 if (plant) record["c6"] = plantRecord(*plant, t, fit->solver.rig(), r, Eigen::Vector3d::Zero());
             } else {
-                h.posed = model->poseRotations(rotations, {root.x(), root.y(), root.z()}, shown);
+                h.posed = poseNative(*model, *transfer, g, g, root, source,
+                                     handCamera(native->levelling[t].transpose(), transfer->heightRatio(),
+                                                native->camera[t][1], root, source.camera),
+                                     hands, args.handImage, record, h);
             }
             logPosed(h, plant ? "native_c6" : fit ? "native_c5" : "native", record, index, rigSigns);
         } else if (model) {
             posePlayer(h, *model, record, index, rigSigns);
         }
+        if (handVideo.isOpened())
+            handVideo.write(handViews(*model, *h.posed, frame, source, record, native->levelling[t]));
         if (views.isOpened())
             views.write(meshViews(*model, *h.posed, index,
-                                  plant ? "Native + planted feet (C6)" : fit ? "Native + whole body (C5)"
-                                  : transfer ? "Native rotations (C4)" : "C2 joint limits"));
+                                  !h.handStatus.empty() ? h.handStatus
+                                  : plant               ? "Native + planted feet (C6)"
+                                  : fit                 ? "Native + whole body (C5)"
+                                  : transfer            ? "Native rotations (C4)"
+                                                        : "C2 joint limits"));
         log << record.dump() << '\n';
         if (args.render) video.write(preview::render(frame, index, fps, view, noCamera.pitch(), {}, -1, &h, model));
     }
@@ -1116,6 +1259,7 @@ int run(const Args& args) {
     }
     std::optional<Motion> motion;
     std::optional<PitchNative> native;
+    HandStates hands;
     std::optional<BodyFit> pitchFit;
     std::optional<Planting> plant;
     std::map<std::size_t, std::size_t> plantAt;   ///< motion frame -> planting entry
@@ -1223,6 +1367,10 @@ int run(const Args& args) {
     if (std::filesystem::exists(mp4) || std::filesystem::exists(measurements) ||
         (motion && std::filesystem::exists(args.output / "motion_record.json")))
         throw std::runtime_error("Output already exists. Choose a fresh directory.");
+    cv::VideoWriter pitchViews;
+    if (args.meshViews && playerModel && motion &&
+        !pitchViews.open((args.output / "mesh_views.mp4").string(),cv::VideoWriter::fourcc('m','p','4','v'),fps,{624,920}))
+        throw std::runtime_error("Cannot open pitch mesh views");
     cv::VideoWriter video;
     if (args.render && !video.open(mp4.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
                           cv::Size(preview::width, preview::height)))
@@ -1454,19 +1602,13 @@ int run(const Args& args) {
                     if (view.cut) {
                         rigSigns.reset(), nativeSigns.reset();
                         if (pitchFit) pitchFit->reset();
+                        hands={};
                     }
                     if (native) {
                         // Native rotations on the pitch, moved onto the model's
                         // own skeleton (C4); the hips rise or drop with its legs.
                         const auto& rot = native->rotation[at];
                         const auto g = native->transfer.transfer(rot);
-                        std::array<cv::Matx33d, JOINT_COUNT> rotations;
-                        for (int j = 0; j < JOINT_COUNT; ++j)
-                            for (int a = 0; a < 3; ++a)
-                                for (int b = 0; b < 3; ++b)
-                                    rotations[static_cast<std::size_t>(j)](a, b) = g[static_cast<std::size_t>(j)](a, b);
-                        std::array<bool, JOINT_COUNT> shown;
-                        shown.fill(true);
                         double hipsHeight = hips.z * native->transfer.heightRatio() / motion->placed.bodyScale;
                         // C6: the root change moves the body on the pitch; the
                         // solver works relative to the (moved) hips.
@@ -1487,12 +1629,17 @@ int run(const Args& args) {
                                                               ? plantTargets(*plant, planted->second, toSolver)
                                                               : std::vector<hm::skeleton::PointTarget>{});
                             const auto& r = solved.result;
-                            h.posed = playerModel->poseRotations(toCv(r.world), {r.root.x(), r.root.y(), r.root.z()}, shown);
+                            h.posed = poseNative(*playerModel, native->transfer, g, r.world, r.root, source,
+                                                 *solved.input.camera, hands, args.handImage, m, h);
                             m["c5"] = bodyFitRecord(*pitchFit, solved);
                             if (planted != plantAt.end())
                                 m["c6"] = plantRecord(*plant, planted->second, pitchFit->solver.rig(), r, toSolver);
                         } else {
-                            h.posed = playerModel->poseRotations(rotations, {0.0, 0.0, hipsHeight}, shown);
+                            h.posed = poseNative(
+                                *playerModel, native->transfer, g, g, {0, 0, hipsHeight}, source,
+                                handCamera(native->toPitch[at].transpose(), native->transfer.heightRatio(),
+                                           native->playback.camera[at][1], {0, 0, hipsHeight}, source.camera),
+                                hands, args.handImage, m, h);
                         }
                         h.nativePose = true;
                         h.rigLabel = planted != plantAt.end() ? "Native + planted feet (C6)"
@@ -1527,6 +1674,8 @@ int run(const Args& args) {
                         posePlayer(h, *playerModel, m, index, rigSigns);
                     }
                 }
+                if (pitchViews.isOpened() && h.posed)
+                    pitchViews.write(meshViews(*playerModel,*h.posed,index,h.handStatus.empty()?"Placed":h.handStatus));
                 hero = std::move(h);
                 // The followed player is drawn from the 3D body; leave out the
                 // same player's 2D-only lift so it is not drawn twice.
@@ -1590,7 +1739,7 @@ int main(int argc, char** argv) try {
     if (argc == 1 || std::string(argv[1]) == "--help") {
         std::cout << "kinetica_preview --place-only MOTION_JSON OUTPUT_JSON\n"
                      "kinetica_preview VIDEO OUTPUT_DIR [--models DIR] [--start FRAME] "
-                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2] [--pose positions|native] [--skinning dq|linear] [--mesh-views on|off]\n";
+                     "[--camera grass|lines] [--device auto|cuda] [--reuse FRAMES_JSONL] [--workers 1..32] [--video on|off] [--measure body] [--frames COUNT] [--focus LOCAL_ID] [--motion MOTION_JSON] [--player-model RIGGED_GLB] [--rig c1|c2] [--pose positions|native] [--skinning dq|linear] [--mesh-views on|off] [--hand-image on|off]\n";
         return argc == 1 ? 2 : 0;
     }
     if (std::string(argv[1]) == "--place-only") {

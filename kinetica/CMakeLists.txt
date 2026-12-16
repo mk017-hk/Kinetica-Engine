@@ -525,6 +525,7 @@ if(HM_BUILD_TESTS)
     tests/test_rig_profile.cpp
     tests/test_body_solver.cpp
     tests/test_foot_planting.cpp
+    tests/test_hands.cpp
         tests/test_player_model.cpp
         tools/PlayerModel.cpp
     )

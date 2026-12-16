@@ -2,6 +2,64 @@
 
 Milestone 4 is in progress. Milestones 3 and 5 remain on hold.
 
+## After C4 • Fixes to the limits C4 listed
+
+The owner asked for the known limits from C4 to be fixed. Status of each:
+
+- **Mesh stretch: improved, not gone.** Re-weighting the skin (three
+  variants of a reach limit, plus smoothing) changed nothing (worst edge
+  3.3x to 4.0x, P95 about 18 % in every case), and the posed joints agree
+  with the rotations exactly (0.00 cm), so the skeleton is not tearing the
+  mesh. Every stretched edge lies where two joints share the skin: hips and
+  thighs 51 %, shoulders and upper arms 25 %; edges that follow one joint
+  never stretch. The skin now follows its joints by dual-quaternion
+  skinning (Kavan et al. 2007; `--skinning linear` keeps the old way). On
+  AFC-MF-03 native playback, the 5th-percentile thickness of shared skin
+  goes from 0.842 to 0.865 of its rest distance from the bone (worst frame
+  0.774 to 0.813), the median P95 stretch from 18.1 % to 17.9 % and the
+  worst edge from 3.83x to 3.65x (positions mode: 18.1 % to 16.7 %, 3.66x
+  to 3.38x). The rest comes from the poses themselves (raised arms, wide
+  leg swings); pose-driven corrective shapes would need authored assets.
+  Tests: dual quaternions equal linear skinning for skin on one joint; a
+  half-twisted elbow keeps its thickness (linear collapses it onto the
+  bone); turns whose quaternions have opposite signs blend the short way
+  (this test fails if the sign alignment is removed).
+- **Native rotations on the calibrated pitch: built.** `--pose native` now
+  plays calibrated clips with `--player-model`. Each bone's pitch rotation
+  is the camera-to-pitch rotation times GEM-X's camera rotation, because
+  the lifter only scales and slides the body along the line of sight. On
+  No. 42 (motion regenerated with native rotations; camera joints within
+  0.005 mm of the old file) all 57 placed frames rebuild the placed joints
+  to 0.015 mm. `check_preview --native` rebuilds it independently: pitch
+  joints 0.0003 mm, rotations 0.00001 degrees, 16 player bones along
+  GEM-X's to 4e-12 degrees, signs continuous within 7 unbroken runs.
+- **No. 42 foot slide: diagnosed, not fixed.** Of the 2.31 m/s median, the
+  point where the camera ray through the foot meets the grass already
+  moves 2.20 m/s; the body's distance adds 0.44 m/s. In pixels the planted
+  foot moves a median 2.6 px (P95 5.8) against the grass between frames,
+  while the camera fit misses the pitch lines by about 2.2 px and its
+  focal length jumps by about 1 % between frames. The slide is at the
+  calibration's noise level. The fix is C6 (anchoring planted feet, with
+  camera-relative evidence reported separately), with steadier camera
+  tracking.
+- **AFC-MF-03 floor: fixed for display.** GEM-X's distance error on this
+  uncalibrated shot became height error: soles it marks planted sat from
+  -3 to +49 cm above the single clip floor (P10 to P90 32 cm, correlated
+  -0.63 with distance). Each frame now takes its floor from its planted
+  soles, interpolated between, never above the lowest sole. Planted soles
+  are within 4.75 cm of the floor (the other foot touches when lower), no
+  sole is below it, and frames with no planted foot float a median 3.3 cm
+  (max 32.9 cm). Body-only playback still has no world trajectory, so
+  world foot slide remains unmeasurable on this shot.
+- **Twist ground truth: needs data.** Nothing in code can say which twist
+  is right without hand-marked or motion-capture reference for these
+  frames.
+- **Checks.** hm_tests 463 passed; 71 Python tests passed. No. 42 with
+  `--skinning linear` gives a byte-identical preview.mp4 and
+  motion_record.json; frames.jsonl only adds `rig_thickness`,
+  `rig_skinning` and `worst_joint`. Runtime unchanged (4.9 s for 97 body-only
+  frames with dual quaternions; 70 s for the 107-frame No. 42 replay).
+
 ## Stage C4 • Native rotations on the 3D player, in its own proportions
 
 C4 moves GEM-X's measured joint rotations onto the red player model, which
@@ -34,7 +92,8 @@ On AFC-MF-03 frames 2073-2169 (`--pose native --player-model`):
 - **Mesh stretch** (edge length change before display relaxation): median
   p95 18.1 % for native and 18.1 % for C2; the worst single edge stretches
   3.8x (native) and 3.7x (C2) at frame 2124 in both, so it comes from the
-  model's skin weights, not the rotations. Skinning is C7.
+  model's skin weights, not the rotations. Skinning is C7. (Since then:
+  dual-quaternion skinning, see above.)
 - **Validation.** Rigs are refused with a reason for a child before its
   parent, two roots, repeated names, missing landmarks, non-rotation binds,
   zero-length bones, centimetres instead of metres, and mirrored or
@@ -50,9 +109,9 @@ On AFC-MF-03 frames 2073-2169 (`--pose native --player-model`):
 - Runtime on 4 CPU cores: native playback with the player 4.7 s for 97
   frames, peak 210 MB (C2 4.9 s, 210 MB); with `--mesh-views on` 13.7 s,
   224 MB. Tests: 460 C++ passed; 63 Python passed.
-- **Not yet.** Calibrated (pitch) playback of native rotations; foot
-  contact and weight transfer (C6); smoothing and dual-quaternion skinning
-  (C7). Native is still GEM-X's estimate, not ground truth.
+- **Not yet.** Foot contact and weight transfer (C6); smoothing (C7).
+  Native is still GEM-X's estimate, not ground truth. (Calibrated pitch
+  playback and dual-quaternion skinning have been added since; see above.)
 
 ## Stage C3 • Native rotations, verified before retargeting
 
@@ -75,8 +134,8 @@ from the original video; source SHA-256 80e47827...6675c):
 - **Gates.** One rule everywhere: the worst joint's straight-line
   distance. The writer refuses to save a file whose rotations do not
   reproduce its joints within 1 mm. `--pose native` refuses the same
-  way, refuses files without native rotations or rest skeleton, and
-  refuses calibrated pitch playback (not built yet). Older body-only
+  way and refuses files without native rotations or rest skeleton.
+  (Calibrated pitch playback was added after C4.) Older body-only
   files have their levelling recovered by a rigid fit (2e-12 mm here).
   `check_preview.py --native` rebuilds the whole playback from the
   motion file and checks every logged rotation (0.1 degrees), position

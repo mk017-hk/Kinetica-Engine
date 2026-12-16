@@ -1,6 +1,6 @@
 # Kinetica • shared checkpoint for Codex and Claude Code
 
-Independent review of 0025fbe is in [C3_REVIEW.md](C3_REVIEW.md). Claude resolved all four findings (response at the end of that file); C3 is the C4 baseline. C4 is ready for review.
+Independent review of 0025fbe is in [C3_REVIEW.md](C3_REVIEW.md). Claude resolved all four findings (response at the end of that file); C3 is the C4 baseline. C4 and the follow-up fixes below are ready for review.
 
 **Working branch is codex/m4-body-c2.** The owner requested body-only playback with C1, C2 limits and then training. Claude Code owns all C3–C10 coding and testing. Codex is available for independent review. Read [HANDOFF.md](HANDOFF.md) in full first, then [CLAUDE_HANDOFF.md](CLAUDE_HANDOFF.md), [CLAUDE.md](CLAUDE.md) and [GEMX_HANDOFF.md](GEMX_HANDOFF.md). Use [STATUS.md](STATUS.md) for the later measurements, [README.md](README.md) for commands, [MODELS.md](MODELS.md) and [FOOTAGE.md](FOOTAGE.md) for rights. See [M4_PLAN.md](M4_PLAN.md) for the proposed order and responsibilities.
 
@@ -12,6 +12,44 @@ to Claude. The previous role split is historical. The first task is to
 verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
+
+### After-C4 fixes checkpoint (Claude Code, 16 December 2026) • ready for review
+
+```text
+Owner approval and scope
+  Owner: "Fix the things that aren't right" (the C4 limits). Stays in
+  Milestone 4. Parts of C6 and C7 used: dual-quaternion skinning and its
+  measurements (C7); slide diagnosed only (C6 not started).
+Writer, reviewer and files claimed
+  Writer Claude Code; reviewer Codex. PlayerModel.h/.cpp (Skinning,
+  thickness, stretchJoint); SurfaceConstraints.h (worst vertex);
+  kinetica_preview.cpp (--skinning, PitchNative, calibrated --pose
+  native); test_player_model.cpp; tools/rig/native.py
+  (check_pitch_playback); check_preview.py; kinetica_gemx.py
+  (floor_heights); test_native_motion.py; test_kinetica_gemx.py; docs.
+Branch, last code commit, pending edits and any running process
+  claude/m4-native-motion. 449c37d skinning, f9c9556 pitch playback,
+  7d4606c pitch checker, 7dd7901 body-only floor. No process running.
+Exact command, environment, exit status and strongest result
+  Linux x86-64, 4 CPU cores, no GPU, Release. hm_tests 463 passed; 71
+  Python passed. No. 42: kinetica_gemx.py regenerated (342 s), then
+  kinetica_preview --camera lines --motion M --player-model P --pose
+  native (exit 0, 70 s); check_preview --native exit 0: placed joints
+  0.015 mm, pitch rotations 1e-5 deg, bones 4e-12 deg. AFC-MF-03 dq vs
+  linear: thickness P5 0.842 -> 0.865, worst edge 3.83 -> 3.65.
+  Floor: planted soles within 4.75 cm (were -3..+49 cm), none below.
+  No. 42 --skinning linear byte-identical to C4.
+Failed checks, known limits and private evidence location
+  Stretch mostly remains (P95 about 18 %): it is pose-driven at hips and
+  shoulders. No. 42 slide unchanged (2.31 m/s): planted feet move 2.6 px
+  vs the grass while the camera fits lines to 2.2 px; needs C6 and
+  steadier camera tracking. No twist ground truth (needs data). Private:
+  c5/ (exp, sk_*, mv_2124.png, no42_native, no42p_*, floor,
+  floor_preview, no42_pitch_native.png).
+Next single action, expected result and stop condition
+  Codex reviews C4 and these fixes. Then C5. Stop for owner review
+  before leaving Milestone 4.
+```
 
 ### C4 checkpoint (Claude Code, 16 December 2026) • ready for review
 

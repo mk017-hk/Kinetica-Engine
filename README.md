@@ -21,7 +21,9 @@ What works today (Milestone 4, awaiting review):
   feet rest on the grass and places it on the calibrated pitch.
 
 Not solved yet: planted feet still slide, mostly because the camera fit
-wobbles from frame to frame. Following players through a whole match
+wobbles from frame to frame (a planted foot moves a median 2.6 px against
+the grass between frames, while the camera fits the pitch lines only to
+about 2.2 px). Following players through a whole match
 (Milestone 3) is unverified, and the Unreal export (Milestone 5) has not
 started.
 [STATUS.md](STATUS.md) records the measurements and limits. The separate
@@ -555,8 +557,10 @@ the resulting JSON with `kinetica_preview VIDEO OUT --motion BODY.json
 --player-model PLAYER.glb`. Check it with
 `python3 tools/check_preview.py OUT --motion BODY.json`.
 The full followed interval plays back. The horizontal origin follows the
-hips. Gravity is estimated and the floor uses the tenth percentile of
-lowest sole height. Camera motion can bias both. The body-only panels
+hips. Gravity is estimated. The floor under each frame comes from the
+soles GEM-X marks as planted, interpolated between planted frames and
+never above the lowest sole (a clip with no planted foot falls back to
+the tenth percentile of lowest sole height). Camera motion can bias both. The body-only panels
 follow the hips in all three axes and omit the ground plane. The overhead
 panel is a view of the pose, with no pitch location. The separate camera-space
 observations remain available. This mode cannot report pitch speed, locate
@@ -643,13 +647,21 @@ python3 tools/compare_native.py OUT/frames.jsonl twist.json
 ```
 
 `--pose native` first checks that the rotations rebuild the saved joints
-within 1 mm and refuses otherwise. It plays body-only files so far. The
+within 1 mm and refuses otherwise. On calibrated clips it needs
+`--player-model` and also checks that the rotations, turned from camera
+into pitch axes, rebuild the placed joints within 1 mm;
+`check_preview.py OUT --motion motion.json --native` then rebuilds that
+pitch playback from the motion file and `motion_record.json`. The
 skeleton panel shows marks across the limbs that turn with each bone's
 twist. With `--player-model`, the character in the 03 panel is posed by
 the native rotations themselves (C4): each of its bones turns the way the
 matching GEM-X bone turned, its own bone lengths are kept, and the hips
 are scaled to its leg length. Add `--mesh-views on` to also write
-`mesh_views.mp4`, the posed character from four sides. Run
+`mesh_views.mp4`, the posed character from four sides. The character's
+skin follows its joints by dual-quaternion skinning, which keeps hips,
+shoulders and elbows from pinching; `--skinning linear` restores the
+earlier linear blend. Each frame logs `rig_stretch`, `rig_thickness` and
+`rig_skinning`. Run
 `check_preview.py --native` afterwards: it also checks that the player's
 bones point along GEM-X's.
 `check_preview.py --native` rebuilds the playback from the motion file

@@ -13,6 +13,13 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### Finger motion handed to Codex (16 December 2026)
+
+The owner wants finger motion and chose natural-looking hands driven by
+GEM-X's own hand pose, not real finger tracking. Codex takes it: read
+[CODEX_FINGERS.md](CODEX_FINGERS.md). No code has changed for it yet. C6
+(foot contact) still waits for the owner's go-ahead.
+
 ### C5 checkpoint (Claude Code, 16 December 2026) • ready for review
 
 ```text

@@ -13,6 +13,19 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### Independent mesh review of 48d8061
+
+Partial improvement. Keep the mesh task open. The updated rig visibly exposes the thighs through the shorts at AFC-MF-03 frame 2124 and No. 42 frame 91523. Compare both rigs from the front and side. Test clothing penetration separately from edge change and check the skin and garment weights around the same thigh before further smoothing.
+
+Correction to the numbers below and in STATUS. SurfaceConstraints.h lines 51–71 return absolute relative change, |length / rest - 1|. For maxima above 1 the edge must have elongated, so add 1 for the length multiple. Record signed length ratios separately in future, including a test for an edge that doubles.
+
+| Saved motion | Frames used | Median P95 change, previous to updated | Peak length multiple, previous to updated | Median P5 thickness, previous to updated |
+|---|---:|---:|---:|---:|
+| AFC-MF-03 | 97/97 | 17.9% to 9.0% | 4.65x to 3.70x | 0.865 to 0.776 |
+| No. 42 | 57/107 placed | 14.1% to 7.3% | 3.06x to 2.23x | 0.880 to 0.797 |
+
+Replayed saved motions directly in a private C++ harness using nativePlayback or placeMotion and pitchNative, rotation transfer, poseRotations with dual quaternions and meshViews. Used the same static player with the previous C2 rig and the pushed rig. Edge measurements precede display relaxation. Skipped unplaced pitch frames. No new inference, full-video alignment or end-to-end preview validation. Focused tests passed (82 C++, 77 Python across environments including the PyTorch rerun). Review only. No engine changes.
+
 ### Mesh stretch handed to Codex (16 December 2026)
 
 The owner says the stretch is still really bad after the rig re-weighting

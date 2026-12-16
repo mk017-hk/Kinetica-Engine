@@ -3,8 +3,22 @@
 #include <algorithm>
 #include <thread>
 #include <filesystem>
+#include <cstdlib>
 
 namespace hm::ml {
+
+namespace {
+/// CoreML is skipped on Intel Macs (no Neural Engine; the CPU engine is the
+/// tested one there). KINETICA_ORT_COREML=1 tries it anyway.
+[[maybe_unused]] bool coreMLWanted() {
+#if defined(__APPLE__) && defined(__x86_64__)
+    const char* v = std::getenv("KINETICA_ORT_COREML");
+    return v && std::string(v) == "1";
+#else
+    return true;
+#endif
+}
+} // namespace
 
 // ------------------------------------------------------------------
 // Helper: pick a sensible default thread count
@@ -84,8 +98,9 @@ bool OnnxInference::load(const std::string& modelPath, bool useGPU) {
                     options.AppendExecutionProvider_CUDA(cudaOpts);
                     impl_->session = open(options);
                     impl_->provider = "CUDA";
-                } else if (std::find(providers.begin(), providers.end(), "CoreMLExecutionProvider")
-                           != providers.end()) {
+                } else if (coreMLWanted() &&
+                           std::find(providers.begin(), providers.end(), "CoreMLExecutionProvider")
+                               != providers.end()) {
                     options.AppendExecutionProvider("CoreML");
                     impl_->session = open(options);
                     impl_->provider = "CoreML";

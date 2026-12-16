@@ -4,7 +4,9 @@
 # PyTorch 2.10 is the version GEM-X was run with; pip stopped making Intel
 # Mac PyTorch after 2.2, but conda-forge still builds it (with Intel's MKL).
 # libopencv is OpenCV's C++ part only (with FFmpeg); Python's cv2 comes from
-# pip (requirements.txt), so the two do not clash.
+# pip (requirements.txt), so the two do not clash. onnxruntime-cpp is ONNX
+# Runtime for the C++ tools (YOLOX and MoveNet); GEM-X's Python uses pip's
+# onnxruntime. They run in separate programs.
 name: kinetica
 channels:
   - conda-forge
@@ -15,6 +17,7 @@ dependencies:
   - scipy
   - libopencv=4.*=headless*
   - ffmpeg=*=lgpl*
+  - onnxruntime-cpp=1.22
   - eigen=3.4
   - nlohmann_json>=3.11
   - glfw>=3.3

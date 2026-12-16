@@ -80,8 +80,8 @@ The app runs Kinetica's own tools in turn (`kinetica_preview`, and
 needs the YOLOX model in `models/` and GEM-X's Python environment and
 models (`--python`, `--gemx-models`, or `KINETICA_PYTHON`). On a CPU, GEM-X
 takes most of the time: about 8 minutes for 4 seconds of video in our test
-container, or about 3½ with `--fast` (below). A one-file installer for
-Windows and Mac is not built yet.
+container, or about 3½ with `--fast` (below). On a Mac, the installer
+below sets all of this up; Windows has no installer yet.
 
 **Faster GEM-X.** Run `tools/export_gemx_onnx.py` once (see "3D body with
 GEM-X"). After that the app runs GEM-X on ONNX Runtime by itself, with the
@@ -99,6 +99,38 @@ otherwise CMake downloads 3.4) and Dear ImGui 1.91.8 (downloaded by CMake).
 The fonts are in `assets/fonts/`. Licences: Dear ImGui MIT, GLFW zlib,
 Inter and JetBrains Mono SIL Open Font Licence 1.1 (texts beside the
 fonts); all fine to ship in a commercial product. Help > About lists them.
+
+## Install on a Mac
+
+`installers/mac/` is a one-step installer, made for an Intel Mac (tested
+target: Mac mini 2018, macOS 15). Download that folder, or paste this into
+Terminal:
+
+```
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/mk017-hk/Kinetica-Engine/claude/m4-native-motion/installers/mac/install.command)"
+```
+
+It checks for Apple's Command Line Tools, then everything goes into
+`~/Kinetica`:
+- the source, from this repository;
+- Miniforge with one conda-forge environment (`environment.yml`: PyTorch
+  2.10 with MKL, OpenCV 4 without its GUI, LGPL FFmpeg, clang; plus
+  `requirements.txt` for GEM-X's Python packages);
+- the build of the app;
+- the YOLOX and GEM-X models;
+- GEM-X's ONNX copies (skip with `--no-fast`).
+
+It then makes `~/Applications/Kinetica.app`. Run it again to update. It
+needs about 30 GB of disk, about 10 GB of downloads and no account.
+`uninstall.command` removes it. `READ ME FIRST.txt` is the same in plain
+steps.
+
+Why conda-forge: PyPI stopped publishing PyTorch for Intel Macs at 2.2,
+and GEM-X needs 2.10, which conda-forge still builds for Intel. On Intel
+Macs GEM-X's ONNX Runtime uses the CPU, not CoreML (no Neural Engine, and
+the 8-bit layers are not CoreML operations); `KINETICA_ORT_COREML=1`
+tries CoreML anyway. Apple Silicon uses the same steps without the MKL pin
+and is untested.
 
 ## Build and run the preview
 

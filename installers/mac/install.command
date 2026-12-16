@@ -129,14 +129,24 @@ GEMX_REQ="$(grep '^gem @' "$SRC/tools/gemx_requirements.txt")"
 # ------------------------------------------------------------------- build
 step "Building the Kinetica app (a few minutes)"
 export CONDA_BUILD_SYSROOT="$SDK" SDKROOT="$SDK" MACOSX_DEPLOYMENT_TARGET=11.0
+ORT_HEADER="$(find "$ENV/include" -name onnxruntime_cxx_api.h | head -1)"
+ORT_LIB="$(ls "$ENV"/lib/libonnxruntime.dylib "$ENV"/lib/libonnxruntime.so 2>/dev/null | head -1)"
+[ -n "$ORT_HEADER" ] && [ -n "$ORT_LIB" ] || stop "ONNX Runtime for C++ is missing from $ENV"
 cmake -S "$SRC/kinetica" -B "$SRC/build" -G Ninja \
+    -DONNXRUNTIME_INCLUDE_DIR="$(dirname "$ORT_HEADER")" -DONNXRUNTIME_LIB="$ORT_LIB" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$ENV" \
     -DCMAKE_OSX_SYSROOT="$SDK" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+    -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew;/opt/local" \
+    -DCMAKE_IGNORE_PATH="/usr/local/include;/usr/local/lib;/usr/local/include/onnxruntime;/opt/homebrew/include;/opt/homebrew/lib" \
     -DHM_BUILD_APP=ON -DHM_BUILD_TOOLS=ON -DHM_BUILD_TESTS=OFF > "$KHOME/cmake.log" \
     || { tail -40 "$KHOME/cmake.log"; stop "CMake could not set up the build (log: $KHOME/cmake.log)"; }
 grep -E "OpenCV|Eigen|nlohmann|ONNX Runtime" "$KHOME/cmake.log" | sed 's/^--/  /' || true
+grep -q "ONNX Runtime found" "$KHOME/cmake.log" || stop "CMake did not take ONNX Runtime (log: $KHOME/cmake.log)"
+if grep -q "Kinetica editor not built" "$KHOME/cmake.log"; then
+    stop "CMake did not find OpenGL, so the editor cannot be built (log: $KHOME/cmake.log)"
+fi
 cmake --build "$SRC/build" --target kinetica_app kinetica_preview
 for b in kinetica kinetica_preview; do
     [ -x "$SRC/build/bin/$b" ] || stop "the build did not make $b"

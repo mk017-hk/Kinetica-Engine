@@ -49,12 +49,12 @@ The owner asked for the known limits from C4 to be fixed. Status of each:
   Measured with dual-quaternion skinning (`tools/rig_player_model.py`
   defaults; per-frame P95 edge stretch, median over frames):
 
-  | Run | P95 stretch (worst frame) | Worst edge | Shared-skin thickness, 5th pct |
+  | Run | P95 stretch (worst frame) | Worst edge, length ratio | Shared-skin thickness, 5th pct |
   |---|---|---|---|
-  | AFC-MF-03 native, old rig | 17.9 % (24.0 %) | 3.65x | 0.865 |
-  | AFC-MF-03 native, new rig | 9.0 % (11.3 %) | 2.70x | 0.776 |
-  | No. 42 calibrated native, old rig | 14.1 % (17.2 %) | 2.06x | |
-  | No. 42 calibrated native, new rig | 7.3 % (9.1 %) | 1.23x | |
+  | AFC-MF-03 native, old rig | 17.9 % (24.0 %) | 4.65x | 0.865 |
+  | AFC-MF-03 native, new rig | 9.0 % (11.3 %) | 3.70x | 0.776 |
+  | No. 42 calibrated native, old rig | 14.1 % (17.2 %) | 3.06x | |
+  | No. 42 calibrated native, new rig | 7.3 % (9.1 %) | 2.23x | |
 
   Triangles stretched over 30 % at AFC-MF-03 frame 2124: 7.7 % to 2.7 %.
   Cost: shared skin thins a little more at the joints (0.865 to 0.776);

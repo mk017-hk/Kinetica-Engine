@@ -13,6 +13,11 @@ verify native SOMA rotation playback before fitting the red player.
 No C3 implementation has been claimed or started by Codex. Report the
 first commit and evidence here when work begins.
 
+### Mesh stretch handed to Codex (16 December 2026)
+
+The owner says the stretch is still really bad after the rig re-weighting
+below. Codex takes it over: read [CODEX_MESH_STRETCH.md](CODEX_MESH_STRETCH.md).
+
 ### Rig re-weighting checkpoint (Claude Code, 16 December 2026) • ready for review
 
 ```text
